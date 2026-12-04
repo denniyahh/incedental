@@ -167,6 +167,27 @@ def test_rejects_uncompilable_pattern_by_index(
     assert not any("secret-user" in problem for problem in problems)
 
 
+def test_rejects_pattern_with_oversized_repeat_count(
+    valid_profile_dict: dict[str, object], write_profile: WriteProfile
+) -> None:
+    valid_profile_dict["pii_patterns"] = ["/home/example-user", "secret-user{4294967296}"]
+    problems = _problems(write_profile(valid_profile_dict))
+    assert problems == (
+        "pii_patterns[1]: invalid regular expression: the repetition number is too large",
+    )
+    assert not any("secret-user" in problem for problem in problems)
+
+
+def test_rejects_multiline_pattern_without_line_suffix(
+    valid_profile_dict: dict[str, object], write_profile: WriteProfile
+) -> None:
+    valid_profile_dict["pii_patterns"] = ["/home/example-user\n[a"]
+    problems = _problems(write_profile(valid_profile_dict))
+    assert problems == (
+        "pii_patterns[0]: invalid regular expression: unterminated character set at position 19",
+    )
+
+
 def test_rejects_uncompilable_pattern_through_cli_without_echo(
     valid_profile_dict: dict[str, object],
     write_profile: WriteProfile,

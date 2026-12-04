@@ -1,6 +1,7 @@
 """Profile loading: read a JSON profile file into a frozen ``Profile``."""
 
 import json
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -62,6 +63,14 @@ OPTIONAL_KEYS: tuple[str, ...] = (
 )
 ROOT_PATH = "(root)"
 NESTED_OBJECT_KEYS: tuple[str, ...] = ("fields", "fork_labels")
+REQUIRED_FIELD_ROLES: tuple[FieldRole, ...] = (
+    FieldRole.STATUS,
+    FieldRole.COMPONENT,
+    FieldRole.ARTIFACT,
+    FieldRole.SUMMARY,
+)
+REPO_PATTERN: re.Pattern[str] = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
+VERSION_PATTERN: re.Pattern[str] = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 
 _Checker = Callable[[object, str, list[str]], None]
 
@@ -126,18 +135,86 @@ def _object_checker(check_value: _Checker) -> _Checker:
     return check
 
 
+def _all_of(*checks: _Checker) -> _Checker:
+    def check(value: object, path: str, problems: list[str]) -> None:
+        for each in checks:
+            each(value, path, problems)
+
+    return check
+
+
+def _check_field_roles(value: object, path: str, problems: list[str]) -> None:
+    """Accept only exact FieldRole values as keys and require REQUIRED_FIELD_ROLES."""
+    if not isinstance(value, dict):
+        return
+    accepted = sorted(role.value for role in FieldRole)
+    expected = ", ".join(accepted)
+    problems.extend(
+        f"{path}.{key}: unknown role (expected one of: {expected})"
+        for key in value
+        if key not in accepted
+    )
+    problems.extend(
+        f"{path}.{role}: required role is missing"
+        for role in REQUIRED_FIELD_ROLES
+        if role.value not in value
+    )
+
+
+def _check_repo(value: object, path: str, problems: list[str]) -> None:
+    if not isinstance(value, str) or not value:
+        return
+    if REPO_PATTERN.fullmatch(value) is None or value.split("/")[1] in (".", ".."):
+        problems.append(f"{path}: must be in owner/name form")
+
+
+def _parse_version(text: str) -> tuple[int, int, int] | None:
+    match = VERSION_PATTERN.fullmatch(text)
+    if match is None:
+        return None
+    major, minor, patch = (int(part) for part in match.groups())
+    return (major, minor, patch)
+
+
+def _check_version(value: object, path: str, problems: list[str]) -> None:
+    if isinstance(value, str) and value and _parse_version(value) is None:
+        problems.append(f"{path}: must be a numeric version X.Y.Z")
+
+
+def _regex_problem(pattern: str) -> str | None:
+    """Describe why ``pattern`` does not compile, never quoting the pattern itself."""
+    try:
+        re.compile(pattern)
+    except re.error as exc:
+        position = "" if exc.pos is None else f" at position {exc.pos}"
+        return f"{exc.msg}{position}"
+    except OverflowError as exc:
+        return str(exc)
+    return None
+
+
+def _check_patterns(value: object, path: str, problems: list[str]) -> None:
+    if not isinstance(value, list):
+        return
+    for index, entry in enumerate(value):
+        if isinstance(entry, str) and entry:
+            reason = _regex_problem(entry)
+            if reason is not None:
+                problems.append(f"{path}[{index}]: invalid regular expression: {reason}")
+
+
 _VALUE_CHECKS: dict[str, _Checker] = {
     "name": _check_string,
     "log_path": _check_string,
-    "upstream_repo": _check_string,
+    "upstream_repo": _all_of(_check_string, _check_repo),
     "local_checkout": _check_string,
     "base_ref": _check_string,
-    "fields": _object_checker(_check_string),
-    "fork_repo": _check_string_or_null,
+    "fields": _all_of(_object_checker(_check_string), _check_field_roles),
+    "fork_repo": _all_of(_check_string_or_null, _check_repo),
     "issue_template": _check_string,
     "fork_labels": _object_checker(_check_string_array),
-    "pii_patterns": _check_string_array,
-    "min_version_for_active": _check_string,
+    "pii_patterns": _all_of(_check_string_array, _check_patterns),
+    "min_version_for_active": _all_of(_check_string, _check_version),
 }
 
 
@@ -164,11 +241,6 @@ def _schema_problems(document: object) -> tuple[str, ...]:
         if key in document:
             _VALUE_CHECKS[key](document[key], key, problems)
     return tuple(problems)
-
-
-def _parse_version(text: str) -> tuple[int, int, int]:
-    major, minor, patch = (int(part) for part in text.split("."))
-    return (major, minor, patch)
 
 
 def load_profile(path: Path) -> Profile:
