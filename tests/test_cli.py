@@ -1,17 +1,41 @@
 """CLI contract: entry points, subcommand stubs, exit codes and stderr format."""
 
+import os
 import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
+from incedental.cli import main
+
 STUB_TIMEOUT_SECONDS = 60
 PARSE_STUB_LINE = "incedental: parse: not implemented yet\n"
+TRAILING_COMMA_JSON = '{"a":1,}'
+ANSI_ESCAPE = "\x1b["
 
 
-def _run(command: list[str]) -> subprocess.CompletedProcess[str]:
+def _run(command: list[str], env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        command, capture_output=True, text=True, check=False, timeout=STUB_TIMEOUT_SECONDS
+        command,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=STUB_TIMEOUT_SECONDS,
+        env=env,
     )
+
+
+def _force_color_env() -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if k not in {"NO_COLOR", "PYTHON_COLORS"}}
+    env["FORCE_COLOR"] = "1"
+    return env
+
+
+def _write_text_profile(tmp_path: Path, text: str) -> Path:
+    path = tmp_path / "profile.json"
+    path.write_text(text, encoding="utf-8")
+    return path
 
 
 def test_parse_stub_reached_through_module_entrypoint(valid_profile_path: Path) -> None:
@@ -36,3 +60,135 @@ def test_parse_stub_not_reached_when_profile_is_missing(tmp_path: Path) -> None:
     result = _run([sys.executable, "-m", "incedental", "--config", str(missing), "parse"])
     assert result.returncode != 0
     assert "not implemented yet" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "parse",
+        "cluster",
+        "render-template",
+        "pii-check",
+        "check-fork-mirrors",
+        "apply-status",
+        "execute",
+    ],
+)
+def test_subcommand_stub_runs_after_profile_load(
+    name: str, valid_profile_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["--config", str(valid_profile_path), name]) == 1
+    captured = capsys.readouterr()
+    assert captured.err == f"incedental: {name}: not implemented yet\n"
+    assert captured.out == ""
+
+
+def test_stub_not_reached_when_profile_is_malformed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = _write_text_profile(tmp_path, TRAILING_COMMA_JSON)
+    assert main(["--config", str(path), "execute"]) == 2
+    assert "not implemented yet" not in capsys.readouterr().err
+
+
+def test_missing_config_exits_1_with_argparse_message(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc_info:
+        main(["parse"])
+    assert exc_info.value.code == 1
+    assert "the following arguments are required: --config" in capsys.readouterr().err
+
+
+def test_missing_subcommand_exits_1(
+    valid_profile_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exc_info:
+        main(["--config", str(valid_profile_path)])
+    assert exc_info.value.code == 1
+    assert "the following arguments are required: command" in capsys.readouterr().err
+
+
+def test_unknown_subcommand_exits_1(
+    valid_profile_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exc_info:
+        main(["--config", str(valid_profile_path), "bogus"])
+    assert exc_info.value.code == 1
+    assert "invalid choice" in capsys.readouterr().err
+
+
+def test_missing_profile_file_exits_1(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = tmp_path / "absent.json"
+    assert main(["--config", str(path), "parse"]) == 1
+    captured = capsys.readouterr()
+    assert captured.err == f"incedental: profile {path}: cannot read: No such file or directory\n"
+    assert captured.out == ""
+
+
+def test_directory_as_profile_exits_1(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["--config", str(tmp_path), "parse"]) == 1
+    assert (
+        capsys.readouterr().err == f"incedental: profile {tmp_path}: cannot read: Is a directory\n"
+    )
+
+
+def test_malformed_json_exits_2_with_line_and_column(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = _write_text_profile(tmp_path, TRAILING_COMMA_JSON)
+    assert main(["--config", str(path), "parse"]) == 2
+    expected = (
+        f"incedental: profile {path}: line 1 column 7: "
+        "Illegal trailing comma before end of object\n"
+    )
+    assert capsys.readouterr().err == expected
+
+
+def test_empty_profile_file_exits_2(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = _write_text_profile(tmp_path, "")
+    assert main(["--config", str(path), "parse"]) == 2
+    assert (
+        capsys.readouterr().err == f"incedental: profile {path}: line 1 column 1: Expecting value\n"
+    )
+
+
+def test_utf8_bom_profile_exits_2(
+    valid_profile_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = valid_profile_path.read_text(encoding="utf-8")
+    valid_profile_path.write_text("\ufeff" + text, encoding="utf-8")
+    assert main(["--config", str(valid_profile_path), "parse"]) == 2
+    expected = (
+        f"incedental: profile {valid_profile_path}: line 1 column 1: "
+        "Unexpected UTF-8 BOM (decode using utf-8-sig)\n"
+    )
+    assert capsys.readouterr().err == expected
+
+
+def test_non_utf8_profile_exits_2(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = tmp_path / "profile.json"
+    path.write_bytes(b"\xff{}")
+    assert main(["--config", str(path), "parse"]) == 2
+    assert (
+        capsys.readouterr().err
+        == f"incedental: profile {path}: (root): not valid UTF-8 at byte 0\n"
+    )
+
+
+def test_malformed_profile_exits_2_in_real_process(tmp_path: Path) -> None:
+    path = _write_text_profile(tmp_path, TRAILING_COMMA_JSON)
+    result = _run([sys.executable, "-m", "incedental", "--config", str(path), "parse"])
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert "line 1 column 7" in result.stderr
+
+
+def test_usage_error_has_no_ansi_under_force_color() -> None:
+    result = _run([sys.executable, "-m", "incedental", "parse"], env=_force_color_env())
+    assert result.returncode == 1
+    assert ANSI_ESCAPE not in result.stderr
+
+
+def test_force_color_colours_default_argparse_usage() -> None:
+    code = "import argparse; argparse.ArgumentParser(prog='x').parse_args(['--bogus'])"
+    result = _run([sys.executable, "-c", code], env=_force_color_env())
+    assert ANSI_ESCAPE in result.stderr
