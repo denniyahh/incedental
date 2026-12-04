@@ -1,0 +1,3 @@
+# DevFlow settings for this project (see devflow docs/guides/configuration.md)
+[triage]
+enabled = true
