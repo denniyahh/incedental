@@ -1,10 +1,11 @@
 """Profile loading: read a JSON profile file into a frozen ``Profile``."""
 
 import json
+import os
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePath
 from types import MappingProxyType
 
 from incedental.models import FieldRole
@@ -71,6 +72,8 @@ REQUIRED_FIELD_ROLES: tuple[FieldRole, ...] = (
 )
 REPO_PATTERN: re.Pattern[str] = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
 VERSION_PATTERN: re.Pattern[str] = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+ABSOLUTE_PATH_KEYS: tuple[str, ...] = ("log_path", "local_checkout")
+TEMPLATE_PROBLEM = "issue_template: must be a relative path inside local_checkout"
 
 _Checker = Callable[[object, str, list[str]], None]
 
@@ -219,6 +222,57 @@ _VALUE_CHECKS: dict[str, _Checker] = {
 }
 
 
+def _absolute_path(value: str, key: str, problems: list[str]) -> Path | None:
+    """Expand a leading ``~`` and normalise ``value``; it must then be absolute (D-15).
+
+    The filesystem is not touched: each subcommand checks the paths it reads (D-09).
+    """
+    try:
+        expanded = Path(value).expanduser()
+    except RuntimeError:
+        problems.append(f"{key}: cannot expand ~ to a home directory")
+        return None
+    if not expanded.is_absolute():
+        problems.append(f"{key}: must be an absolute path or start with ~")
+        return None
+    return Path(os.path.normpath(expanded))
+
+
+def _contained_template(value: str, checkout: Path, problems: list[str]) -> Path | None:
+    """Join ``value`` to ``checkout`` and require it strictly inside, lexically (D-10).
+
+    ``normpath`` must run before ``is_relative_to`` because pathlib keeps ``..`` segments.
+    """
+    joined = Path(os.path.normpath(checkout / value))
+    if (
+        value.startswith("~")
+        or PurePath(value).is_absolute()
+        or joined == checkout
+        or not joined.is_relative_to(checkout)
+    ):
+        problems.append(TEMPLATE_PROBLEM)
+        return None
+    return joined
+
+
+def _path_values(document: _ProfileObject, problems: list[str]) -> dict[str, Path]:
+    """Return the accepted path values by key, appending a problem for each rejected one."""
+    paths: dict[str, Path] = {}
+    for key in ABSOLUTE_PATH_KEYS:
+        value = document.get(key)
+        if isinstance(value, str) and value:
+            path = _absolute_path(value, key, problems)
+            if path is not None:
+                paths[key] = path
+    template = document.get("issue_template")
+    checkout = paths.get("local_checkout")
+    if isinstance(template, str) and template and checkout is not None:
+        contained = _contained_template(template, checkout, problems)
+        if contained is not None:
+            paths["issue_template"] = contained
+    return paths
+
+
 def _key_problems(document: _ProfileObject) -> list[str]:
     problems = [f"{key}: duplicate key" for key in document.duplicate_keys]
     for parent in NESTED_OBJECT_KEYS:
@@ -263,23 +317,22 @@ def load_profile(path: Path) -> Profile:
         document = json.loads(text, object_pairs_hook=_ProfileObject)
     except json.JSONDecodeError as exc:
         raise ProfileError((f"line {exc.lineno} column {exc.colno}: {exc.msg}",)) from exc
-    problems = _schema_problems(document)
+    problems = list(_schema_problems(document))
+    paths = _path_values(document, problems) if isinstance(document, _ProfileObject) else {}
     if problems:
-        raise ProfileError(problems)
-    local_checkout = Path(document["local_checkout"])
-    issue_template = document.get("issue_template")
+        raise ProfileError(tuple(problems))
     min_version = document.get("min_version_for_active")
     return Profile(
         name=document["name"],
-        log_path=Path(document["log_path"]),
+        log_path=paths["log_path"],
         upstream_repo=document["upstream_repo"],
-        local_checkout=local_checkout,
+        local_checkout=paths["local_checkout"],
         base_ref=document["base_ref"],
         fields=MappingProxyType(
             {FieldRole(role): label for role, label in document["fields"].items()}
         ),
         fork_repo=document.get("fork_repo"),
-        issue_template=None if issue_template is None else local_checkout / issue_template,
+        issue_template=paths.get("issue_template"),
         fork_labels=MappingProxyType(
             {key: tuple(labels) for key, labels in document.get("fork_labels", {}).items()}
         ),
