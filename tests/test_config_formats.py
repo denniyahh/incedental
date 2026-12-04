@@ -17,9 +17,7 @@ UNKNOWN_ROLE_SUFFIX = (
     "summary, version)"
 )
 BAD_PATTERN_ENTRY = "/home/secret-user/[a"
-BAD_PATTERN_PROBLEM = (
-    "pii_patterns[1]: invalid regular expression: unterminated character set at position 18"
-)
+BAD_PATTERN_PROBLEM = "pii_patterns[1]: does not compile at position 18"
 REPO_PROBLEM = "upstream_repo: must be in owner/name form"
 VERSION_PROBLEM = "min_version_for_active: must be a numeric version X.Y.Z"
 CYRILLIC_DZE = chr(0x0455)
@@ -172,9 +170,7 @@ def test_rejects_pattern_with_oversized_repeat_count(
 ) -> None:
     valid_profile_dict["pii_patterns"] = ["/home/example-user", "secret-user{4294967296}"]
     problems = _problems(write_profile(valid_profile_dict))
-    assert problems == (
-        "pii_patterns[1]: invalid regular expression: the repetition number is too large",
-    )
+    assert problems == ("pii_patterns[1]: does not compile",)
     assert not any("secret-user" in problem for problem in problems)
 
 
@@ -183,9 +179,7 @@ def test_rejects_multiline_pattern_without_line_suffix(
 ) -> None:
     valid_profile_dict["pii_patterns"] = ["/home/example-user\n[a"]
     problems = _problems(write_profile(valid_profile_dict))
-    assert problems == (
-        "pii_patterns[0]: invalid regular expression: unterminated character set at position 19",
-    )
+    assert problems == ("pii_patterns[0]: does not compile at position 19",)
 
 
 def test_rejects_uncompilable_pattern_through_cli_without_echo(
@@ -213,3 +207,12 @@ def test_rejects_format_problems_together(
     assert REPO_PROBLEM in problems
     assert VERSION_PROBLEM in problems
     assert BAD_PATTERN_PROBLEM in problems
+
+
+def test_rejects_pattern_without_quoting_its_group_name(
+    valid_profile_dict: dict[str, object], write_profile: WriteProfile
+) -> None:
+    valid_profile_dict["pii_patterns"] = ["(?P=privatename)"]
+    problems = _problems(write_profile(valid_profile_dict))
+    assert problems == ("pii_patterns[0]: does not compile at position 4",)
+    assert not any("privatename" in problem for problem in problems)

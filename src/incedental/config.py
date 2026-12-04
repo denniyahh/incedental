@@ -186,10 +186,11 @@ def _regex_problem(pattern: str) -> str | None:
     try:
         re.compile(pattern)
     except re.error as exc:
-        position = "" if exc.pos is None else f" at position {exc.pos}"
-        return f"{exc.msg}{position}"
-    except OverflowError as exc:
-        return str(exc)
+        # exc.msg can quote fragments of the pattern (group names, escapes), so only the
+        # position is reported.
+        return "" if exc.pos is None else f" at position {exc.pos}"
+    except OverflowError:
+        return ""
     return None
 
 
@@ -200,7 +201,7 @@ def _check_patterns(value: object, path: str, problems: list[str]) -> None:
         if isinstance(entry, str) and entry:
             reason = _regex_problem(entry)
             if reason is not None:
-                problems.append(f"{path}[{index}]: invalid regular expression: {reason}")
+                problems.append(f"{path}[{index}]: does not compile{reason}")
 
 
 _VALUE_CHECKS: dict[str, _Checker] = {
