@@ -37,6 +37,9 @@ Deliver the zero-runtime-dependency Python `>=3.15` package `incedental` managed
 - **D-13:** Schema validation collects **all** errors in one run and reports each on its own line with its JSON key path. Malformed JSON necessarily stops at the first syntax error (report line/column).
 - **D-14:** An invalid profile (malformed JSON or schema errors) exits `2` with plain-text stderr lines of the form `incedental: profile <path>: <key path>: <problem>`. An unreadable profile file (missing, permission denied) exits `1`.
 
+### Decided after research (operator, via devflow_ask)
+- **D-15:** `log_path` and `local_checkout` must be absolute after `~` expansion; a path that is still relative is a profile error (exit 2). A profile therefore means the same files from any working directory.
+
 ### Claude's Discretion
 - Which shared models `models.py` defines in Phase 1 (only `Profile`/config types now vs. placeholders for later phases) — keep to what Phase 1 needs per the simplicity rule; later phases add their own types.
 - Internal structure of the validator, test layout, and `pyproject.toml` details within the locked toolchain.
@@ -92,6 +95,7 @@ Deliver the zero-runtime-dependency Python `>=3.15` package `incedental` managed
 ## Deferred Ideas
 
 - `incedental validate` / `incedental init` — already tracked as v2 PROF-01; not added in Phase 1.
+- Supply-chain scanning (pip-audit/osv on `uv.lock`, gitleaks pre-commit, CI push/PR/weekly, Dependabot, bite-proofs) — operator chose a separate follow-up tracked as a GitHub issue; Phase 1 only commits `uv.lock`.
 
 </deferred>
 
