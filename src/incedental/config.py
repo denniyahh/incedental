@@ -192,7 +192,7 @@ def _regex_problem(pattern: str) -> str | None:
         # exc.msg can quote fragments of the pattern (group names, escapes), so only the
         # position is reported.
         return "" if exc.pos is None else f" at position {exc.pos}"
-    except OverflowError:
+    except OverflowError, RecursionError:
         return ""
     return None
 
@@ -302,8 +302,9 @@ def load_profile(path: Path) -> Profile:
     """Read and decode the profile at ``path`` and build a ``Profile``.
 
     Raises ``ProfileReadError`` when the file cannot be read and ``ProfileError``
-    when its bytes are not UTF-8, not well-formed JSON, or do not match the
-    profile schema (every schema problem is collected into one error).
+    when its bytes are not UTF-8, not well-formed JSON, nested too deeply, hold an
+    over-long integer literal, or do not match the profile schema (every schema
+    problem is collected into one error).
     """
     try:
         raw = path.read_bytes()
@@ -317,6 +318,11 @@ def load_profile(path: Path) -> Profile:
         document = json.loads(text, object_pairs_hook=_ProfileObject)
     except json.JSONDecodeError as exc:
         raise ProfileError((f"line {exc.lineno} column {exc.colno}: {exc.msg}",)) from exc
+    except RecursionError as exc:
+        raise ProfileError((f"{ROOT_PATH}: JSON nesting is too deep",)) from exc
+    except ValueError as exc:
+        # The int-string digit limit (sys.int_info.default_max_str_digits).
+        raise ProfileError((f"{ROOT_PATH}: integer literal is too long",)) from exc
     problems = list(_schema_problems(document))
     paths = _path_values(document, problems) if isinstance(document, _ProfileObject) else {}
     if problems:
