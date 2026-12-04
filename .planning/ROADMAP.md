@@ -29,7 +29,7 @@ Decimal phases appear between their surrounding integers in numeric order.
   1. User can install and run `incedental` in a `uv`-managed Python `>=3.15` environment with zero external runtime dependencies (`dependencies = []`), and `ruff check`, `ruff format --check`, `mypy --strict`, and `pytest` all pass cleanly.
   2. User can load a JSON project profile via `--config <path>` with `name`, `log_path`, `upstream_repo`, `local_checkout`, `base_ref`, `fields`, and optional `fork_repo`, `issue_template`, `fork_labels`, `pii_patterns`, and `min_version_for_active`, with `~` paths automatically expanded.
   3. Passing malformed JSON, missing required profile fields, or an invalid regex in `pii_patterns` causes the CLI to fail fast with a clear diagnostic message on stderr and a non-zero exit code.
-**Plans**: 3/5 plans executed
+**Plans**: 4/5 plans executed
 
 Plans:
 **Wave 1**
@@ -42,7 +42,7 @@ Plans:
 - [x] 01-03-PLAN.md — TDD: profile schema shape (required/unknown/duplicate keys, JSON types, collect-all)
 
 **Wave 4** *(blocked on Wave 3 completion)*
-- [ ] 01-04-PLAN.md — TDD: profile value formats (field roles, owner/name, X.Y.Z version, pii_patterns regexes)
+- [x] 01-04-PLAN.md — TDD: profile value formats (field roles, owner/name, X.Y.Z version, pii_patterns regexes)
 
 **Wave 5** *(blocked on Wave 4 completion)*
 - [ ] 01-05-PLAN.md — TDD: profile paths (~ expansion, absolute rule, normalisation, issue_template containment) and phase gate
@@ -105,7 +105,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Project Scaffold, Shared Models & Profile Config | 3/5 | In Progress | - |
+| 1. Project Scaffold, Shared Models & Profile Config | 4/5 | In Progress | - |
 | 2. Lossless Markdown Parser & Atomic Status Updater | 0/TBD | Not started | - |
 | 3. Deterministic Intra-Log Deduplication & Clustering | 0/TBD | Not started | - |
 | 4. Issue Template Renderer & Fail-Closed PII Guard | 0/TBD | Not started | - |

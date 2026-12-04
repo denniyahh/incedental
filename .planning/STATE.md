@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 01
 current_phase_name: Project Scaffold, Shared Models & Profile Config
 status: executing
-stopped_at: Completed 01-03-PLAN.md
-last_updated: "2026-12-04T23:18:18.147Z"
+stopped_at: Completed 01-04-PLAN.md
+last_updated: "2026-12-04T23:24:08.045Z"
 last_activity: 2026-12-04
 last_activity_desc: Phase 01 execution started
-state_head: 7ab3438f1a6a4aab51b08772b8a5cd670275eb30
+state_head: e9a05d9ef34a3e0cdd0ee553572f2c8f6dc46f5c
 progress:
   total_phases: 6
   completed_phases: 0
   total_plans: 5
-  completed_plans: 3
+  completed_plans: 4
   percent: 0
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-04)
 ## Current Position
 
 Phase: 01 (Project Scaffold, Shared Models & Profile Config) — EXECUTING
-Plan: 4 of 5
+Plan: 5 of 5
 Status: Ready to execute
 Last activity: 2026-12-04 — Phase 01 execution started
 
@@ -59,6 +59,7 @@ Progress: [░░░░░░░░░░] 0%
 | Phase 01 P01 | ~1h | 3 tasks | 8 files |
 | Phase 01 P02 | 4 min | 2 tasks | 5 files |
 | Phase 01 P03 | 6min | 2 tasks | 2 files |
+| Phase 01 P04 | 5min | 2 tasks | 2 files |
 
 ## Accumulated Context
 
@@ -76,6 +77,9 @@ Recent decisions affecting current work:
 - [Phase 01]: load_profile stops at the first JSON syntax error (D-13); Plans 03-05 add collect-all validation at the same function
 - [Phase 01]: Profile schema problems are ordered: root type, duplicate keys, unknown keys, missing required keys, then per-key type/empty-string problems in schema order
 - [Phase 01]: Duplicate JSON keys are recorded by an object_pairs_hook and reported, never raised from the hook, keeping collect-all reporting
+- [Phase 01]: Format checks run only on values of the right type, so a wrong-type value yields one problem, not two
+- [Phase 01]: Field-role names match FieldRole values by exact code point; unknown roles in document order, then missing required roles
+- [Phase 01]: re.compile OverflowError (oversized repeat count) is reported as an invalid regular expression, like re.error
 
 ### Pending Todos
 
@@ -95,6 +99,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-04T23:18:18.080Z
-Stopped at: Completed 01-03-PLAN.md
+Last session: 2026-12-04T23:24:07.982Z
+Stopped at: Completed 01-04-PLAN.md
 Resume file: None
