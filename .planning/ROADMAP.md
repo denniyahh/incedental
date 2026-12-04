@@ -29,14 +29,14 @@ Decimal phases appear between their surrounding integers in numeric order.
   1. User can install and run `incedental` in a `uv`-managed Python `>=3.15` environment with zero external runtime dependencies (`dependencies = []`), and `ruff check`, `ruff format --check`, `mypy --strict`, and `pytest` all pass cleanly.
   2. User can load a JSON project profile via `--config <path>` with `name`, `log_path`, `upstream_repo`, `local_checkout`, `base_ref`, `fields`, and optional `fork_repo`, `issue_template`, `fork_labels`, `pii_patterns`, and `min_version_for_active`, with `~` paths automatically expanded.
   3. Passing malformed JSON, missing required profile fields, or an invalid regex in `pii_patterns` causes the CLI to fail fast with a clear diagnostic message on stderr and a non-zero exit code.
-**Plans**: 1/5 plans executed
+**Plans**: 2/5 plans executed
 
 Plans:
 **Wave 1**
 - [x] 01-01-PLAN.md — Pin the uv/Python 3.15 toolchain, operator vets locked packages, install, gates green on the package skeleton (models.py)
 
 **Wave 2** *(blocked on Wave 1 completion)*
-- [ ] 01-02-PLAN.md — Tracer: valid profile reaches the parse stub end to end; CLI contract (seven stubs, exit codes 0/1/2, D-14 stderr lines)
+- [x] 01-02-PLAN.md — Tracer: valid profile reaches the parse stub end to end; CLI contract (seven stubs, exit codes 0/1/2, D-14 stderr lines)
 
 **Wave 3** *(blocked on Wave 2 completion)*
 - [ ] 01-03-PLAN.md — TDD: profile schema shape (required/unknown/duplicate keys, JSON types, collect-all)
@@ -105,7 +105,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Project Scaffold, Shared Models & Profile Config | 1/5 | In Progress | - |
+| 1. Project Scaffold, Shared Models & Profile Config | 2/5 | In Progress | - |
 | 2. Lossless Markdown Parser & Atomic Status Updater | 0/TBD | Not started | - |
 | 3. Deterministic Intra-Log Deduplication & Clustering | 0/TBD | Not started | - |
 | 4. Issue Template Renderer & Fail-Closed PII Guard | 0/TBD | Not started | - |

@@ -9,8 +9,8 @@ Requirements for initial release. Each maps to roadmap phases.
 
 ### Profile & Configuration
 
-- [ ] **CONF-01**: User can load and validate a JSON project profile via `--config <path>` with `name`, `log_path`, `upstream_repo`, `local_checkout`, `base_ref`, `fields`, and optional `fork_repo`, `issue_template`, `fork_labels`, `pii_patterns`, and `min_version_for_active`
-- [ ] **CONF-02**: CLI expands `~` in profile paths and fails fast with a clear stderr error on missing required fields, malformed JSON, or invalid `pii_patterns` regexes
+- [x] **CONF-01**: User can load and validate a JSON project profile via `--config <path>` with `name`, `log_path`, `upstream_repo`, `local_checkout`, `base_ref`, `fields`, and optional `fork_repo`, `issue_template`, `fork_labels`, `pii_patterns`, and `min_version_for_active`
+- [x] **CONF-02**: CLI expands `~` in profile paths and fails fast with a clear stderr error on missing required fields, malformed JSON, or invalid `pii_patterns` regexes
 - [x] **CONF-03**: Project targets Python `>=3.15` with zero runtime dependencies (`dependencies = []`), managed via `uv`, passing `ruff check`, `ruff format --check`, `mypy --strict`, and `pytest`
 
 ### Lossless Parsing & Atomic Log Updates
@@ -81,8 +81,8 @@ Which phases cover which requirements. Updated during roadmap creation.
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| CONF-01 | Phase 1 | Pending |
-| CONF-02 | Phase 1 | Pending |
+| CONF-01 | Phase 1 | Complete |
+| CONF-02 | Phase 1 | Complete |
 | CONF-03 | Phase 1 | Complete |
 | PARSE-01 | Phase 2 | Pending |
 | PARSE-02 | Phase 2 | Pending |
