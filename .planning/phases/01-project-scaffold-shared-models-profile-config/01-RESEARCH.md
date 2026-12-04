@@ -356,13 +356,13 @@ Use in-process `main(argv)` for the bulk (each run took well under a second; the
 | A3 | `exit_on_error=False` does not cover all error paths | Alternatives | None: the override is the recommendation either way |
 | A4 | Python version in which argparse colour/suggestion and `re.PatternError` appeared | State of the Art | None for this phase: behaviour was verified on 3.15.2 |
 
-## Open Questions
+## Open Questions (RESOLVED)
 
-1. **What are relative `log_path` / `local_checkout` values relative to?** (Pitfall 9)
+1. **What are relative `log_path` / `local_checkout` values relative to?** (Pitfall 9) — **RESOLVED:** operator chose reject (CONTEXT D-15).
    - What we know: D-09 says to expand `~` and normalise, without saying more. The SPEC example uses `~/` paths only.
    - What's unclear: whether relative paths should resolve against CWD, against the profile file's directory, or be rejected.
    - Recommendation: reject a path that is still relative after `~` expansion, with the error `<key>: must be absolute or start with ~`. This is the simplest fail-fast option and it makes a profile mean the same thing from any CWD. It does narrow what D-09 accepts, so the planner should treat it as a user decision (confirm in discuss or plan-check), not as settled.
-2. **Supply-chain scanning for the new `uv.lock`.** CONF-03 does not require it, but the operator's global rule asks for `pip-audit` or `osv-scanner` plus a gitleaks pre-commit. Recommendation: leave it out of this phase and raise it as a separate decision, so Phase 1 stays scoped to CONF-01..03.
+2. **Supply-chain scanning for the new `uv.lock`.** — **RESOLVED:** operator deferred it to a separate follow-up (CONTEXT Deferred Ideas; issue denniyahh/incedental#1). CONF-03 does not require it, but the operator's global rule asks for `pip-audit` or `osv-scanner` plus a gitleaks pre-commit. Recommendation: leave it out of this phase and raise it as a separate decision, so Phase 1 stays scoped to CONF-01..03.
 
 ## Environment Availability
 
