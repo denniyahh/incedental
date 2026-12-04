@@ -81,31 +81,31 @@ Which phases cover which requirements. Updated during roadmap creation.
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| CONF-01 | Pending | Pending |
-| CONF-02 | Pending | Pending |
-| CONF-03 | Pending | Pending |
-| PARSE-01 | Pending | Pending |
-| PARSE-02 | Pending | Pending |
-| PARSE-03 | Pending | Pending |
-| PARSE-04 | Pending | Pending |
-| CLUST-01 | Pending | Pending |
-| CLUST-02 | Pending | Pending |
-| CLUST-03 | Pending | Pending |
-| SAFE-01 | Pending | Pending |
-| SAFE-02 | Pending | Pending |
-| SAFE-03 | Pending | Pending |
-| GHUB-01 | Pending | Pending |
-| GHUB-02 | Pending | Pending |
-| GHUB-03 | Pending | Pending |
-| SKILL-01 | Pending | Pending |
-| SKILL-02 | Pending | Pending |
-| SKILL-03 | Pending | Pending |
+| CONF-01 | Phase 1 | Pending |
+| CONF-02 | Phase 1 | Pending |
+| CONF-03 | Phase 1 | Pending |
+| PARSE-01 | Phase 2 | Pending |
+| PARSE-02 | Phase 2 | Pending |
+| PARSE-03 | Phase 2 | Pending |
+| PARSE-04 | Phase 2 | Pending |
+| CLUST-01 | Phase 3 | Pending |
+| CLUST-02 | Phase 3 | Pending |
+| CLUST-03 | Phase 3 | Pending |
+| SAFE-01 | Phase 4 | Pending |
+| SAFE-02 | Phase 4 | Pending |
+| SAFE-03 | Phase 4 | Pending |
+| GHUB-01 | Phase 5 | Pending |
+| GHUB-02 | Phase 5 | Pending |
+| GHUB-03 | Phase 5 | Pending |
+| SKILL-01 | Phase 6 | Pending |
+| SKILL-02 | Phase 6 | Pending |
+| SKILL-03 | Phase 6 | Pending |
 
 **Coverage:**
 - v1 requirements: 19 total
-- Mapped to phases: 0
-- Unmapped: 19 ⚠️
+- Mapped to phases: 19
+- Unmapped: 0 ✓
 
 ---
 *Requirements defined: 2026-12-04*
-*Last updated: 2026-12-04 after initial definition*
+*Last updated: 2026-12-04 after roadmap creation*
