@@ -1,139 +1,122 @@
 ---
 phase: 01-project-scaffold-shared-models-profile-config
-reviewed: 2026-12-04T23:33:35Z
+reviewed: 2026-12-04T23:58:18Z
 depth: deep
-files_reviewed: 15
+files_reviewed: 2
 files_reviewed_list:
-  - .gitignore
-  - .python-version
-  - pyproject.toml
-  - src/incedental/__init__.py
-  - src/incedental/__main__.py
-  - src/incedental/cli.py
   - src/incedental/config.py
-  - src/incedental/models.py
-  - src/incedental/py.typed
-  - tests/conftest.py
   - tests/test_cli.py
-  - tests/test_config_formats.py
-  - tests/test_config_paths.py
-  - tests/test_config_schema.py
-  - tests/test_packaging.py
 findings:
-  critical: 2
+  critical: 1
   warning: 2
-  info: 5
+  info: 6
   total: 9
   necessity: 0
 status: issues_found
 ---
 
-# Phase 1: Code Review Report
+# Phase 1: Code Review Report (re-review after gap closure 01-06)
 
-**Reviewed:** 2026-12-04T23:33:35Z
+**Reviewed:** 2026-12-04T23:58:18Z
 **Depth:** deep
-**Files Reviewed:** 15
+**Files Reviewed:** 2
 **Status:** issues_found
 
 ## Summary
 
-Scope: the Phase 1 scaffold (packaging, `ExitCode`/`FieldRole` models, the JSON profile loader, the CLI stub dispatcher) and its tests. Baseline on this checkout: `pytest` 122 passed, `mypy` (strict) clean, `ruff check` and `ruff format --check` clean.
+Scope: the 01-06 diff since `a92e3a6`, which touches `src/incedental/config.py` and `tests/test_cli.py`. The change maps `RecursionError` and `ValueError` from `json.loads`, and `RecursionError` from `re.compile`, to `ProfileError`. The call chain into `cli.main` / `_report_profile_failure` was also traced. Gates on this checkout: `pytest` 125 passed, `mypy --strict src tests` clean, `ruff check` and `ruff format --check` clean.
 
-The loader's happy path and the listed schema rules behave as specified. The defects are on hostile or unusual input. Two profile inputs crash the loader with a Python traceback and exit 1. D-14 requires every invalid profile to exit 2 with `incedental: profile <path>: ...` lines (CR-01, CR-02). Keys taken from the profile are copied into stderr unescaped, so a key can forge extra diagnostic lines or inject terminal escapes (WR-01). `base_ref` has no format check, so a value that looks like an option reaches later `git` calls (WR-02).
+**CR-01 and CR-02 from the previous review are resolved.** The three new real-process tests assert exit 2, empty stdout, the exact one-line stderr, and no traceback. The previous review's reproductions of the same inputs (rc=1 with a traceback) serve as the negative control. The pattern text is absent from stderr (CONF-02 holds).
 
-Every finding below was reproduced in a child process (`uv run python -I`). Each probe ran next to a valid profile, which acted as the negative control: that profile reached the stub (`rc=1`, one `not implemented yet` line), while the defective inputs did not.
+The same class of defect remains on another path. A `~user` path whose user name contains a NUL byte still crashes the loader with a traceback and exits 1 (CR-01 below). Reproduced in a child process (`uv run python -I -m incedental`) next to a valid profile, which acted as the control: the valid profile reached the stub with rc=1 and one line, and the NUL case gave rc=1 with a 20-line traceback ending in `ValueError: embedded null byte`. Other probes exited cleanly: an over-long `~user` gave rc=2, a NUL byte inside a pattern loaded, 300 nested groups loaded, a deep array inside a value gave rc=2, and a 100000-digit float gave rc=2.
 
-No necessity findings. Every guard checked defends data crossing the profile-file trust boundary.
+Every earlier warning and info item is unchanged by 01-06 and is carried forward as **open**.
+
+No necessity findings. The new except clauses guard states that were reproduced, so none of them is an impossible state.
 
 ## Narrative Findings (AI reviewer)
 
 ## Critical Issues
 
-### CR-01: Deeply nested or oversized-integer JSON crashes the loader with a traceback (exit 1, not 2)
+### CR-01: A `~user` path containing a NUL byte still crashes the loader with a traceback (exit 1, not 2)
 
-**File:** `src/incedental/config.py:316-319`
-**Issue:** `load_profile` catches only `json.JSONDecodeError`. `json.loads` also raises other errors on input that is valid JSON but malformed for this loader:
-- `ValueError: Exceeds the limit (4300 digits) for integer string conversion` for an integer literal with more than 4300 digits. `JSONDecodeError` is a subclass of `ValueError`, not the other way round, so this error is not caught.
-- `RecursionError: Stack overflow ... while decoding a JSON array` for deep nesting, e.g. 200000 levels of `[`.
-
-Both escape `cli.main` because it catches only `ProfileError` and `ProfileReadError`. The process prints a roughly 20-line traceback and exits 1. Reproduced: `bigint: rc=1 stderr_lines=21` and `deepnest: rc=1 stderr_lines=21`. D-14 says an invalid profile exits 2 with `incedental: profile <path>: <problem>` lines. D-05 marks the exit code as a one-way contract that the Phase 6 agent skill branches on. Exit 1 tells that skill "runtime error" for what is really a malformed profile. Realistic triggers are rare (a corrupted or generated file), but the result is still a crash.
-**Fix:**
+**File:** `src/incedental/config.py:229-234`
+**Status:** new
+**Issue:** `_absolute_path` calls `Path(value).expanduser()` and catches only `RuntimeError`. For `log_path` or `local_checkout` set to `"~a\u0000b/x"`, `expanduser` calls `pwd.getpwnam("a\0b")`, which raises `ValueError: embedded null byte`. Nothing on the path to `cli.main` catches it. Reproduced: rc=1, 20 stderr lines, last line `ValueError: embedded null byte`. This is the defect class 01-06 set out to close: D-14 requires every invalid profile to exit 2 with `incedental: profile <path>: ...` lines, and D-05 makes exit 1 mean "runtime error" to the Phase 6 skill. The input is a single JSON escape in a path value. (IN-03 below covers the NUL case without `~`, which loads and fails later.)
+**Fix:** Reject NUL before expanding, which also closes IN-03:
 ```python
+    if "\0" in value:
+        problems.append(f"{key}: must not contain a NUL byte")
+        return None
     try:
-        document = json.loads(text, object_pairs_hook=_ProfileObject)
-    except json.JSONDecodeError as exc:
-        raise ProfileError((f"line {exc.lineno} column {exc.colno}: {exc.msg}",)) from exc
-    except RecursionError as exc:
-        raise ProfileError((f"{ROOT_PATH}: JSON nesting is too deep",)) from exc
-    except ValueError as exc:  # int-string-conversion limit
-        raise ProfileError((f"{ROOT_PATH}: number literal is too long",)) from exc
+        expanded = Path(value).expanduser()
+    except RuntimeError:
+        ...
 ```
-Add one test per branch that asserts exit 2 and the exact problem line.
-
-### CR-02: A `pii_patterns` entry with about 500 or more nested groups crashes the loader with a traceback
-
-**File:** `src/incedental/config.py:187-197`
-**Issue:** `_regex_problem` catches `re.error` and `OverflowError`. It does not catch the `RecursionError` that `re._parser` raises on deeply nested groups. Reproduced with `"secretuser" + "("*N + ")"*N`: for N = 500, 1000 and 5000 the result was `rc=1` and a final line `RecursionError: maximum recursion depth exceeded`, with a traceback up to 3487 lines long. The traceback did not contain the pattern text (checked), so nothing leaks. But this is the field D-03 makes a profile error, and it exits 1 with a traceback rather than 2 with `pii_patterns[i]: does not compile`.
-**Fix:**
-```python
-    except (OverflowError, RecursionError):
-        return ""
-```
-Add a test that uses a nesting depth of about 1000 and asserts `("pii_patterns[0]: does not compile",)`.
+Add a real-process test for `"~a\u0000b/x"` that asserts exit 2 and the exact stderr line, plus one for `"/a\u0000b"`.
 
 ## Warnings
 
 ### WR-01: Profile keys are echoed to stderr unescaped, so they can forge diagnostic lines or inject terminal escapes
 
-**File:** `src/incedental/config.py:156,277,281,283` (problem strings), `src/incedental/cli.py:43,46` (writer)
-**Issue:** Unknown top-level keys, duplicate keys and unknown `fields` role names are interpolated into problem strings exactly as written in the profile. `cli._report_profile_failure` writes them unchanged. JSON allows `\n` and `\u001b` in keys. Reproduced:
-- the key `"x\nincedental: profile FAKE: forged"` produced a second stderr line, `incedental: profile FAKE: forged: unknown key`;
-- the key `"\x1b[31mred"` emitted a raw ANSI escape;
-- the role key `"o\nx"` split one problem across two lines.
-
-This breaks D-13/D-14's one-problem-per-line `<key path>: <problem>` format, which the agent skill will parse. It also lets a profile write arbitrary terminal control sequences. The `--config` path at `cli.py:43,46` is written the same way.
-**Fix:** Escape every untrusted fragment before interpolating it. For example, add `def _show(key: str) -> str: return key if key.isprintable() else ascii(key)` and use `_show(key)` in each f-string that embeds a profile key. Apply the same escaping to `config` in `cli.py`. Add a test with a newline in a key that asserts exactly one stderr line per problem.
+**File:** `src/incedental/config.py:136,155-159,277-283` (problem strings), `src/incedental/cli.py:43,46` (writer)
+**Status:** open (carried forward; 01-06 did not touch it)
+**Issue:** Unknown top-level keys, duplicate keys, nested `fields`/`fork_labels` keys and unknown role names are interpolated into problem strings exactly as written. `cli._report_profile_failure` writes them unchanged. A key such as `"x\nincedental: profile FAKE: forged"` produces a second, forged stderr line, and `"\u001b[31m"` emits a raw ANSI escape. This breaks the one-problem-per-line format in D-13/D-14 that the agent skill will parse. The `--config` path is written the same way.
+**Fix:** Escape every untrusted fragment before interpolating it, e.g. `def _show(key: str) -> str: return key if key.isprintable() else ascii(key)`, and use it in each f-string that embeds a profile key and for `config` in `cli.py`. Add a test with a newline in a key that asserts exactly one stderr line per problem.
 
 ### WR-02: `base_ref` is not format-checked, so an option-like value reaches later `git` invocations
 
 **File:** `src/incedental/config.py:215`
-**Issue:** `base_ref` only has to be a non-empty string. `"--upload-pack=touch /tmp/pwn"` loads without error (reproduced: it reached the stub, `rc=1`). SPEC Stage 2 says to "Fetch `base_ref` in `local_checkout`", so this value will become a `git` argument. A leading `-` there is the classic git option-injection vector. D-08 already format-checks the other values that become command arguments (`upstream_repo`, `fork_repo`), but not this one. Whitespace, newlines and `..` are also accepted. No `git` call exists in Phase 1, so nothing can be exploited yet. This is the layer where the check belongs.
-**Fix:** Add a `_check_ref` checker to `"base_ref"` that rejects a leading `-`, whitespace and control characters, `..`, `@{`, and a trailing `/` or `.lock`. These follow the `git check-ref-format` rules, applied lexically. Separately, require `--end-of-options` on every later `git` call.
+**Status:** open (carried forward)
+**Issue:** `base_ref` only has to be a non-empty string. `"--upload-pack=touch /tmp/pwn"` loads without error. SPEC Stage 2 fetches `base_ref` with `git`, and a leading `-` is the classic git option-injection vector. D-08 format-checks `upstream_repo` and `fork_repo` but not this value.
+**Fix:** Add a `_check_ref` checker that rejects a leading `-`, whitespace and control characters, `..`, `@{`, and a trailing `/` or `.lock`. Separately, require `--end-of-options` on every later `git` call.
 
 ## Info
 
 ### IN-01: `issue_template` containment is lexical only, so a symlink inside the checkout can escape it
 
 **File:** `src/incedental/config.py:241-255`
-**Issue:** D-10 deliberately chooses a lexical check with no filesystem access. As a result, `Profile.issue_template` can point at a symlink inside `local_checkout` whose target is outside it. Downstream code may treat the field as proof of containment when it only proves lexical containment.
-**Fix:** Note this in the `Profile.issue_template` docstring. `render-template` should run `resolve()` and repeat the `is_relative_to(local_checkout.resolve())` check before it reads the file.
+**Status:** open (carried forward)
+**Issue:** D-10 chooses a lexical check, so `Profile.issue_template` can name a symlink inside `local_checkout` whose target is outside it.
+**Fix:** Note this in the `Profile` docstring. `render-template` should `resolve()` and repeat the `is_relative_to(local_checkout.resolve())` check before reading.
 
 ### IN-02: A `FutureWarning` from `re.compile` writes an unformatted line to stderr
 
 **File:** `src/incedental/config.py:190`
-**Issue:** The pattern `"[[a]"` loads successfully, but stderr also gets `.../config.py:190: FutureWarning: Possible nested set at position 1` plus a source line. This is outside the `incedental: ...` stderr format. The pattern text is not echoed (checked).
-**Fix:** Wrap the compile in `warnings.catch_warnings()` with `simplefilter("error", FutureWarning)` and report the warning as a problem, or ignore it.
+**Status:** open (carried forward; re-reproduced: `"[[a]"` loads and stderr has 3 lines instead of 1)
+**Issue:** The warning line and its source line fall outside the `incedental: ...` stderr format.
+**Fix:** Wrap the compile in `warnings.catch_warnings()` with `simplefilter("error", FutureWarning)` and report it as a problem, or suppress it.
 
-### IN-03: A NUL byte in `log_path` or `local_checkout` is accepted
+### IN-03: A NUL byte in `log_path` or `local_checkout` (without `~`) is accepted
 
 **File:** `src/incedental/config.py:225-238`
-**Issue:** `"/x/a\u0000b"` loads (reproduced: it reached the stub). Every later filesystem call on that path will raise `ValueError: embedded null byte`, and that error will not be the `ProfileReadError` or `ProfileError` that callers handle.
-**Fix:** In `_absolute_path`, reject values that contain `"\0"`, with a problem such as `{key}: must not contain a NUL byte`.
+**Status:** open (carried forward; the `~`-prefixed variant is now CR-01)
+**Issue:** `"/x/a\u0000b"` loads. Every later filesystem call on that path raises `ValueError: embedded null byte`, which callers do not handle.
+**Fix:** The same NUL check as in CR-01.
 
 ### IN-04: `Profile` is a frozen dataclass but `hash()` raises `TypeError`
 
 **File:** `src/incedental/config.py:14-27`
-**Issue:** `frozen=True` generates `__hash__`, but the `MappingProxyType` fields are unhashable. `hash(profile)` raises `TypeError: unhashable type: 'dict'` (reproduced). Nothing hashes a `Profile` today. A later phase that uses one as a dict key or cache key will fail at runtime.
-**Fix:** Document that `Profile` is not hashable, or set `__hash__ = None` in the class body so the class openly declares itself unhashable instead of generating a `__hash__` that always fails. Add a test for whichever you choose.
+**Status:** open (carried forward)
+**Issue:** `frozen=True` generates `__hash__`, but the `MappingProxyType` fields are unhashable, so `hash(profile)` raises.
+**Fix:** Document this, or set `__hash__ = None` explicitly, and add a test for whichever you choose.
 
-### IN-05: `Profile` construction is not type-checked; `json.loads` returns `Any`
+### IN-05: `Profile` construction is not type-checked; `json.loads` returns `Any`; `"(root)"` literal duplicates `ROOT_PATH`
 
-**File:** `src/incedental/config.py:317,324-341`
-**Issue:** `document` is `Any`, so `mypy --strict` cannot check the `Profile(...)` call. If a validator is loosened later, the result is a wrongly typed `Profile` with no static error. A smaller point in the same code: `"(root)"` is a literal at line 315, while `ROOT_PATH` is used elsewhere.
-**Fix:** After validation, narrow explicitly, for example with `cast(_ProfileObject, document)` plus typed accessors, or build each value from a typed helper. Use `ROOT_PATH` at line 315.
+**File:** `src/incedental/config.py:316,318,329-347`
+**Status:** open (carried forward)
+**Issue:** `document` is `Any`, so `mypy --strict` cannot check the `Profile(...)` call. Line 316 still hard-codes `"(root)"`, while the two clauses 01-06 added at lines 322 and 325 use `ROOT_PATH`, so the inconsistency now sits in a single `try` sequence.
+**Fix:** Narrow `document` explicitly after validation (`cast` plus typed accessors), and use `ROOT_PATH` at line 316.
+
+### IN-06: `except ValueError` labels every non-`JSONDecodeError` `ValueError` as "integer literal is too long"
+
+**File:** `src/incedental/config.py:323-325`
+**Status:** new
+**Issue:** The clause is broader than the one cause it names. Today the only reachable trigger is the int-string digit limit (probe: a 100000-digit float decodes to a number and is not caught here). Any future `ValueError` source inside `json.loads` would be misreported, though: a change to `_ProfileObject` or to a `parse_*` hook, for example. The comment also names `sys.int_info.default_max_str_digits`, but the limit that applies is the current one (`sys.get_int_max_str_digits()`, which can be set by `PYTHONINTMAXSTRDIGITS` or `-X int_max_str_digits`). That is why the test has to pin the env var.
+**Fix:** Correct the comment so it names `sys.get_int_max_str_digits()`. Optionally, narrow the clause by rejecting oversized numbers in a `parse_int` hook (`parse_int=_bounded_int`) that raises `ProfileError` directly, so that an unrelated `ValueError` still surfaces as a bug.
 
 ---
 
-_Reviewed: 2026-12-04T23:33:35Z_
+_Reviewed: 2026-12-04T23:58:18Z_
 _Reviewer: Claude (gsd-code-reviewer)_
 _Depth: deep_
