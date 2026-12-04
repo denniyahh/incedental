@@ -2,17 +2,17 @@
 gsd_state_version: "1.0"
 current_phase: 01
 current_phase_name: Project Scaffold, Shared Models & Profile Config
-status: executing
-stopped_at: Completed 01-04-PLAN.md
-last_updated: "2026-12-04T23:25:12.335Z"
+status: verifying
+stopped_at: Completed 01-05-PLAN.md
+last_updated: "2026-12-04T23:28:35.885Z"
 last_activity: 2026-12-04
 last_activity_desc: Phase 01 execution started
-state_head: ec7e3b865e54afeb1b9e21c947e3be23a27075a0
+state_head: 07af2ce5ba183e04761c850857680e989e9ef11b
 progress:
   total_phases: 6
   completed_phases: 0
   total_plans: 5
-  completed_plans: 4
+  completed_plans: 5
   percent: 0
 ---
 
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-12-04)
 
 Phase: 01 (Project Scaffold, Shared Models & Profile Config) — EXECUTING
 Plan: 5 of 5
-Status: Ready to execute
+Status: Phase complete — ready for verification
 Last activity: 2026-12-04 — Phase 01 execution started
 
 Progress: [░░░░░░░░░░] 0%
@@ -60,6 +60,7 @@ Progress: [░░░░░░░░░░] 0%
 | Phase 01 P02 | 4 min | 2 tasks | 5 files |
 | Phase 01 P03 | 6min | 2 tasks | 2 files |
 | Phase 01 P04 | 5min | 2 tasks | 2 files |
+| Phase 01 P05 | 6min | 2 tasks | 2 files |
 
 ## Accumulated Context
 
@@ -81,6 +82,8 @@ Recent decisions affecting current work:
 - [Phase 01]: Field-role names match FieldRole values by exact code point; unknown roles in document order, then missing required roles
 - [Phase 01]: re.compile OverflowError (oversized repeat count) is reported as an invalid regular expression, like re.error
 - [Phase 01]: pii_patterns compile errors report index and position only ('pii_patterns[i]: does not compile at position N'); re.error.msg dropped because it quotes pattern fragments. Decided via devflow_ask by triage:jev (option position-only), commit ec7e3b8; supersedes 01-04-PLAN must_have wording.
+- [Phase 01]: Unexpandable ~user in log_path/local_checkout is a profile problem ('{key}: cannot expand ~ to a home directory'), not a crash
+- [Phase 01]: issue_template containment is lexical at load; Phase 4 render-template must resolve(strict=True) both paths and re-check containment (T-1-16)
 
 ### Pending Todos
 
@@ -100,6 +103,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-04T23:24:07.982Z
-Stopped at: Completed 01-04-PLAN.md
+Last session: 2026-12-04T23:28:35.824Z
+Stopped at: Completed 01-05-PLAN.md
 Resume file: None
