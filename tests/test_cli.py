@@ -3,6 +3,7 @@
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,10 @@ STUB_TIMEOUT_SECONDS = 60
 PARSE_STUB_LINE = "incedental: parse: not implemented yet\n"
 TRAILING_COMMA_JSON = '{"a":1,}'
 ANSI_ESCAPE = "\x1b["
+OVERSIZED_INT_DIGITS = 5001
+JSON_NESTING_DEPTH = 200_000
+REGEX_GROUP_DEPTH = 1000
+PATTERN_MARKER = "secretuser"
 
 
 def _run(command: list[str], env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
@@ -29,6 +34,12 @@ def _run(command: list[str], env: dict[str, str] | None = None) -> subprocess.Co
 def _force_color_env() -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k not in {"NO_COLOR", "PYTHON_COLORS"}}
     env["FORCE_COLOR"] = "1"
+    return env
+
+
+def _default_int_digit_limit_env() -> dict[str, str]:
+    env = dict(os.environ)
+    env["PYTHONINTMAXSTRDIGITS"] = str(sys.int_info.default_max_str_digits)
     return env
 
 
@@ -180,6 +191,42 @@ def test_malformed_profile_exits_2_in_real_process(tmp_path: Path) -> None:
     assert result.returncode == 2
     assert result.stdout == ""
     assert "line 1 column 7" in result.stderr
+
+
+def test_oversized_integer_profile_exits_2_without_traceback(tmp_path: Path) -> None:
+    path = _write_text_profile(tmp_path, '{"name": ' + "1" * OVERSIZED_INT_DIGITS + "}")
+    result = _run(
+        [sys.executable, "-m", "incedental", "--config", str(path), "parse"],
+        env=_default_int_digit_limit_env(),
+    )
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert result.stderr == f"incedental: profile {path}: (root): integer literal is too long\n"
+    assert "Traceback" not in result.stderr
+
+
+def test_deeply_nested_profile_exits_2_without_traceback(tmp_path: Path) -> None:
+    path = _write_text_profile(tmp_path, "[" * JSON_NESTING_DEPTH + "]" * JSON_NESTING_DEPTH)
+    result = _run([sys.executable, "-m", "incedental", "--config", str(path), "parse"])
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert result.stderr == f"incedental: profile {path}: (root): JSON nesting is too deep\n"
+    assert "Traceback" not in result.stderr
+
+
+def test_deeply_nested_pattern_exits_2_without_traceback(
+    valid_profile_dict: dict[str, object], write_profile: Callable[[object], Path]
+) -> None:
+    valid_profile_dict["pii_patterns"] = [
+        PATTERN_MARKER + "(" * REGEX_GROUP_DEPTH + ")" * REGEX_GROUP_DEPTH
+    ]
+    path = write_profile(valid_profile_dict)
+    result = _run([sys.executable, "-m", "incedental", "--config", str(path), "parse"])
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert result.stderr == f"incedental: profile {path}: pii_patterns[0]: does not compile\n"
+    assert "Traceback" not in result.stderr
+    assert PATTERN_MARKER not in result.stderr
 
 
 def test_usage_error_has_no_ansi_under_force_color() -> None:
