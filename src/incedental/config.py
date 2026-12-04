@@ -26,14 +26,48 @@ class Profile:
     min_version_for_active: tuple[int, int, int] | None
 
 
+class ProfileError(Exception):
+    """The profile was read but is malformed or invalid.
+
+    Each entry in ``problems`` has the form ``{key path}: {problem}``.
+    """
+
+    def __init__(self, problems: tuple[str, ...]) -> None:
+        super().__init__("; ".join(problems))
+        self.problems = problems
+
+
+class ProfileReadError(Exception):
+    """The profile file could not be read at all."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
 def _parse_version(text: str) -> tuple[int, int, int]:
     major, minor, patch = (int(part) for part in text.split("."))
     return (major, minor, patch)
 
 
 def load_profile(path: Path) -> Profile:
-    """Read and decode the profile at ``path`` and build a ``Profile``."""
-    document = json.loads(path.read_text(encoding="utf-8"))
+    """Read and decode the profile at ``path`` and build a ``Profile``.
+
+    Raises ``ProfileReadError`` when the file cannot be read and ``ProfileError``
+    when its bytes are not UTF-8 or not well-formed JSON.
+    """
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise ProfileReadError(exc.strerror or str(exc)) from exc
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ProfileError((f"(root): not valid UTF-8 at byte {exc.start}",)) from exc
+    try:
+        document = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ProfileError((f"line {exc.lineno} column {exc.colno}: {exc.msg}",)) from exc
     local_checkout = Path(document["local_checkout"])
     issue_template = document.get("issue_template")
     min_version = document.get("min_version_for_active")
