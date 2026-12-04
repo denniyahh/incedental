@@ -4,10 +4,10 @@ current_phase: 01
 current_phase_name: Project Scaffold, Shared Models & Profile Config
 status: executing
 stopped_at: Completed 01-04-PLAN.md
-last_updated: "2026-12-04T23:24:08.045Z"
+last_updated: "2026-12-04T23:25:12.335Z"
 last_activity: 2026-12-04
 last_activity_desc: Phase 01 execution started
-state_head: e9a05d9ef34a3e0cdd0ee553572f2c8f6dc46f5c
+state_head: ec7e3b865e54afeb1b9e21c947e3be23a27075a0
 progress:
   total_phases: 6
   completed_phases: 0
@@ -80,6 +80,7 @@ Recent decisions affecting current work:
 - [Phase 01]: Format checks run only on values of the right type, so a wrong-type value yields one problem, not two
 - [Phase 01]: Field-role names match FieldRole values by exact code point; unknown roles in document order, then missing required roles
 - [Phase 01]: re.compile OverflowError (oversized repeat count) is reported as an invalid regular expression, like re.error
+- [Phase 01]: pii_patterns compile errors report index and position only ('pii_patterns[i]: does not compile at position N'); re.error.msg dropped because it quotes pattern fragments. Decided via devflow_ask by triage:jev (option position-only), commit ec7e3b8; supersedes 01-04-PLAN must_have wording.
 
 ### Pending Todos
 
