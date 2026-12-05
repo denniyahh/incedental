@@ -2,6 +2,7 @@
 
 import argparse
 import sys
+import unicodedata
 from collections.abc import Sequence
 from pathlib import Path
 from typing import NoReturn
@@ -18,6 +19,9 @@ SUBCOMMANDS: tuple[str, ...] = (
     "apply-status",
     "execute",
 )
+# Controls (C0, DEL, C1), line/paragraph separators and lone surrogates: any of them could end a
+# diagnostic line early or drive the terminal, so they are written as backslash escapes.
+UNSAFE_CHAR_CATEGORIES: frozenset[str] = frozenset({"Cc", "Zl", "Zp", "Cs"})
 
 
 class _Parser(argparse.ArgumentParser):
@@ -38,12 +42,23 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _escaped(text: str) -> str:
+    """Return ``text`` with every unsafe character escaped repr-style, so it stays one line."""
+    return "".join(
+        char.encode("unicode_escape").decode("ascii")
+        if unicodedata.category(char) in UNSAFE_CHAR_CATEGORIES
+        else char
+        for char in text
+    )
+
+
 def _report_profile_failure(config: str, error: ProfileError | ProfileReadError) -> int:
+    prefix = f"incedental: profile {_escaped(config)}"
     if isinstance(error, ProfileReadError):
-        sys.stderr.write(f"incedental: profile {config}: cannot read: {error.reason}\n")
+        sys.stderr.write(f"{prefix}: cannot read: {_escaped(error.reason)}\n")
         return ExitCode.RUNTIME
     for problem in error.problems:
-        sys.stderr.write(f"incedental: profile {config}: {problem}\n")
+        sys.stderr.write(f"{prefix}: {_escaped(problem)}\n")
     return ExitCode.VALIDATION
 
 
