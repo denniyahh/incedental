@@ -1,5 +1,6 @@
 """Profile diagnostics stay one line per problem, and bad profiles exit 2 without a traceback."""
 
+import json
 import subprocess
 import sys
 import unicodedata
@@ -17,6 +18,28 @@ LINE_BREAKING_CATEGORIES = frozenset({"Cc", "Zl", "Zp"})
 FORGED_LINE = "incedental: profile /etc/passwd: forged"
 CHECKOUT_PROBLEM = "local_checkout: must be an absolute path or start with ~"
 TEMPLATE_PROBLEM = "issue_template: must be a relative path inside local_checkout"
+REGEX_VERDICT_SNIPPET = (
+    "import json\n"
+    "import re\n"
+    "import sys\n"
+    "from pathlib import Path\n"
+    "from incedental.config import ProfileError, load_profile\n"
+    "def verdict():\n"
+    "    try:\n"
+    "        load_profile(Path(sys.argv[1]))\n"
+    "    except ProfileError as error:\n"
+    "        return list(error.problems)\n"
+    "    return []\n"
+    "first = verdict()\n"
+    "try:\n"
+    "    re.compile(sys.argv[2])\n"
+    "except re.error:\n"
+    "    pass\n"
+    "second = verdict()\n"
+    "re.purge()\n"
+    "third = verdict()\n"
+    "print(json.dumps([first, second, third]))\n"
+)
 
 
 def _run_cli(
@@ -83,3 +106,29 @@ def test_relative_checkout_does_not_hide_template_problem(
         f"incedental: profile {path}: {CHECKOUT_PROBLEM}",
         f"incedental: profile {path}: {TEMPLATE_PROBLEM}",
     ]
+
+
+@pytest.mark.parametrize(
+    ("pattern", "expected"),
+    [
+        ("[[a]", []),
+        ("[a", ["pii_patterns[0]: does not compile at position 0"]),
+    ],
+)
+def test_pattern_verdict_ignores_regex_cache(
+    valid_profile_dict: dict[str, object],
+    write_profile: WriteProfile,
+    pattern: str,
+    expected: list[str],
+) -> None:
+    valid_profile_dict["pii_patterns"] = [pattern]
+    path = write_profile(valid_profile_dict)
+    result = subprocess.run(
+        [sys.executable, "-c", REGEX_VERDICT_SNIPPET, str(path), pattern],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=CHILD_TIMEOUT_SECONDS,
+    )
+    assert "Traceback" not in result.stderr
+    assert json.loads(result.stdout) == [expected, expected, expected]
