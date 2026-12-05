@@ -18,6 +18,8 @@ OVERSIZED_INT_DIGITS = 5001
 JSON_NESTING_DEPTH = 200_000
 REGEX_GROUP_DEPTH = 1000
 PATTERN_MARKER = "secretuser"
+NUL_BYTE_TILDE_PATH = "~a\x00b/x"
+TILDE_EXPAND_PROBLEM = "log_path: cannot expand ~ to a home directory"
 
 
 def _run(command: list[str], env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
@@ -227,6 +229,18 @@ def test_deeply_nested_pattern_exits_2_without_traceback(
     assert result.stderr == f"incedental: profile {path}: pii_patterns[0]: does not compile\n"
     assert "Traceback" not in result.stderr
     assert PATTERN_MARKER not in result.stderr
+
+
+def test_nul_byte_in_tilde_path_exits_2_without_traceback(
+    valid_profile_dict: dict[str, object], write_profile: Callable[[object], Path]
+) -> None:
+    valid_profile_dict["log_path"] = NUL_BYTE_TILDE_PATH
+    path = write_profile(valid_profile_dict)
+    result = _run([sys.executable, "-m", "incedental", "--config", str(path), "parse"])
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert result.stderr == f"incedental: profile {path}: {TILDE_EXPAND_PROBLEM}\n"
+    assert "Traceback" not in result.stderr
 
 
 def test_usage_error_has_no_ansi_under_force_color() -> None:
