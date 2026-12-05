@@ -198,11 +198,12 @@ def _check_version(value: object, path: str, problems: list[str]) -> None:
 
 def _regex_problem(pattern: str) -> str | None:
     """Describe why ``pattern`` does not compile, never quoting the pattern itself."""
-    # FutureWarning marks set syntax whose meaning a future Python changes. re.compile accepts
-    # such a pattern, and its cache skips the warning on a repeat compile, so the warning is
-    # ignored: the verdict is only whether re.compile raises (D-03), whatever compiled before
-    # and whatever the caller's warning filters.
-    with warnings.catch_warnings(action="ignore", category=FutureWarning):
+    # FutureWarning marks set syntax whose meaning a future Python changes, so a PII pattern
+    # could silently stop matching after an upgrade: it is promoted to a pattern problem. The
+    # re cache skips the parser and its warning on a repeat compile, so it is cleared first,
+    # keeping the verdict independent of what compiled before and of the caller's filters (D-03).
+    with warnings.catch_warnings(action="error", category=FutureWarning):
+        re.purge()
         try:
             re.compile(pattern)
         except re.error as exc:
@@ -211,6 +212,8 @@ def _regex_problem(pattern: str) -> str | None:
             return "" if exc.pos is None else f" at position {exc.pos}"
         except OverflowError, RecursionError:
             return ""
+        except FutureWarning:
+            return " (ambiguous syntax)"
     return None
 
 

@@ -116,7 +116,7 @@ def test_relative_checkout_does_not_hide_template_problem(
 @pytest.mark.parametrize(
     ("pattern", "expected"),
     [
-        ("[[a]", []),
+        ("[[a]", ["pii_patterns[0]: does not compile (ambiguous syntax)"]),
         ("[a", ["pii_patterns[0]: does not compile at position 0"]),
     ],
 )

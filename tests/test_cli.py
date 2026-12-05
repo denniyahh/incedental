@@ -24,6 +24,7 @@ TILDE_EXPAND_PROBLEM = "log_path: cannot expand ~ to a home directory"
 VERSION_PART_DIGITS = sys.int_info.default_max_str_digits + 1
 VERSION_PROBLEM = "min_version_for_active: must be a numeric version X.Y.Z"
 NESTED_SET_PATTERN = "[[a]"
+NESTED_SET_PROBLEM = "pii_patterns[0]: does not compile (ambiguous syntax)"
 BACKSTOP_SENTINEL = "backstop-probe"
 BACKSTOP_PROBLEM = "(root): could not be validated"
 
@@ -282,7 +283,7 @@ def test_oversized_version_part_exits_2_without_traceback(
     assert "Traceback" not in result.stderr
 
 
-def test_nested_set_pattern_is_accepted_under_warnings_as_errors(
+def test_nested_set_pattern_exits_2_under_warnings_as_errors(
     valid_profile_dict: dict[str, object], write_profile: Callable[[object], Path]
 ) -> None:
     valid_profile_dict["pii_patterns"] = [NESTED_SET_PATTERN]
@@ -291,12 +292,13 @@ def test_nested_set_pattern_is_accepted_under_warnings_as_errors(
         [sys.executable, "-m", "incedental", "--config", str(path), "parse"],
         env=_warnings_env("error"),
     )
-    assert result.returncode == 1
+    assert result.returncode == 2
     assert result.stdout == ""
-    assert result.stderr == PARSE_STUB_LINE
+    assert result.stderr == f"incedental: profile {path}: {NESTED_SET_PROBLEM}\n"
+    assert "Traceback" not in result.stderr
 
 
-def test_nested_set_pattern_is_accepted_without_a_warning_line(
+def test_nested_set_pattern_exits_2_with_one_line_under_default_warnings(
     valid_profile_dict: dict[str, object], write_profile: Callable[[object], Path]
 ) -> None:
     valid_profile_dict["pii_patterns"] = [NESTED_SET_PATTERN]
@@ -305,9 +307,10 @@ def test_nested_set_pattern_is_accepted_without_a_warning_line(
         [sys.executable, "-m", "incedental", "--config", str(path), "parse"],
         env=_warnings_env(None),
     )
-    assert result.returncode == 1
+    assert result.returncode == 2
     assert result.stdout == ""
-    assert result.stderr == PARSE_STUB_LINE
+    assert result.stderr == f"incedental: profile {path}: {NESTED_SET_PROBLEM}\n"
+    assert "Traceback" not in result.stderr
 
 
 # In-process: no real input is known to reach the backstop, so the seams are patched.
