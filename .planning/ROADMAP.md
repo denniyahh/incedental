@@ -12,7 +12,7 @@ Incedental builds a zero-dependency Python 3.15+ CLI (`incedental`) and portable
 
 Decimal phases appear between their surrounding integers in numeric order.
 
-- [ ] **Phase 1: Project Scaffold, Shared Models & Profile Config** - Zero-dependency Python 3.15+ `uv` package, typed domain models, and fail-fast JSON profile loader
+- [x] **Phase 1: Project Scaffold, Shared Models & Profile Config** - Zero-dependency Python 3.15+ `uv` package, typed domain models, and fail-fast JSON profile loader (completed 2026-12-04)
 - [ ] **Phase 2: Lossless Markdown Parser & Atomic Status Updater** - Fenced-block-safe markdown log parser and CAS-guarded atomic `Status:` line updater with dry-run diff preview
 - [ ] **Phase 3: Deterministic Intra-Log Deduplication & Clustering** - Zero-LLM-cost partitioning of pre-linked vs open entries, artifact/similarity clustering, and semver recency tagging
 - [ ] **Phase 4: Issue Template Renderer & Fail-Closed PII Guard** - Stdlib YAML-subset GitHub Issue Form renderer, layered fail-closed PII scanner, and negative-control test suite
@@ -29,7 +29,7 @@ Decimal phases appear between their surrounding integers in numeric order.
   1. User can install and run `incedental` in a `uv`-managed Python `>=3.15` environment with zero external runtime dependencies (`dependencies = []`), and `ruff check`, `ruff format --check`, `mypy --strict`, and `pytest` all pass cleanly.
   2. User can load a JSON project profile via `--config <path>` with `name`, `log_path`, `upstream_repo`, `local_checkout`, `base_ref`, `fields`, and optional `fork_repo`, `issue_template`, `fork_labels`, `pii_patterns`, and `min_version_for_active`, with `~` paths automatically expanded.
   3. Passing malformed JSON, missing required profile fields, or an invalid regex in `pii_patterns` causes the CLI to fail fast with a clear diagnostic message on stderr and a non-zero exit code.
-**Plans**: 8/8 plans executed
+**Plans**: 8/8 plans complete
 
 Plans:
 - [x] 01-08-PLAN.md
@@ -109,7 +109,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Project Scaffold, Shared Models & Profile Config | 8/8 | In Progress | - |
+| 1. Project Scaffold, Shared Models & Profile Config | 8/8 | Complete    | 2026-12-04 |
 | 2. Lossless Markdown Parser & Atomic Status Updater | 0/TBD | Not started | - |
 | 3. Deterministic Intra-Log Deduplication & Clustering | 0/TBD | Not started | - |
 | 4. Issue Template Renderer & Fail-Closed PII Guard | 0/TBD | Not started | - |
