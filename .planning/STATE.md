@@ -2,17 +2,17 @@
 gsd_state_version: "1.0"
 current_phase: 1
 current_phase_name: Project Scaffold, Shared Models & Profile Config
-status: executing
-stopped_at: Completed 01-06-PLAN.md
-last_updated: "2026-12-05T00:04:56.656Z"
+status: verifying
+stopped_at: Completed 01-07-PLAN.md
+last_updated: "2026-12-05T00:06:31.142Z"
 last_activity: 2026-12-04
 last_activity_desc: Phase 01 execution started
-state_head: 381acb8a5079149054f03266711602b437df38b8
+state_head: 8834869044df392db8fad31953cc40bd6fdd458d
 progress:
   total_phases: 6
   completed_phases: 0
   total_plans: 7
-  completed_plans: 6
+  completed_plans: 7
   percent: 0
 ---
 
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-12-04)
 
 Phase: 1 (Project Scaffold, Shared Models & Profile Config) — READY TO EXECUTE
 Plan: 5 of 5
-Status: Ready to execute
+Status: Phase complete — ready for verification
 Last activity: 2026-12-04 — Phase 01 execution started
 
 Progress: [░░░░░░░░░░] 0%
@@ -62,6 +62,7 @@ Progress: [░░░░░░░░░░] 0%
 | Phase 01 P04 | 5min | 2 tasks | 2 files |
 | Phase 01 P05 | 6min | 2 tasks | 2 files |
 | Phase 1 P06 | 2min | 2 tasks | 2 files |
+| Phase 1 P07 | 3min | 2 tasks | 2 files |
 
 ## Accumulated Context
 
@@ -86,6 +87,7 @@ Recent decisions affecting current work:
 - [Phase 01]: Unexpandable ~user in log_path/local_checkout is a profile problem ('{key}: cannot expand ~ to a home directory'), not a crash
 - [Phase 01]: issue_template containment is lexical at load; Phase 4 render-template must resolve(strict=True) both paths and re-check containment (T-1-16)
 - [Phase 1]: 01-06: profile nesting and int-digit-limit errors exit 2 as '(root): JSON nesting is too deep' / '(root): integer literal is too long'; deeply nested pii_patterns report 'does not compile'
+- [Phase 1]: 01-07: kept ruff PEP 758 form 'except RuntimeError, ValueError:' over plan's parenthesised form (format gate wins)
 
 ### Pending Todos
 
@@ -105,6 +107,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-04T23:55:15.022Z
-Stopped at: Completed 01-06-PLAN.md
+Last session: 2026-12-05T00:06:31.000Z
+Stopped at: Completed 01-07-PLAN.md
 Resume file: None

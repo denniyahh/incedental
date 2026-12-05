@@ -29,9 +29,10 @@ Decimal phases appear between their surrounding integers in numeric order.
   1. User can install and run `incedental` in a `uv`-managed Python `>=3.15` environment with zero external runtime dependencies (`dependencies = []`), and `ruff check`, `ruff format --check`, `mypy --strict`, and `pytest` all pass cleanly.
   2. User can load a JSON project profile via `--config <path>` with `name`, `log_path`, `upstream_repo`, `local_checkout`, `base_ref`, `fields`, and optional `fork_repo`, `issue_template`, `fork_labels`, `pii_patterns`, and `min_version_for_active`, with `~` paths automatically expanded.
   3. Passing malformed JSON, missing required profile fields, or an invalid regex in `pii_patterns` causes the CLI to fail fast with a clear diagnostic message on stderr and a non-zero exit code.
-**Plans**: 6/6 plans executed
+**Plans**: 7/7 plans executed
 
 Plans:
+- [x] 01-07-PLAN.md
 - [x] 01-06-PLAN.md
 
 **Wave 1**
@@ -107,7 +108,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Project Scaffold, Shared Models & Profile Config | 6/6 | In Progress | - |
+| 1. Project Scaffold, Shared Models & Profile Config | 7/7 | In Progress | - |
 | 2. Lossless Markdown Parser & Atomic Status Updater | 0/TBD | Not started | - |
 | 3. Deterministic Intra-Log Deduplication & Clustering | 0/TBD | Not started | - |
 | 4. Issue Template Renderer & Fail-Closed PII Guard | 0/TBD | Not started | - |
