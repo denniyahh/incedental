@@ -250,21 +250,18 @@ def _absolute_path(value: str, key: str, problems: list[str]) -> Path | None:
     return Path(os.path.normpath(expanded))
 
 
-def _contained_template(value: str, checkout: Path, problems: list[str]) -> Path | None:
-    """Join ``value`` to ``checkout`` and require it strictly inside, lexically (D-10).
+def _template_escapes(value: str) -> bool:
+    """Whether ``value`` names no file strictly inside a checkout, decided lexically (D-10).
 
-    ``normpath`` must run before ``is_relative_to`` because pathlib keeps ``..`` segments.
+    It needs no checkout, so it is reported even when ``local_checkout`` is rejected (D-13).
     """
-    joined = Path(os.path.normpath(checkout / value))
-    if (
+    relative = os.path.normpath(value)
+    return (
         value.startswith("~")
         or PurePath(value).is_absolute()
-        or joined == checkout
-        or not joined.is_relative_to(checkout)
-    ):
-        problems.append(TEMPLATE_PROBLEM)
-        return None
-    return joined
+        or relative in (os.curdir, os.pardir)
+        or relative.startswith(os.pardir + os.sep)
+    )
 
 
 def _path_values(document: _ProfileObject, problems: list[str]) -> dict[str, Path]:
@@ -278,10 +275,11 @@ def _path_values(document: _ProfileObject, problems: list[str]) -> dict[str, Pat
                 paths[key] = path
     template = document.get("issue_template")
     checkout = paths.get("local_checkout")
-    if isinstance(template, str) and template and checkout is not None:
-        contained = _contained_template(template, checkout, problems)
-        if contained is not None:
-            paths["issue_template"] = contained
+    if isinstance(template, str) and template:
+        if _template_escapes(template):
+            problems.append(TEMPLATE_PROBLEM)
+        elif checkout is not None:
+            paths["issue_template"] = Path(os.path.normpath(checkout / template))
     return paths
 
 

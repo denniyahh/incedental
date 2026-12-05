@@ -15,6 +15,8 @@ VALIDATION_EXIT = 2
 STUB_EXIT = 1
 LINE_BREAKING_CATEGORIES = frozenset({"Cc", "Zl", "Zp"})
 FORGED_LINE = "incedental: profile /etc/passwd: forged"
+CHECKOUT_PROBLEM = "local_checkout: must be an absolute path or start with ~"
+TEMPLATE_PROBLEM = "issue_template: must be a relative path inside local_checkout"
 
 
 def _run_cli(
@@ -67,3 +69,17 @@ def test_plain_unknown_key_reports_one_readable_line(
     valid_profile_dict["typo"] = 1
     path = write_profile(valid_profile_dict)
     assert _problem_lines(_run_cli(path), 1) == [f"incedental: profile {path}: typo: unknown key"]
+
+
+# The absolute path is only validated as text, never opened.
+@pytest.mark.parametrize("template", ["/tmp/wrong.yml", "../x.yml"])  # noqa: S108
+def test_relative_checkout_does_not_hide_template_problem(
+    valid_profile_dict: dict[str, object], write_profile: WriteProfile, template: str
+) -> None:
+    valid_profile_dict["local_checkout"] = "repo"
+    valid_profile_dict["issue_template"] = template
+    path = write_profile(valid_profile_dict)
+    assert _problem_lines(_run_cli(path), 2) == [
+        f"incedental: profile {path}: {CHECKOUT_PROBLEM}",
+        f"incedental: profile {path}: {TEMPLATE_PROBLEM}",
+    ]
