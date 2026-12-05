@@ -1,136 +1,112 @@
 ---
 phase: 01-project-scaffold-shared-models-profile-config
-reviewed: 2026-12-04T00:00:00Z
+reviewed: 2026-12-05T01:12:17Z
 depth: deep
-files_reviewed: 2
+files_reviewed: 4
 files_reviewed_list:
+  - src/incedental/cli.py
   - src/incedental/config.py
   - tests/test_cli.py
+  - tests/test_profile_hardening.py
 findings:
-  critical: 1
-  warning: 3
-  info: 6
-  total: 10
+  critical: 0
+  warning: 2
+  info: 5
+  total: 7
   necessity: 0
 status: issues_found
 ---
 
-# Phase 1: Code Review Report (re-review after gap closure 01-07)
+# Phase 01: Code Review Report
 
-**Reviewed:** 2026-12-04
+**Reviewed:** 2026-12-05T01:12:17Z
 **Depth:** deep
-**Files Reviewed:** 2
+**Files Reviewed:** 4
 **Status:** issues_found
 
 ## Summary
 
-Scope: the 01-07 diff since `87adc87`. It widens `_absolute_path`'s `except RuntimeError` to `except RuntimeError, ValueError` (PEP 758 form, valid on the 3.15 target) and adds one real-process test. The call chain `cli.main` -> `load_profile` -> `_schema_problems` / `_path_values` was traced. Gates on this checkout: `pytest` 126 passed, `ruff check` and `ruff format --check` clean, `mypy --strict src tests` clean.
+I reviewed the four files changed since `034cfd8` (the quick-task fixes for the phase-1 external review), traced `cli.main` → `load_profile` → the schema and path checkers, and ran probes against the real interpreter. No critical defect was found. The test suite (156 passed), `ruff check`, `ruff format --check` and `mypy` are clean on HEAD.
 
-**The previous CR-01 is resolved.** In a child process (`python -I -m incedental ... parse`), `log_path: "~a\u0000b/x"` now gives rc=2 and exactly one `log_path: cannot expand ~ to a home directory` line. `local_checkout: "~\ud800/x"` gives rc=2 and the matching one line. A valid profile used as the control reached the stub (rc=1, one line). The previous review's rc=1 traceback on the same NUL input is the negative control. The path value never appears in stderr.
+Each must-trip control below was run, not inferred:
+- The regex-cache regression test does catch the old behaviour. The snippet from `tests/test_profile_hardening.py` run against `config.py` from `c6f1988^` returns `[["...(ambiguous syntax)"], [], ["...(ambiguous syntax)"]]`. On HEAD it returns `[[], [], []]`.
+- The one-line diagnostic invariant does **not** hold for argparse usage errors (WR-01). A newline plus ESC in an extra argv token reaches stderr raw.
+- U+202E (RIGHT-TO-LEFT OVERRIDE) in an unknown key reaches stderr raw (IN-01).
 
-**The same defect class remains on a different input (new CR-01).** Each numeric part of `min_version_for_active` is passed to `int()` without a length bound. A part longer than 4300 digits raises `ValueError` inside `_parse_version`, and that error escapes `load_profile`, so the process exits 1 with a 28-line traceback. Control: 4300 digits loads cleanly, and 4301 crashes. Other probes run in child processes: `a{4294967296}` in `pii_patterns` exits 2. `/a\u0000b` and `/\ud800` as `log_path` load (IN-03). A NUL byte in `issue_template` loads (IN-03). `"[[a]"` exits 1 with 3 stderr lines, and under `PYTHONWARNINGS=error` it exits 1 with a traceback while the valid control stays clean (WR-03, promoted from IN-02).
-
-Note on the plan: 01-07-PLAN's artifact `contains:` and its `rg -c "except \(RuntimeError, ValueError\)"` check expect the parenthesised form. The code uses the unparenthesised PEP 758 form, so that plan check would print nothing. This is a mismatch in the planning artifact, not a code defect.
-
-No necessity findings. The widened clause guards states that were reproduced (NUL and lone-surrogate `~user`).
+Necessity: the rubric was read. The guards added in this range (`_parse_version` ValueError, `_unusable_in_path`, the `Cs` escape, the validation backstop) each guard either data that crosses the profile trust boundary or a state shown to be reachable, so no necessity finding is made.
 
 ## Narrative Findings (AI reviewer)
 
-## Critical Issues
-
-### CR-01: An over-long version component in `min_version_for_active` crashes the loader with a traceback (exit 1, not 2)
-
-**File:** `src/incedental/config.py:74,174-184`
-**Status:** new
-**Issue:** `VERSION_PATTERN` puts no bound on the digit count. `_check_version` -> `_parse_version` runs `int(part)` on each group, and once a group exceeds `sys.get_int_max_str_digits()` (4300 by default) the call raises `ValueError: Exceeds the limit (4300 digits) for integer string conversion`. `load_profile` catches `ValueError` only around `json.loads`, so the exception reaches `cli.main` uncaught. Reproduced in a child process: `"min_version_for_active": "1"*4301 + ".0.0"` gives rc=1 and a 28-line traceback (frames `config.py:327 -> 298 -> 144 -> 183 -> 178`). Control: 4300 digits loads and reaches the stub. This is the D-05/D-14 violation that 01-06 and 01-07 closed for other inputs: an invalid profile must exit 2 with `incedental: profile <path>: <key>: <problem>` lines, not with exit 1, which means "runtime error" to the Phase 6 skill.
-**Fix:** Bound the components in the pattern so `int()` never sees an oversized string, and add a real-process test:
-```python
-VERSION_COMPONENT_MAX_DIGITS = 9
-_PART = rf"(0|[1-9][0-9]{{0,{VERSION_COMPONENT_MAX_DIGITS - 1}}})"
-VERSION_PATTERN: re.Pattern[str] = re.compile(rf"{_PART}\.{_PART}\.{_PART}")
-```
-With this bound an over-long component fails the existing `must be a numeric version X.Y.Z` check. Test: `"1"*4301 + ".0.0"` -> rc 2 and stderr exactly `incedental: profile <path>: min_version_for_active: must be a numeric version X.Y.Z\n`. Keep a 9-digit component as the must-pass control.
-
 ## Warnings
 
-### WR-01: Profile keys are echoed to stderr unescaped, so they can forge diagnostic lines or inject terminal escapes
+### WR-01: argparse usage errors bypass `_escaped`, so argv can still forge diagnostic lines and send terminal escapes
 
-**File:** `src/incedental/config.py:136,155-159,277-284` (problem strings), `src/incedental/cli.py:43,46` (writer)
-**Status:** open (carried forward; 01-07 did not touch it)
-**Issue:** Unknown, duplicate and nested `fields`/`fork_labels` keys and unknown role names are interpolated into problem strings exactly as written, and `cli._report_profile_failure` writes them unchanged. A key containing `\n` can forge a second `incedental: profile ...` line, and `\u001b[` can emit a raw ANSI escape. This breaks the one-problem-per-line contract (D-13/D-14). The `--config` path is written the same way.
-**Fix:** Escape untrusted fragments, e.g. `def _show(key: str) -> str: return key if key.isprintable() else ascii(key)`, in every f-string that embeds a profile key and for `config` in `cli.py`. Add a test with a newline in a key that asserts one stderr line per problem.
+**File:** `src/incedental/cli.py:30-32`
+**Issue:** `_report_profile_failure` escapes control characters, but `_Parser.error` writes argparse's `message` as it is. argparse quotes unrecognized arguments with plain `%s`. This probe:
 
-### WR-02: `base_ref` is not format-checked, so an option-like value reaches later `git` invocations
+```
+main(["--config", p, "parse", "x\nincedental: profile /etc/passwd: forged\x1b[31m"])
+```
 
-**File:** `src/incedental/config.py:215`
-**Status:** open (carried forward)
-**Issue:** `base_ref` only has to be a non-empty string, so `"--upload-pack=touch /tmp/pwn"` loads. SPEC Stage 2 fetches `base_ref` with `git`, where a leading `-` is an option-injection vector.
-**Fix:** Add a `_check_ref` that rejects a leading `-`, whitespace or control characters, `..`, `@{`, and a trailing `/` or `.lock`. Separately, use `--end-of-options` on every later `git` call.
-
-### WR-03: A pattern that triggers `FutureWarning` breaks the stderr format, and under `-W error` it crashes the loader
-
-**File:** `src/incedental/config.py:187-197`
-**Status:** promoted from IN-02 (new evidence)
-**Issue:** `re.compile("[[a]")` emits `FutureWarning: Possible nested set`. With default warnings the profile loads, but stderr carries 3 lines instead of 1 (reproduced). With `PYTHONWARNINGS=error` (or `-W error`), the warning is raised as an exception that `_regex_problem` does not catch (it handles only `re.error`, `OverflowError` and `RecursionError`). The result is rc=1 with a traceback ending `FutureWarning: Possible nested set at position 1`. Control: the valid profile under the same environment exits cleanly at the stub.
+writes `incedental: error: unrecognized arguments: x` on one line, then a second, forged line `incedental: profile /etc/passwd: forged` followed by a raw ESC `[31m`, and exits 1 (seen with `od -c`). The "invalid choice" path happens to use `repr` and is safe; "unrecognized arguments" is not. If an agent or a script builds argv from log content, it gets the line forgery that commit `accd8ad` set out to prevent.
 **Fix:**
 ```python
-with warnings.catch_warnings():
-    warnings.simplefilter("error", FutureWarning)
+def error(self, message: str) -> NoReturn:
+    self.print_usage(sys.stderr)
+    self.exit(ExitCode.RUNTIME, f"incedental: error: {_escaped(message)}\n")
+```
+(Move `_escaped` above `_Parser`, or into a small module both use.) Add a real-process test that sends an extra argv token containing `\n` and `\x1b` and asserts exactly one `incedental: error:` line with no Cc character.
+
+### WR-02: `pii_patterns` that CPython flags as "will change meaning" are now accepted silently, so the PII gate's behaviour depends on the interpreter version
+
+**File:** `src/incedental/config.py:199-214`
+**Issue:** `_regex_problem` now ignores the FutureWarning, so `"[[a]"` loads as valid with no diagnostic. CPython emits that warning exactly because a future release will parse the pattern differently (as a nested set). `pyproject.toml` sets `requires-python = ">=3.15"` with no upper bound. A PII pattern that matches today can therefore stop matching after an interpreter upgrade, and nothing at load time or later says so. That is a silent weakening of the guard `pii-check` relies on. Plan 01-08 rejected suppression for this reason. Commit `c6f1988` reversed that to remove the dependency on the re cache, but cache-independence does not require accepting the pattern. Separately, a later subcommand that recompiles the pattern under `-W error` after the 512-entry re cache has evicted it will raise an uncaught FutureWarning.
+**Fix:** Keep the verdict independent of the cache and still flag the pattern: clear the cache before a compile that promotes the warning.
+```python
+with warnings.catch_warnings(action="error", category=FutureWarning):
+    re.purge()  # a cached compile skips the parser and its warning
     try:
         re.compile(pattern)
     except FutureWarning:
         return " (ambiguous syntax)"
-    except re.error as exc:
-        ...
+    ...
 ```
-Add a real-process test for `"[[a]"` that asserts exit 2 and a single stderr line.
+If accepting the pattern is the operator's settled decision under D-03, record the upgrade risk next to the D-03 decision instead, and pin an upper bound on `requires-python`.
 
 ## Info
 
-### IN-01: `issue_template` containment is lexical only, so a symlink inside the checkout can escape it
+### IN-01: Bidi and format characters (category Cf) are not escaped
 
-**File:** `src/incedental/config.py:242-256`
-**Status:** open (carried forward)
-**Issue:** D-10 chooses a lexical check, so `Profile.issue_template` can name a symlink inside `local_checkout` whose target is outside it.
-**Fix:** Note this in the `Profile` docstring. `render-template` should `resolve()` and repeat the containment check before reading.
+**File:** `src/incedental/cli.py:24`
+**Issue:** `UNSAFE_CHAR_CATEGORIES` covers Cc/Zl/Zp/Cs but not Cf. A key containing U+202E was written to stderr raw (probe key: `typo`, then U+202E, then `yek nwonknu :`), so the rest of the line displays reversed. The line cannot break, but its visible text can be made to differ from its bytes ("Trojan Source" class).
+**Fix:** Add `"Cf"` to `UNSAFE_CHAR_CATEGORIES`. This also escapes zero-width characters and BOM, which is acceptable for diagnostics. Add a U+202E case to `test_unknown_key_cannot_forge_a_diagnostic_line`.
 
-### IN-03: NUL bytes and lone surrogates in path values without `~` are accepted
+### IN-02: The escaping is ambiguous because the backslash itself is not escaped
 
-**File:** `src/incedental/config.py:225-256`
-**Status:** open (carried forward; scope widened by new probes)
-**Issue:** `log_path: "/a\u0000b"`, `log_path: "/\ud800"` and `issue_template: "a\u0000b"` each load (child process, rc=1 at the stub). Every later filesystem call on such a path raises `ValueError` or `UnicodeEncodeError`. The `~user` variants now exit 2, so the error depends on whether the value starts with `~`.
-**Fix:** Reject `"\0"` and unencodable values (`os.fsencode` inside `try/except ValueError`) in `_absolute_path` and `_contained_template`, reporting `<key>: is not a valid path`.
+**File:** `src/incedental/cli.py:45-52`
+**Issue:** A key containing a real newline and a key containing the two characters `\` `n` both print as `\n`, so the user cannot tell which key to fix.
+**Fix:** Also escape the backslash (for example, treat a backslash character as unsafe), or quote the escaped key with `repr`.
 
-### IN-04: `Profile` is a frozen dataclass but `hash()` raises `TypeError`
+### IN-03: The validation backstop discards the cause, which hides internal bugs
 
-**File:** `src/incedental/config.py:14-28`
-**Status:** open (carried forward)
-**Issue:** `frozen=True` generates `__hash__`, but the `MappingProxyType` fields are unhashable.
-**Fix:** Document this, or set `__hash__ = None` explicitly, and test whichever you choose.
+**File:** `src/incedental/config.py:364-368`
+**Issue:** Any ValueError, RecursionError or Warning raised during schema or path checks becomes `(root): could not be validated`. The CLI prints only `problems`, so the `from exc` chain is never shown. A future programming error in a checker (a ValueError from a refactor) will look like a bad profile, exit 2, and carry no clue. The one generic line was an operator choice (01-08-PLAN), so this is Info.
+**Fix:** Add the exception class name, which quotes no profile content: `f"{ROOT_PATH}: could not be validated ({type(exc).__name__})"`.
 
-### IN-05: `Profile` construction is not type-checked; `json.loads` returns `Any`; `"(root)"` literal duplicates `ROOT_PATH`
+### IN-04: `issue_template` values starting with `~` are rejected with a message that does not fit them
 
-**File:** `src/incedental/config.py:317,319,331-348`
-**Status:** open (carried forward)
-**Issue:** `document` is `Any`, so `mypy --strict` cannot check the `Profile(...)` call. Line 317 still hard-codes `"(root)"`, while lines 323 and 326 use `ROOT_PATH`.
-**Fix:** Narrow `document` after validation (`cast` plus typed accessors), and use `ROOT_PATH` at line 317.
+**File:** `src/incedental/config.py:280`
+**Issue:** `"~draft.yml"` is a relative path inside the checkout, yet it is rejected with "must be a relative path inside local_checkout". Rejecting `~` may be intended (no home expansion for templates), but the message points the user at the wrong cause.
+**Fix:** Either reject only values that `expanduser` would change (`~`, `~/...`, `~user/...`), or give the `~` case its own message, such as `issue_template: must not start with ~`.
 
-### IN-06: `except ValueError` around `json.loads` labels every non-`JSONDecodeError` `ValueError` as "integer literal is too long"
+### IN-05: The missing-profile real-process test asserts only a non-zero exit
 
-**File:** `src/incedental/config.py:324-326`
-**Status:** open (carried forward)
-**Issue:** The clause is broader than the cause it names, and its comment names `sys.int_info.default_max_str_digits` when the limit that actually applies is `sys.get_int_max_str_digits()`. CR-01 shows the same limit firing outside this `try`.
-**Fix:** Correct the comment. Optionally, use `parse_int=_bounded_int` to raise `ProfileError` directly.
-
-### IN-07: The lone-surrogate cause of the new `ValueError` clause has no regression test
-
-**File:** `tests/test_cli.py:234-243`
-**Status:** new
-**Issue:** The new comment at `config.py:232` names two causes, and the plan's must-haves list both, but only the NUL cause has a test. The surrogate cause (`UnicodeEncodeError`) was checked once by a `python -c` probe at plan time and is not covered by any test. `local_checkout` also has no test, although it shares the same code path.
-**Fix:** Add a unit test in `tests/test_config_paths.py`: `_absolute_path("~\ud800/x", "local_checkout", problems)` returns `None` and appends exactly `local_checkout: cannot expand ~ to a home directory`.
+**File:** `tests/test_cli.py:95-99`
+**Issue:** `assert result.returncode != 0` would also pass on exit 2 or on a crash with a traceback (exit 1). The contract is exit 1 with one `cannot read` line, which the in-process test at line 156 pins but this real-process test does not.
+**Fix:** `assert result.returncode == 1` and `assert result.stderr == f"incedental: profile {missing}: cannot read: No such file or directory\n"`.
 
 ---
 
-_Reviewed: 2026-12-04_
+_Reviewed: 2026-12-05T01:12:17Z_
 _Reviewer: Claude (gsd-code-reviewer)_
 _Depth: deep_
