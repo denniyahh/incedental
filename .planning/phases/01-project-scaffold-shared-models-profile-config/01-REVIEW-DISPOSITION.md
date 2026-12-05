@@ -3,6 +3,34 @@ phase: 01
 review: 01-REVIEW.md
 titles: json
 findings:
+  - id: WR-01
+    severity: warning
+    disposition: fixed
+    title: "argparse usage errors bypass `_escaped`, so argv can still forge diagnostic lines and send terminal escapes"
+  - id: WR-02
+    severity: warning
+    disposition: open
+    title: "`pii_patterns` that CPython flags as \"will change meaning\" are now accepted silently, so the PII gate's behaviour depends on the interpreter version"
+  - id: IN-01
+    severity: info
+    disposition: open
+    title: "Bidi and format characters (category Cf) are not escaped"
+  - id: IN-02
+    severity: info
+    disposition: open
+    title: "The escaping is ambiguous because the backslash itself is not escaped"
+  - id: IN-03
+    severity: info
+    disposition: open
+    title: "The validation backstop discards the cause, which hides internal bugs"
+  - id: IN-04
+    severity: info
+    disposition: open
+    title: "`issue_template` values starting with `~` are rejected with a message that does not fit them"
+  - id: IN-05
+    severity: info
+    disposition: open
+    title: "The missing-profile real-process test asserts only a non-zero exit"
   - id: CR-01
     severity: critical
     disposition: open
@@ -11,52 +39,24 @@ findings:
     severity: critical
     disposition: open
     title: "A `pii_patterns` entry with about 500 or more nested groups crashes the loader with a traceback"
-  - id: WR-01
-    severity: warning
-    disposition: open
-    title: "Profile keys are echoed to stderr unescaped, so they can forge diagnostic lines or inject terminal escapes"
-  - id: WR-02
-    severity: warning
-    disposition: open
-    title: "`base_ref` is not format-checked, so an option-like value reaches later `git` invocations"
-  - id: IN-01
-    severity: info
-    disposition: open
-    title: "`issue_template` containment is lexical only, so a symlink inside the checkout can escape it"
-  - id: IN-02
-    severity: info
-    disposition: open
-    title: "A `FutureWarning` from `re.compile` writes an unformatted line to stderr"
-  - id: IN-03
-    severity: info
-    disposition: open
-    title: "A NUL byte in `log_path` or `local_checkout` is accepted"
-  - id: IN-04
-    severity: info
-    disposition: open
-    title: "`Profile` is a frozen dataclass but `hash()` raises `TypeError`"
-  - id: IN-05
-    severity: info
-    disposition: open
-    title: "`Profile` construction is not type-checked; `json.loads` returns `Any`"
-open: 9
+open: 8
 total: 9
-recorded: 2026-12-04T23:34:55.622Z
+recorded: 2026-12-05T01:14:55.064Z
 ---
 
 # Phase 01: Code Review Disposition
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
-| CR-01 | critical | open | - |
-| CR-02 | critical | open | - |
-| WR-01 | warning | open | - |
+| WR-01 | warning | fixed | 01-REVIEW-FIX.md |
 | WR-02 | warning | open | - |
 | IN-01 | info | open | - |
 | IN-02 | info | open | - |
 | IN-03 | info | open | - |
 | IN-04 | info | open | - |
 | IN-05 | info | open | - |
+| CR-01 | critical | open | - (not in the current review) |
+| CR-02 | critical | open | - (not in the current review) |
 
 Dispositions: `open` (recorded, not yet triaged), `fixed`, `skipped`, `deferred`.
 Set `deferred` by hand and put the reason in the Source cell; both are preserved. A `|` in the reason is kept as prose and escaped on the next run.
