@@ -191,3 +191,28 @@ def test_profile_at_size_cap_is_accepted(
 def test_unbounded_profile_does_not_exhaust_memory() -> None:
     result = _run_cli("/dev/zero", preexec=_limit_address_space)
     assert _problem_lines(result, 1) == [f"incedental: profile /dev/zero: {OVERSIZED_PROBLEM}"]
+
+
+def test_extra_argument_cannot_forge_a_usage_error_line() -> None:
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "incedental",
+            "--config",
+            "unused.yml",
+            "parse",
+            "x\n" + FORGED_LINE + "\x1b[31m",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=CHILD_TIMEOUT_SECONDS,
+    )
+    assert result.returncode == STUB_EXIT
+    lines = result.stderr.splitlines()
+    assert [line for line in lines if line.startswith("incedental: error:")] == [
+        "incedental: error: unrecognized arguments: x\\n" + FORGED_LINE + "\\x1b[31m"
+    ]
+    for line in lines:
+        assert not any(unicodedata.category(char) == "Cc" for char in line)

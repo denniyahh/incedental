@@ -24,12 +24,22 @@ SUBCOMMANDS: tuple[str, ...] = (
 UNSAFE_CHAR_CATEGORIES: frozenset[str] = frozenset({"Cc", "Zl", "Zp", "Cs"})
 
 
+def _escaped(text: str) -> str:
+    """Return ``text`` with every unsafe character escaped repr-style, so it stays one line."""
+    return "".join(
+        char.encode("unicode_escape").decode("ascii")
+        if unicodedata.category(char) in UNSAFE_CHAR_CATEGORIES
+        else char
+        for char in text
+    )
+
+
 class _Parser(argparse.ArgumentParser):
     """ArgumentParser whose usage errors exit 1; exit 2 is reserved for validation."""
 
     def error(self, message: str) -> NoReturn:
         self.print_usage(sys.stderr)
-        self.exit(ExitCode.RUNTIME, f"incedental: error: {message}\n")
+        self.exit(ExitCode.RUNTIME, f"incedental: error: {_escaped(message)}\n")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -40,16 +50,6 @@ def build_parser() -> argparse.ArgumentParser:
     for name in SUBCOMMANDS:
         subparsers.add_parser(name, color=False)
     return parser
-
-
-def _escaped(text: str) -> str:
-    """Return ``text`` with every unsafe character escaped repr-style, so it stays one line."""
-    return "".join(
-        char.encode("unicode_escape").decode("ascii")
-        if unicodedata.category(char) in UNSAFE_CHAR_CATEGORIES
-        else char
-        for char in text
-    )
 
 
 def _report_profile_failure(config: str, error: ProfileError | ProfileReadError) -> int:
