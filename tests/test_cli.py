@@ -5,6 +5,7 @@ import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from typing import NoReturn
 
 import pytest
 
@@ -20,6 +21,12 @@ REGEX_GROUP_DEPTH = 1000
 PATTERN_MARKER = "secretuser"
 NUL_BYTE_TILDE_PATH = "~a\x00b/x"
 TILDE_EXPAND_PROBLEM = "log_path: cannot expand ~ to a home directory"
+VERSION_PART_DIGITS = sys.int_info.default_max_str_digits + 1
+VERSION_PROBLEM = "min_version_for_active: must be a numeric version X.Y.Z"
+NESTED_SET_PATTERN = "[[a]"
+NESTED_SET_PROBLEM = "pii_patterns[0]: does not compile (ambiguous syntax)"
+BACKSTOP_SENTINEL = "backstop-probe"
+BACKSTOP_PROBLEM = "(root): could not be validated"
 
 
 def _run(command: list[str], env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
@@ -43,6 +50,24 @@ def _default_int_digit_limit_env() -> dict[str, str]:
     env = dict(os.environ)
     env["PYTHONINTMAXSTRDIGITS"] = str(sys.int_info.default_max_str_digits)
     return env
+
+
+def _warnings_env(action: str | None) -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONWARNINGS"}
+    if action is not None:
+        env["PYTHONWARNINGS"] = action
+    return env
+
+
+def _raiser(error: type[Exception]) -> Callable[..., NoReturn]:
+    def raise_error(*_args: object) -> NoReturn:
+        raise error(BACKSTOP_SENTINEL)
+
+    return raise_error
+
+
+def _raise_type_error(*_args: object) -> NoReturn:
+    raise TypeError(BACKSTOP_SENTINEL)
 
 
 def _write_text_profile(tmp_path: Path, text: str) -> Path:
@@ -241,6 +266,84 @@ def test_nul_byte_in_tilde_path_exits_2_without_traceback(
     assert result.stdout == ""
     assert result.stderr == f"incedental: profile {path}: {TILDE_EXPAND_PROBLEM}\n"
     assert "Traceback" not in result.stderr
+
+
+def test_oversized_version_part_exits_2_without_traceback(
+    valid_profile_dict: dict[str, object], write_profile: Callable[[object], Path]
+) -> None:
+    valid_profile_dict["min_version_for_active"] = "1" * VERSION_PART_DIGITS + ".0.0"
+    path = write_profile(valid_profile_dict)
+    result = _run(
+        [sys.executable, "-m", "incedental", "--config", str(path), "parse"],
+        env=_default_int_digit_limit_env(),
+    )
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert result.stderr == f"incedental: profile {path}: {VERSION_PROBLEM}\n"
+    assert "Traceback" not in result.stderr
+
+
+def test_nested_set_pattern_exits_2_under_warnings_as_errors(
+    valid_profile_dict: dict[str, object], write_profile: Callable[[object], Path]
+) -> None:
+    valid_profile_dict["pii_patterns"] = [NESTED_SET_PATTERN]
+    path = write_profile(valid_profile_dict)
+    result = _run(
+        [sys.executable, "-m", "incedental", "--config", str(path), "parse"],
+        env=_warnings_env("error"),
+    )
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert result.stderr == f"incedental: profile {path}: {NESTED_SET_PROBLEM}\n"
+    assert "Traceback" not in result.stderr
+
+
+def test_nested_set_pattern_exits_2_with_one_line_under_default_warnings(
+    valid_profile_dict: dict[str, object], write_profile: Callable[[object], Path]
+) -> None:
+    valid_profile_dict["pii_patterns"] = [NESTED_SET_PATTERN]
+    path = write_profile(valid_profile_dict)
+    result = _run(
+        [sys.executable, "-m", "incedental", "--config", str(path), "parse"],
+        env=_warnings_env(None),
+    )
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert result.stderr == f"incedental: profile {path}: {NESTED_SET_PROBLEM}\n"
+    assert "Traceback" not in result.stderr
+
+
+# In-process: no real input is known to reach the backstop, so the seams are patched.
+@pytest.mark.parametrize(
+    "target", ["incedental.config._parse_version", "incedental.config._absolute_path"]
+)
+@pytest.mark.parametrize("error", [ValueError, RecursionError, FutureWarning])
+def test_unexpected_error_in_validation_exits_2(
+    target: str,
+    error: type[Exception],
+    valid_profile_dict: dict[str, object],
+    write_profile: Callable[[object], Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(target, _raiser(error))
+    path = write_profile(valid_profile_dict)
+    assert main(["--config", str(path), "parse"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == f"incedental: profile {path}: {BACKSTOP_PROBLEM}\n"
+    assert "Traceback" not in captured.err
+
+
+def test_unexpected_type_error_in_validation_propagates(
+    valid_profile_dict: dict[str, object],
+    write_profile: Callable[[object], Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("incedental.config._parse_version", _raise_type_error)
+    path = write_profile(valid_profile_dict)
+    with pytest.raises(TypeError, match=BACKSTOP_SENTINEL):
+        main(["--config", str(path), "parse"])
 
 
 def test_usage_error_has_no_ansi_under_force_color() -> None:
