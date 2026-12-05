@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import warnings
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePath
@@ -74,6 +75,7 @@ REPO_PATTERN: re.Pattern[str] = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za
 VERSION_PATTERN: re.Pattern[str] = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 ABSOLUTE_PATH_KEYS: tuple[str, ...] = ("log_path", "local_checkout")
 TEMPLATE_PROBLEM = "issue_template: must be a relative path inside local_checkout"
+UNVALIDATED_PROBLEM = f"{ROOT_PATH}: could not be validated"
 
 _Checker = Callable[[object, str, list[str]], None]
 
@@ -175,7 +177,11 @@ def _parse_version(text: str) -> tuple[int, int, int] | None:
     match = VERSION_PATTERN.fullmatch(text)
     if match is None:
         return None
-    major, minor, patch = (int(part) for part in match.groups())
+    try:
+        major, minor, patch = (int(part) for part in match.groups())
+    except ValueError:
+        # int() refuses more digits than sys.get_int_max_str_digits() allows.
+        return None
     return (major, minor, patch)
 
 
@@ -186,14 +192,19 @@ def _check_version(value: object, path: str, problems: list[str]) -> None:
 
 def _regex_problem(pattern: str) -> str | None:
     """Describe why ``pattern`` does not compile, never quoting the pattern itself."""
-    try:
-        re.compile(pattern)
-    except re.error as exc:
-        # exc.msg can quote fragments of the pattern (group names, escapes), so only the
-        # position is reported.
-        return "" if exc.pos is None else f" at position {exc.pos}"
-    except OverflowError, RecursionError:
-        return ""
+    # FutureWarning marks set syntax whose meaning a future Python changes; promoting it
+    # here keeps the verdict independent of the caller's warning filters (D-03).
+    with warnings.catch_warnings(action="error", category=FutureWarning):
+        try:
+            re.compile(pattern)
+        except re.error as exc:
+            # exc.msg can quote fragments of the pattern (group names, escapes), so only the
+            # position is reported.
+            return "" if exc.pos is None else f" at position {exc.pos}"
+        except OverflowError, RecursionError:
+            return ""
+        except FutureWarning:
+            return " (ambiguous syntax)"
     return None
 
 
@@ -305,7 +316,9 @@ def load_profile(path: Path) -> Profile:
     Raises ``ProfileReadError`` when the file cannot be read and ``ProfileError``
     when its bytes are not UTF-8, not well-formed JSON, nested too deeply, hold an
     over-long integer literal, or do not match the profile schema (every schema
-    problem is collected into one error).
+    problem is collected into one error). An unexpected ValueError, RecursionError or
+    warning raised as an error during the schema or path checks becomes the single
+    problem ``(root): could not be validated``.
     """
     try:
         raw = path.read_bytes()
@@ -324,8 +337,11 @@ def load_profile(path: Path) -> Profile:
     except ValueError as exc:
         # The int-string digit limit (sys.int_info.default_max_str_digits).
         raise ProfileError((f"{ROOT_PATH}: integer literal is too long",)) from exc
-    problems = list(_schema_problems(document))
-    paths = _path_values(document, problems) if isinstance(document, _ProfileObject) else {}
+    try:
+        problems = list(_schema_problems(document))
+        paths = _path_values(document, problems) if isinstance(document, _ProfileObject) else {}
+    except (ValueError, RecursionError, Warning) as exc:
+        raise ProfileError((UNVALIDATED_PROBLEM,)) from exc
     if problems:
         raise ProfileError(tuple(problems))
     min_version = document.get("min_version_for_active")
