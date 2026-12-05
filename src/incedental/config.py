@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import sys
 import warnings
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -76,6 +77,7 @@ VERSION_PATTERN: re.Pattern[str] = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)
 ABSOLUTE_PATH_KEYS: tuple[str, ...] = ("log_path", "local_checkout")
 TEMPLATE_PROBLEM = "issue_template: must be a relative path inside local_checkout"
 UNVALIDATED_PROBLEM = f"{ROOT_PATH}: could not be validated"
+UNUSABLE_PATH_PROBLEM = "contains a character that cannot be used in a path"
 
 _Checker = Callable[[object, str, list[str]], None]
 
@@ -233,6 +235,17 @@ _VALUE_CHECKS: dict[str, _Checker] = {
 }
 
 
+def _unusable_in_path(value: str) -> bool:
+    """Whether ``value`` holds a NUL or a character the filesystem encoding cannot encode."""
+    if "\x00" in value:
+        return True
+    try:
+        value.encode(sys.getfilesystemencoding())
+    except UnicodeEncodeError:
+        return True
+    return False
+
+
 def _absolute_path(value: str, key: str, problems: list[str]) -> Path | None:
     """Expand a leading ``~`` and normalise ``value``; it must then be absolute (D-15).
 
@@ -246,6 +259,9 @@ def _absolute_path(value: str, key: str, problems: list[str]) -> Path | None:
         return None
     if not expanded.is_absolute():
         problems.append(f"{key}: must be an absolute path or start with ~")
+        return None
+    if _unusable_in_path(str(expanded)):
+        problems.append(f"{key}: {UNUSABLE_PATH_PROBLEM}")
         return None
     return Path(os.path.normpath(expanded))
 
@@ -276,7 +292,9 @@ def _path_values(document: _ProfileObject, problems: list[str]) -> dict[str, Pat
     template = document.get("issue_template")
     checkout = paths.get("local_checkout")
     if isinstance(template, str) and template:
-        if _template_escapes(template):
+        if _unusable_in_path(template):
+            problems.append(f"issue_template: {UNUSABLE_PATH_PROBLEM}")
+        elif _template_escapes(template):
             problems.append(TEMPLATE_PROBLEM)
         elif checkout is not None:
             paths["issue_template"] = Path(os.path.normpath(checkout / template))

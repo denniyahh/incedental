@@ -40,6 +40,7 @@ REGEX_VERDICT_SNIPPET = (
     "third = verdict()\n"
     "print(json.dumps([first, second, third]))\n"
 )
+UNUSABLE_PATH_PROBLEM = "contains a character that cannot be used in a path"
 
 
 def _run_cli(
@@ -132,3 +133,24 @@ def test_pattern_verdict_ignores_regex_cache(
     )
     assert "Traceback" not in result.stderr
     assert json.loads(result.stdout) == [expected, expected, expected]
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("log_path", "/var/log/a\x00b.md"),
+        ("log_path", "/var/log/\ud800.md"),
+        ("local_checkout", "/srv/a\x00b"),
+        ("local_checkout", "/srv/\ud800"),
+        ("issue_template", "a\x00b.yml"),
+        ("issue_template", "\ud800.yml"),
+    ],
+)
+def test_unusable_path_character_is_a_profile_error(
+    valid_profile_dict: dict[str, object], write_profile: WriteProfile, key: str, value: str
+) -> None:
+    valid_profile_dict[key] = value
+    path = write_profile(valid_profile_dict)
+    assert _problem_lines(_run_cli(path), 1) == [
+        f"incedental: profile {path}: {key}: {UNUSABLE_PATH_PROBLEM}"
+    ]
