@@ -78,6 +78,10 @@ ABSOLUTE_PATH_KEYS: tuple[str, ...] = ("log_path", "local_checkout")
 TEMPLATE_PROBLEM = "issue_template: must be a relative path inside local_checkout"
 UNVALIDATED_PROBLEM = f"{ROOT_PATH}: could not be validated"
 UNUSABLE_PATH_PROBLEM = "contains a character that cannot be used in a path"
+# A profile is a few kilobytes; this cap keeps an unbounded --config (such as /dev/zero)
+# from exhausting memory.
+MAX_PROFILE_BYTES = 1024 * 1024
+OVERSIZED_PROBLEM = f"{ROOT_PATH}: profile is larger than {MAX_PROFILE_BYTES} bytes"
 
 _Checker = Callable[[object, str, list[str]], None]
 
@@ -330,16 +334,20 @@ def load_profile(path: Path) -> Profile:
     """Read and decode the profile at ``path`` and build a ``Profile``.
 
     Raises ``ProfileReadError`` when the file cannot be read and ``ProfileError``
-    when its bytes are not UTF-8, not well-formed JSON, nested too deeply, hold an
+    when it is larger than ``MAX_PROFILE_BYTES`` (1 MiB; only that much plus one byte is
+    read), when its bytes are not UTF-8, not well-formed JSON, nested too deeply, hold an
     over-long integer literal, or do not match the profile schema (every schema
     problem is collected into one error). An unexpected ValueError, RecursionError or
     warning raised as an error during the schema or path checks becomes the single
     problem ``(root): could not be validated``.
     """
     try:
-        raw = path.read_bytes()
+        with path.open("rb") as handle:
+            raw = handle.read(MAX_PROFILE_BYTES + 1)
     except OSError as exc:
         raise ProfileReadError(exc.strerror or str(exc)) from exc
+    if len(raw) > MAX_PROFILE_BYTES:
+        raise ProfileError((OVERSIZED_PROBLEM,))
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError as exc:

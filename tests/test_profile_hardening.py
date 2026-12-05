@@ -1,6 +1,7 @@
 """Profile diagnostics stay one line per problem, and bad profiles exit 2 without a traceback."""
 
 import json
+import resource
 import subprocess
 import sys
 import unicodedata
@@ -41,6 +42,9 @@ REGEX_VERDICT_SNIPPET = (
     "print(json.dumps([first, second, third]))\n"
 )
 UNUSABLE_PATH_PROBLEM = "contains a character that cannot be used in a path"
+PROFILE_SIZE_CAP_BYTES = 1024 * 1024
+OVERSIZED_PROBLEM = f"(root): profile is larger than {PROFILE_SIZE_CAP_BYTES} bytes"
+CHILD_ADDRESS_SPACE_BYTES = 1024 * 1024 * 1024
 
 
 def _run_cli(
@@ -154,3 +158,36 @@ def test_unusable_path_character_is_a_profile_error(
     assert _problem_lines(_run_cli(path), 1) == [
         f"incedental: profile {path}: {key}: {UNUSABLE_PATH_PROBLEM}"
     ]
+
+
+def _limit_address_space() -> None:
+    limit = (CHILD_ADDRESS_SPACE_BYTES, CHILD_ADDRESS_SPACE_BYTES)
+    resource.setrlimit(resource.RLIMIT_AS, limit)
+
+
+def _padded_profile(profile: dict[str, object], tmp_path: Path, size: int) -> Path:
+    text = json.dumps(profile)
+    path = tmp_path / "padded.json"
+    path.write_text(text + " " * (size - len(text.encode("utf-8"))), encoding="utf-8")
+    return path
+
+
+def test_profile_over_size_cap_is_a_profile_error(
+    valid_profile_dict: dict[str, object], tmp_path: Path
+) -> None:
+    path = _padded_profile(valid_profile_dict, tmp_path, PROFILE_SIZE_CAP_BYTES + 1)
+    assert _problem_lines(_run_cli(path), 1) == [f"incedental: profile {path}: {OVERSIZED_PROBLEM}"]
+
+
+def test_profile_at_size_cap_is_accepted(
+    valid_profile_dict: dict[str, object], tmp_path: Path
+) -> None:
+    path = _padded_profile(valid_profile_dict, tmp_path, PROFILE_SIZE_CAP_BYTES)
+    result = _run_cli(path)
+    assert result.returncode == STUB_EXIT
+    assert result.stderr == "incedental: parse: not implemented yet\n"
+
+
+def test_unbounded_profile_does_not_exhaust_memory() -> None:
+    result = _run_cli("/dev/zero", preexec=_limit_address_space)
+    assert _problem_lines(result, 1) == [f"incedental: profile /dev/zero: {OVERSIZED_PROBLEM}"]
