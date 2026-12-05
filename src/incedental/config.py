@@ -229,7 +229,8 @@ def _absolute_path(value: str, key: str, problems: list[str]) -> Path | None:
     """
     try:
         expanded = Path(value).expanduser()
-    except RuntimeError:
+    # ValueError: the ~user name holds a NUL byte or a character the filesystem cannot encode.
+    except RuntimeError, ValueError:
         problems.append(f"{key}: cannot expand ~ to a home directory")
         return None
     if not expanded.is_absolute():
