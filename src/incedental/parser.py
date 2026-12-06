@@ -59,7 +59,6 @@ UNCLOSED_FENCE_PROBLEM = "line {line}: code fence opened here is never closed"
 DUPLICATE_FIELD_PROBLEM = (
     'line {line}: duplicate field "{label}" in entry {anchor} (first at line {first})'
 )
-SHARED_LABEL_PROBLEM = 'profile fields: roles {roles} share the label "{label}"'
 NO_NEWLINE_MARKER = "\\ No newline at end of file"
 FIELD_LABEL_END = b":**"
 UNKNOWN_ANCHOR_DETAIL = "no entry has this anchor"
@@ -326,21 +325,15 @@ class _EntryFields:
 def _label_roles(profile: Profile) -> dict[str, FieldRole]:
     """Map each profile label to its role, walking roles in ``FieldRole`` order (D-19, D-20).
 
-    A label claimed by two or more roles raises ``InputError``, one problem per label.
+    The profile loader rejects a label shared by two roles; should one get here, the first
+    role in ``FieldRole`` order keeps it.
     """
-    claims: dict[str, list[FieldRole]] = {}
+    roles: dict[str, FieldRole] = {}
     for role in FieldRole:
         label = profile.fields.get(role)
         if label is not None:
-            claims.setdefault(label, []).append(role)
-    problems = tuple(
-        SHARED_LABEL_PROBLEM.format(roles=", ".join(role.value for role in roles), label=label)
-        for label, roles in claims.items()
-        if len(roles) > 1
-    )
-    if problems:
-        raise InputError(problems)
-    return {label: roles[0] for label, roles in claims.items()}
+            roles.setdefault(label, role)
+    return roles
 
 
 def _next_field_state(
@@ -425,8 +418,8 @@ def _entry(
 def parse_log(data: bytes, profile: Profile) -> ParseResult:
     """Split ``data`` into lines and parse every dated entry.
 
-    A shared profile label, non-UTF-8 input, or any entry or field problem raises
-    ``InputError``; entry and field problems are reported together in line order.
+    Non-UTF-8 input or any entry or field problem raises ``InputError``; entry and field
+    problems are reported together in line order.
     """
     label_roles = _label_roles(profile)
     repo = re.escape(profile.upstream_repo)

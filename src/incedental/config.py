@@ -178,6 +178,22 @@ def _check_field_roles(value: object, path: str, problems: list[str]) -> None:
     )
 
 
+def _check_shared_labels(value: object, path: str, problems: list[str]) -> None:
+    """Reject a label claimed by two or more roles, naming the roles in ``FieldRole`` order."""
+    if not isinstance(value, dict):
+        return
+    claims: dict[str, list[str]] = {}
+    for role in FieldRole:
+        label = value.get(role.value)
+        if isinstance(label, str) and label:
+            claims.setdefault(label, []).append(role.value)
+    problems.extend(
+        f'{path}: roles {", ".join(roles)} share the label "{label}"'
+        for label, roles in claims.items()
+        if len(roles) > 1
+    )
+
+
 def _check_repo(value: object, path: str, problems: list[str]) -> None:
     if not isinstance(value, str) or not value:
         return
@@ -240,7 +256,7 @@ _VALUE_CHECKS: dict[str, _Checker] = {
     "upstream_repo": _all_of(_check_string, _check_repo),
     "local_checkout": _check_string,
     "base_ref": _check_string,
-    "fields": _all_of(_object_checker(_check_string), _check_field_roles),
+    "fields": _all_of(_object_checker(_check_string), _check_field_roles, _check_shared_labels),
     "fork_repo": _all_of(_check_string_or_null, _check_repo),
     "issue_template": _check_string,
     "fork_labels": _object_checker(_check_string_array),

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from incedental.config import Profile, load_profile
+from incedental.config import Profile, ProfileError, load_profile
 from incedental.models import FieldRole, StatusKind
 from incedental.parser import InputError, heading_hash, parse_log
 
@@ -16,7 +16,7 @@ FENCE = b"```"
 HEADING = b"## 2026-01-02 x"
 ANCHOR = "2026-01-02:" + heading_hash("2026-01-02 x")
 DUPLICATE_STATUS_PROBLEM = f'line 3: duplicate field "Status" in entry {ANCHOR} (first at line 2)'
-SHARED_STATUS_PROBLEM = 'profile fields: roles status, summary share the label "Status"'
+SHARED_STATUS_PROBLEM = 'fields: roles status, summary share the label "Status"'
 FENCED_STATUS_LINE = 6
 SAMPLE_STATUS_KINDS = [
     StatusKind.OPEN,
@@ -166,22 +166,46 @@ def test_duplicate_mapped_label_exits_2_in_real_process(
     assert "Traceback" not in result.stderr
 
 
-def test_label_shared_by_two_roles_is_an_error(
+def _profile_problems(
+    valid_profile_dict: dict[str, object],
+    write_profile: Callable[[object], Path],
+    fields: dict[str, str],
+) -> tuple[str, ...]:
+    with pytest.raises(ProfileError) as exc_info:
+        _profile_with_fields(valid_profile_dict, write_profile, fields)
+    return exc_info.value.problems
+
+
+def test_label_shared_by_two_roles_is_a_profile_error(
     valid_profile_dict: dict[str, object], write_profile: Callable[[object], Path]
 ) -> None:
-    profile = _profile_with_fields(valid_profile_dict, write_profile, SHARED_LABEL_FIELDS)
-    data = _log(HEADING, b"- **Status:** open")
-    assert _problems(data, profile) == (SHARED_STATUS_PROBLEM,)
+    problems = _profile_problems(valid_profile_dict, write_profile, SHARED_LABEL_FIELDS)
+    assert problems == (SHARED_STATUS_PROBLEM,)
 
 
 def test_shared_label_problem_ignores_profile_key_order(
     valid_profile_dict: dict[str, object], write_profile: Callable[[object], Path]
 ) -> None:
-    profile = _profile_with_fields(
+    problems = _profile_problems(
         valid_profile_dict, write_profile, SHARED_LABEL_FIELDS_SUMMARY_FIRST
     )
-    data = _log(HEADING, b"- **Status:** open")
-    assert _problems(data, profile) == (SHARED_STATUS_PROBLEM,)
+    assert problems == (SHARED_STATUS_PROBLEM,)
+
+
+def test_shared_label_is_reported_against_the_profile_before_the_log_is_read(
+    valid_profile_dict: dict[str, object], write_profile: Callable[[object], Path]
+) -> None:
+    profile = write_profile({**valid_profile_dict, "fields": SHARED_LABEL_FIELDS})
+    result = subprocess.run(
+        [sys.executable, "-m", "incedental", "--config", str(profile), "parse"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=PROCESS_TIMEOUT_SECONDS,
+    )
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert result.stderr == f"incedental: profile {profile}: {SHARED_STATUS_PROBLEM}\n"
 
 
 def test_fenced_block_inside_a_field_belongs_to_it(loaded_profile: Profile) -> None:
