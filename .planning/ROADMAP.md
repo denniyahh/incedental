@@ -12,10 +12,11 @@ Incedental builds a zero-dependency Python 3.15+ CLI (`incedental`) and portable
 
 Decimal phases appear between their surrounding integers in numeric order.
 
-- [ ] **Phase 1: Project Scaffold, Shared Models & Profile Config** - Zero-dependency Python 3.15+ `uv` package, typed domain models, and fail-fast JSON profile loader
+- [x] **Phase 1: Project Scaffold, Shared Models & Profile Config** - Zero-dependency Python 3.15+ `uv` package, typed domain models, and fail-fast JSON profile loader (completed 2026-12-04)
 - [ ] **Phase 2: Lossless Markdown Parser & Atomic Status Updater** - Fenced-block-safe markdown log parser and CAS-guarded atomic `Status:` line updater with dry-run diff preview
 - [ ] **Phase 3: Deterministic Intra-Log Deduplication & Clustering** - Zero-LLM-cost partitioning of pre-linked vs open entries, artifact/similarity clustering, and semver recency tagging
 - [ ] **Phase 4: Issue Template Renderer & Fail-Closed PII Guard** - Stdlib YAML-subset GitHub Issue Form renderer, layered fail-closed PII scanner, and negative-control test suite
+- [ ] **Phase 04.1: Supply-chain scanning: gitleaks pre-commit, pip-audit on push/PR and weekly, grouped weekly Dependabot for github-actions, each scanner proven with a planted control**
 - [ ] **Phase 5: GitHub CLI Wrapper, Plan Executor & Unified CLI** - Idempotent fork-mirror detection, dry-run/write plan execution with dual-gate PII checks, and per-cluster checkpointing
 - [ ] **Phase 6: Portable 5-Stage Agent Skill & First Target Validation** - Portable `SKILL.md` workflow, PII-free `gsd-core` example profile, and read-only dry-run validation against the real incident log
 
@@ -29,7 +30,27 @@ Decimal phases appear between their surrounding integers in numeric order.
   1. User can install and run `incedental` in a `uv`-managed Python `>=3.15` environment with zero external runtime dependencies (`dependencies = []`), and `ruff check`, `ruff format --check`, `mypy --strict`, and `pytest` all pass cleanly.
   2. User can load a JSON project profile via `--config <path>` with `name`, `log_path`, `upstream_repo`, `local_checkout`, `base_ref`, `fields`, and optional `fork_repo`, `issue_template`, `fork_labels`, `pii_patterns`, and `min_version_for_active`, with `~` paths automatically expanded.
   3. Passing malformed JSON, missing required profile fields, or an invalid regex in `pii_patterns` causes the CLI to fail fast with a clear diagnostic message on stderr and a non-zero exit code.
-**Plans**: TBD
+**Plans**: 8/8 plans complete
+
+Plans:
+- [x] 01-08-PLAN.md
+- [x] 01-07-PLAN.md
+- [x] 01-06-PLAN.md
+
+**Wave 1**
+- [x] 01-01-PLAN.md — Pin the uv/Python 3.15 toolchain, operator vets locked packages, install, gates green on the package skeleton (models.py)
+
+**Wave 2** *(blocked on Wave 1 completion)*
+- [x] 01-02-PLAN.md — Tracer: valid profile reaches the parse stub end to end; CLI contract (seven stubs, exit codes 0/1/2, D-14 stderr lines)
+
+**Wave 3** *(blocked on Wave 2 completion)*
+- [x] 01-03-PLAN.md — TDD: profile schema shape (required/unknown/duplicate keys, JSON types, collect-all)
+
+**Wave 4** *(blocked on Wave 3 completion)*
+- [x] 01-04-PLAN.md — TDD: profile value formats (field roles, owner/name, X.Y.Z version, pii_patterns regexes)
+
+**Wave 5** *(blocked on Wave 4 completion)*
+- [x] 01-05-PLAN.md — TDD: profile paths (~ expansion, absolute rule, normalisation, issue_template containment) and phase gate
 
 ### Phase 2: Lossless Markdown Parser & Atomic Status Updater
 **Goal**: Users can losslessly parse real-world append-only markdown incident logs into versioned JSON and atomically update targeted `Status:` lines without corrupting untouched prose, symlinks, or file metadata.
@@ -62,6 +83,16 @@ Decimal phases appear between their surrounding integers in numeric order.
   3. Automated test suite includes must-trip and must-pass negative-control tests for PII scanning, parser edge cases, and atomic writes, proving each safety guard catches real failure modes without false passes.
 **Plans**: TBD
 
+### Phase 04.1: Supply-chain scanning: gitleaks pre-commit, pip-audit on push/PR and weekly, grouped weekly Dependabot for github-actions, each scanner proven with a planted control (INSERTED)
+
+**Goal:** [Urgent work - to be planned]
+**Requirements**: TBD
+**Depends on:** Phase 4
+**Plans:** 0 plans
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 04.1 to break down)
+
 ### Phase 5: GitHub CLI Wrapper, Plan Executor & Unified CLI
 **Goal**: Users can idempotently detect existing personal-fork mirrors, preview full triage execution plans in dry-run mode, and safely execute approved upstream and fork-mirror actions with per-cluster log checkpointing.
 **Depends on**: Phase 2, Phase 3, Phase 4
@@ -89,7 +120,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Project Scaffold, Shared Models & Profile Config | 0/TBD | Not started | - |
+| 1. Project Scaffold, Shared Models & Profile Config | 8/8 | Complete    | 2026-12-04 |
 | 2. Lossless Markdown Parser & Atomic Status Updater | 0/TBD | Not started | - |
 | 3. Deterministic Intra-Log Deduplication & Clustering | 0/TBD | Not started | - |
 | 4. Issue Template Renderer & Fail-Closed PII Guard | 0/TBD | Not started | - |
