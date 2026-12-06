@@ -15,8 +15,8 @@ Requirements for initial release. Each maps to roadmap phases.
 
 ### Lossless Parsing & Atomic Log Updates
 
-- [ ] **PARSE-01**: User can run `incedental parse` to emit `schema_version: 1` JSON entries with deterministic stable anchors (`date + heading hash`), `status_kind`, `inline_urls`, normalized `version`, and line-span indices
-- [ ] **PARSE-02**: Parser handles fenced code blocks (never splitting on `## ` inside fences), multi-line fields, parenthetical `Status:` notes (`open (recurrence; ...)`, `bypassed (...)`), missing `Status:` lines, and mixed version formats (`@org/pkg 1.23.0`, backtick-wrapped JSON, `unknown`)
+- [x] **PARSE-01**: User can run `incedental parse` to emit `schema_version: 1` JSON entries with deterministic stable anchors (`date + heading hash`), `status_kind`, `inline_urls`, normalized `version`, and line-span indices
+- [x] **PARSE-02**: Parser handles fenced code blocks (never splitting on `## ` inside fences), multi-line fields, parenthetical `Status:` notes (`open (recurrence; ...)`, `bypassed (...)`), missing `Status:` lines, and mixed version formats (`@org/pkg 1.23.0`, backtick-wrapped JSON, `unknown`)
 - [ ] **PARSE-03**: User can run `incedental apply-status --updates <json>` in dry-run mode (default) to preview a unified diff of targeted `Status:` line updates without mutating `log_path`
 - [ ] **PARSE-04**: User can pass `--write` to `apply-status` to atomically update only targeted `Status:` lines via same-directory `tempfile` + `os.fsync` + `os.replace` (preserving symlinks, permissions, line endings, and byte-for-byte untouched prose) with a compare-and-swap guard against stale status lines
 
@@ -84,8 +84,8 @@ Which phases cover which requirements. Updated during roadmap creation.
 | CONF-01 | Phase 1 | Complete |
 | CONF-02 | Phase 1 | Complete |
 | CONF-03 | Phase 1 | Complete |
-| PARSE-01 | Phase 2 | Pending |
-| PARSE-02 | Phase 2 | Pending |
+| PARSE-01 | Phase 2 | Complete |
+| PARSE-02 | Phase 2 | Complete |
 | PARSE-03 | Phase 2 | Pending |
 | PARSE-04 | Phase 2 | Pending |
 | CLUST-01 | Phase 3 | Pending |

@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 2
 current_phase_name: Lossless Markdown Parser & Atomic Status Updater
 status: executing
-stopped_at: Completed 02-03-PLAN.md
-last_updated: "2026-12-06T16:34:54.605Z"
+stopped_at: Completed 02-04-PLAN.md
+last_updated: "2026-12-06T16:38:46.487Z"
 last_activity: 2026-12-06
 last_activity_desc: Phase 2 execution started
-state_head: f838f8e1b0bee7bad0d75b4c970bdb5962da7f7c
+state_head: cfd686b8ca510a674d6d7f73119dcdf3e4bb323b
 progress:
   total_phases: 7
   completed_phases: 1
   total_plans: 17
-  completed_plans: 11
+  completed_plans: 12
   percent: 14
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-04)
 ## Current Position
 
 Phase: 2 (Lossless Markdown Parser & Atomic Status Updater) — EXECUTING
-Plan: 4 of 9
+Plan: 5 of 9
 Status: Ready to execute
 Last activity: 2026-12-06 — Phase 2 execution started
 
@@ -67,6 +67,7 @@ Progress: [█░░░░░░░░░] 14%
 | Phase 02 P01 | 5 min | 2 tasks | 8 files |
 | Phase 02 P02 | 3 min | 2 tasks | 2 files |
 | Phase 2 P03 | 5 min | 2 tasks | 2 files |
+| Phase 02 P04 | 3 min | 2 tasks | 2 files |
 
 ## Accumulated Context
 
@@ -98,6 +99,8 @@ Recent decisions affecting current work:
 - [Phase 02]: 02-02: duplicate-anchor suffix counter keyed on base anchor (date:hash), so anchors stay unique even on an 8-hex collision
 - [Phase 02]: 02-02: fence opener/closer lines are fenced (never headings or field starts) but stay in the entry span
 - [Phase 2]: 02-03: blank line = spaces/tabs only; scan and field problems raised together in line order; shared-label check precedes decoding
+- [Phase 02]: 02-04: _upstream_refs takes the regex-escaped repo; parse_log escapes profile.upstream_repo once
+- [Phase 02]: 02-04: a JSON Version value that is not an object gives null package and norm
 
 ### Pending Todos
 
@@ -127,6 +130,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-06T16:34:54.491Z
-Stopped at: Completed 02-03-PLAN.md
+Last session: 2026-12-06T16:38:46.375Z
+Stopped at: Completed 02-04-PLAN.md
 Resume file: None
