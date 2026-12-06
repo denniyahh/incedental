@@ -2,9 +2,10 @@
 
 import datetime
 import hashlib
+import json
 import re
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
@@ -29,6 +30,16 @@ LIST_FENCE_OPEN_PATTERN: re.Pattern[str] = re.compile(
     r"^ {0,3}(?:[-+*]|[0-9]{1,9}[.)]) {1,4}(?P<run>`{3,}|~{3,})(?P<info>.*)$"
 )
 TAB_STOP = 4
+PACKAGE_VERSION_PATTERN: re.Pattern[str] = re.compile(
+    r"(?P<package>@[\w.-]+/[\w.-]+)\s+(?P<version>\S+)"
+)
+VERSION_TOKEN_PATTERN: re.Pattern[str] = re.compile(r"[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}")
+URL_PATTERN: re.Pattern[str] = re.compile(r"https?://[^\s<>\"'`]+")
+# No backtick: URL_PATTERN already stops before one (D-23).
+URL_TRAILING_CHARS = ").,"
+BACKTICK = "`"
+# Issue numbers start at 1 and are bounded to nine digits, so int() never meets the digit limit.
+ISSUE_NUMBER = r"([1-9][0-9]{0,8})\b"
 UNDATED_HEADING_PROBLEM = 'line {line}: "## " heading has no leading YYYY-MM-DD date'
 UNCLOSED_FENCE_PROBLEM = "line {line}: code fence opened here is never closed"
 DUPLICATE_FIELD_PROBLEM = (
@@ -114,6 +125,74 @@ def _status_kind(status_raw: str | None) -> StatusKind:
         return StatusKind.OTHER
     token = match.group().lower()
     return next((kind for kind in NAMED_STATUS_KINDS if kind.value == token), StatusKind.OTHER)
+
+
+def _json_version(text: str) -> tuple[str | None, str | None]:
+    """Return packageName and version from a JSON Version value; anything else gives nulls."""
+    try:
+        value = json.loads(text)
+    except ValueError, RecursionError:
+        return None, None
+    if not isinstance(value, dict):
+        return None, None
+    package, version = value.get("packageName"), value.get("version")
+    return (
+        package if isinstance(package, str) else None,
+        version if isinstance(version, str) else None,
+    )
+
+
+def _version_parts(raw: str | None) -> tuple[str | None, str | None]:
+    """Return (version_package, version_norm) from a raw Version value (D-22)."""
+    if raw is None:
+        return None, None
+    text = raw.strip()
+    if text.startswith(BACKTICK) and text.endswith(BACKTICK):
+        text = text[1:-1].strip()
+    if not text:
+        return None, None
+    package: str | None = None
+    if text.startswith("{"):
+        package, token = _json_version(text)
+    elif (match := PACKAGE_VERSION_PATTERN.search(text)) is not None:
+        package, token = match["package"], match["version"]
+    else:
+        token = text.split()[0]
+    if token is None or VERSION_TOKEN_PATTERN.fullmatch(token) is None:
+        return package, None
+    return package, token
+
+
+def _inline_urls(texts: Sequence[str]) -> tuple[str, ...]:
+    """Return every http(s) URL in order of first appearance, trimmed and de-duplicated (D-23)."""
+    urls = (
+        match.group().rstrip(URL_TRAILING_CHARS)
+        for text in texts
+        for match in URL_PATTERN.finditer(text)
+    )
+    return tuple(dict.fromkeys(urls))
+
+
+def _upstream_refs(texts: Sequence[str], repo: str) -> tuple[int, ...]:
+    """Return the sorted unique issue numbers of ``repo``, an already regex-escaped owner/name.
+
+    Issue URLs (comment fragments included) and ``owner/name#N`` shorthand count; pull URLs,
+    other repos and shorthand preceded by a path character do not (D-23).
+    """
+    patterns = (
+        re.compile(rf"https://github\.com/{repo}/issues/{ISSUE_NUMBER}", re.IGNORECASE),
+        re.compile(rf"(?<![\w./-]){repo}#{ISSUE_NUMBER}", re.IGNORECASE),
+    )
+    return tuple(
+        sorted(
+            {
+                int(match.group(1))
+                for pattern in patterns
+                for text in texts
+                for match in pattern.finditer(text)
+            }
+        )
+    )
 
 
 def _fence_opener(text: str) -> tuple[str, int] | None:
@@ -278,11 +357,17 @@ def _entry(
     anchor: str,
     label_roles: Mapping[str, FieldRole],
     fences: _Fences,
+    repo: str,
 ) -> tuple[IncidentEntry, list[tuple[int, str]]]:
-    """Build the entry whose heading is at 0-based ``start``; also return its field problems."""
+    """Build the entry whose heading is at 0-based ``start``; also return its field problems.
+
+    ``repo`` is the regex-escaped upstream repo whose issue numbers become upstream_refs.
+    """
     found = _EntryFields(anchor, label_roles)
     _collect_fields(texts, start, end, fences, found)
     status_line, status_raw = found.status if found.status is not None else (None, None)
+    version_package, version_norm = _version_parts(found.version_raw)
+    entry_texts = texts[start:end]
     entry = IncidentEntry(
         anchor=anchor,
         date=anchor[: anchor.index(":")],
@@ -293,12 +378,12 @@ def _entry(
         status_raw=status_raw,
         status_kind=_status_kind(status_raw),
         version_raw=found.version_raw,
-        version_package=None,
-        version_norm=None,
+        version_package=version_package,
+        version_norm=version_norm,
         fields=MappingProxyType(found.fields),
         extra_fields=MappingProxyType(found.extra_fields),
-        inline_urls=(),
-        upstream_refs=(),
+        inline_urls=_inline_urls(entry_texts),
+        upstream_refs=_upstream_refs(entry_texts, repo),
     )
     return entry, found.problems
 
@@ -310,6 +395,7 @@ def parse_log(data: bytes, profile: Profile) -> ParseResult:
     ``InputError``; entry and field problems are reported together in line order.
     """
     label_roles = _label_roles(profile)
+    repo = re.escape(profile.upstream_repo)
     try:
         data.decode("utf-8")
     except UnicodeDecodeError as exc:
@@ -323,7 +409,7 @@ def parse_log(data: bytes, profile: Profile) -> ParseResult:
     ends = [index for index, _ in headings[1:]] + [len(texts)]
     entries: list[IncidentEntry] = []
     for (start, anchor), end in zip(headings, ends, strict=False):
-        entry, entry_problems = _entry(texts, start, end, anchor, label_roles, fences)
+        entry, entry_problems = _entry(texts, start, end, anchor, label_roles, fences, repo)
         entries.append(entry)
         problems.extend(entry_problems)
     if problems:
