@@ -60,6 +60,10 @@ NO_NEWLINE_MARKER = "\\ No newline at end of file"
 FIELD_LABEL_END = b":**"
 UNKNOWN_ANCHOR_DETAIL = "no entry has this anchor"
 CAS_MISMATCH_DETAIL = "current status differs from expected_status_raw"
+NO_STATUS_LINE_DETAIL = "entry has no Status line"
+MULTILINE_STATUS_DETAIL = "current status spans more than one line"
+DUPLICATE_ANCHOR_DETAIL = "anchor already updated by updates[{first_index}]"
+INVALID_NEW_STATUS_DETAIL = "new_status must be non-empty, on one line and encodable as UTF-8"
 EXTRACTED_ROLES: tuple[FieldRole, ...] = (
     FieldRole.COMPONENT,
     FieldRole.ARTIFACT,
@@ -624,27 +628,74 @@ def _rewrite_status(line: bytes, new_status: str) -> bytes:
     return prefix + b" " + new_status.encode("utf-8") + _line_ending(line)
 
 
+def _new_status_is_valid(text: str) -> bool:
+    """Non-empty, one line by every `str.splitlines` break, and encodable as UTF-8 (D-26)."""
+    if not text.strip() or text.splitlines() != [text]:
+        return False
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _entry_conflict(
+    entry: IncidentEntry | None, update: StatusUpdate
+) -> tuple[ConflictReason, str] | None:
+    """Return the first reason the target entry cannot take this update, if any (D-34 order)."""
+    if entry is None:
+        return ConflictReason.UNKNOWN_ANCHOR, UNKNOWN_ANCHOR_DETAIL
+    if entry.status_line is None:
+        return ConflictReason.NO_STATUS_LINE, NO_STATUS_LINE_DETAIL
+    if entry.status_raw is not None and "\n" in entry.status_raw:
+        return ConflictReason.MULTILINE_STATUS, MULTILINE_STATUS_DETAIL
+    if entry.status_raw != update.expected_status_raw:
+        return ConflictReason.CAS_MISMATCH, CAS_MISMATCH_DETAIL
+    return None
+
+
+def _update_conflicts(
+    index: int,
+    update: StatusUpdate,
+    entry: IncidentEntry | None,
+    first_index: Mapping[str, int],
+) -> list[Conflict]:
+    """Return every conflict of one update: duplicate, invalid new status, then entry checks."""
+    found: list[Conflict] = []
+    if update.anchor in first_index:
+        detail = DUPLICATE_ANCHOR_DETAIL.format(first_index=first_index[update.anchor])
+        found.append(Conflict(index, update.anchor, ConflictReason.DUPLICATE_ANCHOR, detail))
+    if not _new_status_is_valid(update.new_status):
+        found.append(
+            Conflict(
+                index, update.anchor, ConflictReason.INVALID_NEW_STATUS, INVALID_NEW_STATUS_DETAIL
+            )
+        )
+    entry_conflict = _entry_conflict(entry, update)
+    if entry_conflict is not None:
+        found.append(Conflict(index, update.anchor, *entry_conflict))
+    return found
+
+
 def plan_status_updates(
     result: ParseResult, updates: Sequence[StatusUpdate]
 ) -> tuple[tuple[bytes, ...], tuple[Conflict, ...]]:
-    """Return the log lines with every Status rewrite applied, and the conflicts found.
+    """Return the log lines with every conflict-free Status rewrite applied, and every conflict.
 
-    The status comparison is exact (D-26); every untouched line is the original object.
+    Conflicts are collected for all updates, in update order (D-27, D-34). The status
+    comparison is exact (D-26); no line is ever inserted; every untouched line is the
+    original object.
     """
     by_anchor = {entry.anchor: entry for entry in result.entries}
+    first_index: dict[str, int] = {}
     lines = list(result.lines)
     conflicts: list[Conflict] = []
     for index, update in enumerate(updates):
         entry = by_anchor.get(update.anchor)
-        if entry is None:
-            conflicts.append(
-                Conflict(index, update.anchor, ConflictReason.UNKNOWN_ANCHOR, UNKNOWN_ANCHOR_DETAIL)
-            )
-        elif entry.status_line is None or entry.status_raw != update.expected_status_raw:
-            conflicts.append(
-                Conflict(index, update.anchor, ConflictReason.CAS_MISMATCH, CAS_MISMATCH_DETAIL)
-            )
-        else:
+        found = _update_conflicts(index, update, entry, first_index)
+        first_index.setdefault(update.anchor, index)
+        conflicts.extend(found)
+        if not found and entry is not None and entry.status_line is not None:
             position = entry.status_line - 1
             lines[position] = _rewrite_status(lines[position], update.new_status)
     return tuple(lines), tuple(conflicts)
