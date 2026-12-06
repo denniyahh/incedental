@@ -10,9 +10,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
-from typing import NamedTuple
+from typing import NamedTuple, NoReturn, cast
 
-from incedental.config import Profile
+from incedental.config import Profile, _json_type_name, _ProfileObject
 from incedental.models import (
     ApplyResult,
     Conflict,
@@ -505,16 +505,110 @@ def parse_output(log_path: Path, result: ParseResult) -> dict[str, object]:
     }
 
 
+UPDATES_KEYS = ("schema_version", "updates")
+UPDATE_ITEM_KEYS = ("anchor", "expected_status_raw", "new_status")
+UPDATES_SCHEMA_VERSION = 1
+SCHEMA_VERSION_PROBLEM = "schema_version: must be 1"
+UPDATES_ROOT_PATH = "(root)"
+UNVALIDATED_UPDATES_PROBLEM = f"{UPDATES_ROOT_PATH}: could not be validated"
+
+
+def _reject_updates_constant(name: str) -> NoReturn:
+    raise InputError((f"{UPDATES_ROOT_PATH}: {name} is not valid JSON",))
+
+
+def _decode_updates(data: bytes) -> object:
+    """Decode the --updates bytes; every decode failure is one ``InputError`` problem."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise InputError((f"byte {exc.start}: not valid UTF-8",)) from exc
+    try:
+        return json.loads(
+            text, object_pairs_hook=_ProfileObject, parse_constant=_reject_updates_constant
+        )
+    except json.JSONDecodeError as exc:
+        raise InputError((f"line {exc.lineno} column {exc.colno}: {exc.msg}",)) from exc
+    except RecursionError as exc:
+        raise InputError((f"{UPDATES_ROOT_PATH}: JSON nesting is too deep",)) from exc
+    except ValueError as exc:
+        # The int-string digit limit (sys.int_info.default_max_str_digits).
+        raise InputError((f"{UPDATES_ROOT_PATH}: integer literal is too long",)) from exc
+
+
+def _object_key_problems(document: _ProfileObject, keys: tuple[str, ...], prefix: str) -> list[str]:
+    problems = [f"{prefix}{key}: duplicate key" for key in document.duplicate_keys]
+    problems.extend(f"{prefix}{key}: unknown key" for key in document if key not in keys)
+    problems.extend(
+        f"{prefix}{key}: required key is missing" for key in keys if key not in document
+    )
+    return problems
+
+
+def _item_problems(item: object, path: str) -> list[str]:
+    if not isinstance(item, _ProfileObject):
+        return [f"{path}: expected an object, got {_json_type_name(item)}"]
+    problems = _object_key_problems(item, UPDATE_ITEM_KEYS, f"{path}.")
+    for key in UPDATE_ITEM_KEYS:
+        if key not in item:
+            continue
+        value = item[key]
+        if not isinstance(value, str):
+            problems.append(f"{path}.{key}: expected a string, got {_json_type_name(value)}")
+            continue
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            problems.append(f"{path}.{key}: contains a lone surrogate")
+    return problems
+
+
+def _updates_problems(document: object) -> list[str]:
+    """Return every shape problem in a decoded --updates document, in a deterministic order."""
+    if not isinstance(document, _ProfileObject):
+        return [f"{UPDATES_ROOT_PATH}: expected a JSON object, got {_json_type_name(document)}"]
+    problems = _object_key_problems(document, UPDATES_KEYS, "")
+    if "schema_version" in document:
+        version = document["schema_version"]
+        if (
+            not isinstance(version, int)
+            or isinstance(version, bool)
+            or version != UPDATES_SCHEMA_VERSION
+        ):
+            problems.append(SCHEMA_VERSION_PROBLEM)
+    if "updates" in document:
+        items = document["updates"]
+        if not isinstance(items, list):
+            problems.append(f"updates: expected an array, got {_json_type_name(items)}")
+        else:
+            for index, item in enumerate(items):
+                problems.extend(_item_problems(item, f"updates[{index}]"))
+    return problems
+
+
 def load_updates(data: bytes) -> tuple[StatusUpdate, ...]:
-    """Build one StatusUpdate per item of the document's "updates" list."""
-    document = json.loads(data.decode("utf-8"))
+    """Build one StatusUpdate per item of the document's "updates" list.
+
+    Raises ``InputError`` when the bytes are not UTF-8, not well-formed JSON (NaN and
+    Infinity included), nested too deeply, hold an over-long integer literal, or do not match
+    the updates schema; every schema problem is collected into one error (D-33).
+    """
+    document = _decode_updates(data)
+    try:
+        problems = _updates_problems(document)
+    except (ValueError, RecursionError) as exc:
+        raise InputError((UNVALIDATED_UPDATES_PROBLEM,)) from exc
+    if problems:
+        raise InputError(tuple(problems))
+    # The checks above proved the shape: an object whose "updates" is a list of string maps.
+    items = cast(list[Mapping[str, str]], cast(_ProfileObject, document)["updates"])
     return tuple(
         StatusUpdate(
             anchor=item["anchor"],
             expected_status_raw=item["expected_status_raw"],
             new_status=item["new_status"],
         )
-        for item in document["updates"]
+        for item in items
     )
 
 
