@@ -50,6 +50,16 @@ def write_profile(tmp_path: Path) -> Callable[[object], Path]:
 
 
 @pytest.fixture
+def write_updates(tmp_path: Path) -> Callable[[object], Path]:
+    def _write(data: object) -> Path:
+        path = tmp_path / "updates.json"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return path
+
+    return _write
+
+
+@pytest.fixture
 def valid_profile_path(
     valid_profile_dict: dict[str, object], write_profile: Callable[[object], Path]
 ) -> Path:
