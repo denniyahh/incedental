@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 2
 current_phase_name: Lossless Markdown Parser & Atomic Status Updater
 status: executing
-stopped_at: Phase 2 context gathered
-last_updated: "2026-12-06T15:51:45.033Z"
+stopped_at: Completed 02-01-PLAN.md
+last_updated: "2026-12-06T16:25:16.979Z"
 last_activity: 2026-12-06
-last_activity_desc: Phase 2 planning complete
-state_head: a0ca0cc1714ff0ccec29d80e757989329effa639
+last_activity_desc: Phase 2 execution started
+state_head: 03ccd458e40bca4a7e5ae4620834271d4d15ed97
 progress:
   total_phases: 7
   completed_phases: 1
   total_plans: 17
-  completed_plans: 8
+  completed_plans: 9
   percent: 14
 ---
 
@@ -23,14 +23,14 @@ progress:
 See: .planning/PROJECT.md (updated 2026-12-04)
 
 **Core value:** Turn noisy, append-only incident logs into verified, deduplicated, PII-free upstream GitHub issues and idempotent fork mirrors with zero accidental mutations or leaks.
-**Current focus:** Phase 01 — Project Scaffold, Shared Models & Profile Config
+**Current focus:** Phase 2 — Lossless Markdown Parser & Atomic Status Updater
 
 ## Current Position
 
-Phase: 2 (Lossless Markdown Parser & Atomic Status Updater) — READY TO EXECUTE
-Plan: Not started
+Phase: 2 (Lossless Markdown Parser & Atomic Status Updater) — EXECUTING
+Plan: 2 of 9
 Status: Ready to execute
-Last activity: 2026-12-06 — Phase 2 planning complete
+Last activity: 2026-12-06 — Phase 2 execution started
 
 Progress: [█░░░░░░░░░] 14%
 
@@ -64,6 +64,7 @@ Progress: [█░░░░░░░░░] 14%
 | Phase 1 P06 | 2min | 2 tasks | 2 files |
 | Phase 1 P07 | 3min | 2 tasks | 2 files |
 | Phase 1 P08 | 4min | 2 tasks | 2 files |
+| Phase 02 P01 | 5 min | 2 tasks | 8 files |
 
 ## Accumulated Context
 
@@ -91,6 +92,7 @@ Recent decisions affecting current work:
 - [Phase 1]: 01-07: kept ruff PEP 758 form 'except RuntimeError, ValueError:' over plan's parenthesised form (format gate wins)
 - [Phase 1]: 01-08: CR-01 closed by catching int() ValueError in _parse_version, not by bounding VERSION_PATTERN
 - [Phase 1]: 01-08: FutureWarning from re.compile promoted to a pattern problem so the verdict ignores warning filters
+- [Phase 02]: A leading U+FEFF is stripped from line 1 matching text only; line bytes keep it so reassembly stays byte-exact
 
 ### Pending Todos
 
@@ -120,6 +122,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-06T14:53:11.043Z
-Stopped at: Phase 2 context gathered
-Resume file: .planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-CONTEXT.md
+Last session: 2026-12-06T16:25:16.860Z
+Stopped at: Completed 02-01-PLAN.md
+Resume file: None
