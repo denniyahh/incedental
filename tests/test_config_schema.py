@@ -18,6 +18,7 @@ OPTIONAL_KEYS = (
     "pii_patterns",
     "min_version_for_active",
 )
+UNMATCHABLE_LABEL_PROBLEM = 'fields.status: label must not contain "*" or a newline'
 
 WriteProfile = Callable[[object], Path]
 
@@ -222,3 +223,17 @@ def test_rejects_schema_problem_through_cli_with_exit_2(
     assert exit_code == 2
     assert stderr == f"incedental: profile {path}: fork_lables: unknown key\n"
     assert "not implemented yet" not in stderr
+
+
+def test_field_label_containing_an_asterisk_is_rejected(
+    valid_profile_dict: dict[str, object], write_profile: WriteProfile
+) -> None:
+    _set_at(valid_profile_dict, ("fields", "status"), "Sta*tus")
+    assert _problems(write_profile(valid_profile_dict)) == (UNMATCHABLE_LABEL_PROBLEM,)
+
+
+def test_field_label_containing_a_newline_is_rejected(
+    valid_profile_dict: dict[str, object], write_profile: WriteProfile
+) -> None:
+    _set_at(valid_profile_dict, ("fields", "status"), "Sta\ntus")
+    assert _problems(write_profile(valid_profile_dict)) == (UNMATCHABLE_LABEL_PROBLEM,)

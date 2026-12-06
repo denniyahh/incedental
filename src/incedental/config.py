@@ -178,6 +178,12 @@ def _check_field_roles(value: object, path: str, problems: list[str]) -> None:
     )
 
 
+def _check_label_matchable(value: object, path: str, problems: list[str]) -> None:
+    """Reject a label no field line can carry: the parser reads labels up to "*" on one line."""
+    if isinstance(value, str) and ("*" in value or "\n" in value):
+        problems.append(f'{path}: label must not contain "*" or a newline')
+
+
 def _check_shared_labels(value: object, path: str, problems: list[str]) -> None:
     """Reject a label claimed by two or more roles, naming the roles in ``FieldRole`` order."""
     if not isinstance(value, dict):
@@ -256,7 +262,11 @@ _VALUE_CHECKS: dict[str, _Checker] = {
     "upstream_repo": _all_of(_check_string, _check_repo),
     "local_checkout": _check_string,
     "base_ref": _check_string,
-    "fields": _all_of(_object_checker(_check_string), _check_field_roles, _check_shared_labels),
+    "fields": _all_of(
+        _object_checker(_all_of(_check_string, _check_label_matchable)),
+        _check_field_roles,
+        _check_shared_labels,
+    ),
     "fork_repo": _all_of(_check_string_or_null, _check_repo),
     "issue_template": _check_string,
     "fork_labels": _object_checker(_check_string_array),
