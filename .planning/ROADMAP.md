@@ -16,6 +16,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [ ] **Phase 2: Lossless Markdown Parser & Atomic Status Updater** - Fenced-block-safe markdown log parser and CAS-guarded atomic `Status:` line updater with dry-run diff preview
 - [ ] **Phase 3: Deterministic Intra-Log Deduplication & Clustering** - Zero-LLM-cost partitioning of pre-linked vs open entries, artifact/similarity clustering, and semver recency tagging
 - [ ] **Phase 4: Issue Template Renderer & Fail-Closed PII Guard** - Stdlib YAML-subset GitHub Issue Form renderer, layered fail-closed PII scanner, and negative-control test suite
+- [ ] **Phase 04.1: Supply-chain scanning: gitleaks pre-commit, pip-audit on push/PR and weekly, grouped weekly Dependabot for github-actions, each scanner proven with a planted control**
 - [ ] **Phase 5: GitHub CLI Wrapper, Plan Executor & Unified CLI** - Idempotent fork-mirror detection, dry-run/write plan execution with dual-gate PII checks, and per-cluster checkpointing
 - [ ] **Phase 6: Portable 5-Stage Agent Skill & First Target Validation** - Portable `SKILL.md` workflow, PII-free `gsd-core` example profile, and read-only dry-run validation against the real incident log
 
@@ -81,6 +82,16 @@ Plans:
   2. User can run `incedental pii-check <file>` to scan titles, upstream bodies, comments, and fork bodies against profile `pii_patterns` plus built-in path/secret regexes (Unix/macOS/Windows home paths, dash-encoded session paths, URL-encoded paths), failing closed with a non-zero exit code on any hit or scanner error.
   3. Automated test suite includes must-trip and must-pass negative-control tests for PII scanning, parser edge cases, and atomic writes, proving each safety guard catches real failure modes without false passes.
 **Plans**: TBD
+
+### Phase 04.1: Supply-chain scanning: gitleaks pre-commit, pip-audit on push/PR and weekly, grouped weekly Dependabot for github-actions, each scanner proven with a planted control (INSERTED)
+
+**Goal:** [Urgent work - to be planned]
+**Requirements**: TBD
+**Depends on:** Phase 4
+**Plans:** 0 plans
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 04.1 to break down)
 
 ### Phase 5: GitHub CLI Wrapper, Plan Executor & Unified CLI
 **Goal**: Users can idempotently detect existing personal-fork mirrors, preview full triage execution plans in dry-run mode, and safely execute approved upstream and fork-mirror actions with per-cluster log checkpointing.

@@ -4,16 +4,16 @@ current_phase: 2
 current_phase_name: Lossless Markdown Parser & Atomic Status Updater
 status: planning
 stopped_at: Phase 1 complete, ready to plan Phase 2
-last_updated: "2026-12-05T01:00:25.584Z"
+last_updated: "2026-12-06T07:17:09.529Z"
 last_activity: 2026-12-04
 last_activity_desc: Phase 1 complete, transitioned to Phase 2
-state_head: 0e1f4aa2d1dbdf7723e290211bf249b3cbc4817d
+state_head: f2ee9f95d953151bfc42c92ed55639107faa2f57
 progress:
-  total_phases: 6
+  total_phases: 7
   completed_phases: 1
   total_plans: 8
   completed_plans: 8
-  percent: 17
+  percent: 14
 ---
 
 # Project State
@@ -32,7 +32,7 @@ Plan: Not started
 Status: Ready to plan
 Last activity: 2026-12-04 - Completed quick task 261204-row: Fix phase-1 external review defects in config.py and cli.py
 
-Progress: [██░░░░░░░░] 17%
+Progress: [█░░░░░░░░░] 14%
 
 ## Performance Metrics
 
@@ -105,6 +105,10 @@ None yet.
 | # | Description | Date | Commit | Directory |
 |---|-------------|------|--------|-----------|
 | 261204-row | Fix phase-1 external review defects in config.py and cli.py | 2026-12-04 | 0e1f4aa | [261204-row-fix-phase-1-external-review-defects-in-c](./quick/261204-row-fix-phase-1-external-review-defects-in-c/) |
+
+### Roadmap Evolution
+
+- Phase 4.1 inserted after Phase 4: Supply-chain scanning: gitleaks pre-commit, pip-audit on push/PR and weekly, grouped weekly Dependabot for github-actions, each scanner proven with a planted control
 
 ## Deferred Items
 
