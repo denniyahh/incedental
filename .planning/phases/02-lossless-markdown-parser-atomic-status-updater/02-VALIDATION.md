@@ -21,7 +21,7 @@ created: "2026-12-06"
 |----------|-------|
 | **Framework** | pytest 9.2.0 (`[tool.pytest.ini_options]` in pyproject.toml) |
 | **Config file** | pyproject.toml |
-| **Quick run command** | `uv run pytest -q tests/test_parser_lines.py tests/test_parser_entries.py tests/test_parser_fields.py tests/test_apply_status.py tests/test_atomic_write.py` |
+| **Quick run command** | per task: the `<automated>` commands in that task's `<verify>` block, which name only test files that exist at that commit |
 | **Full suite command** | `uv run ruff check . && uv run ruff format --check . && uv run mypy --strict src tests && uv run pytest -q` |
 | **Estimated runtime** | ~15 seconds (unmeasured estimate) |
 
@@ -29,7 +29,7 @@ created: "2026-12-06"
 
 ## Sampling Rate
 
-- **After every task commit:** Run the quick run command
+- **After every task commit:** Run that task's own `<verify>` commands. A RED task expects pytest exit 1 with the exact `N failed, M deselected` summary its plan states (every target fails on its intended assertion, `DID NOT RAISE`, or the named exception; every control passes in its separate run). A GREEN task expects exit 0 with the stated `N passed` summary, then the full suite command.
 - **After every plan wave:** Run the full suite command
 - **Before `/gsd-verify-work`:** Full suite must be green
 - **Max feedback latency:** 30 seconds
@@ -42,8 +42,8 @@ Task IDs are assigned by the planner; this map lists the guard-level tests each 
 
 | Req | Guard | Must-trip | Must-pass |
 |-----|-------|-----------|-----------|
-| PARSE-02 | fence | `## 2026-01-01 …` inside ````` is not an entry; `~~~` inside a backtick fence does not close it; a shorter closer does not close; ```` a\`b` does not open | the same heading outside the fence is an entry (count +1); a longer closer closes |
-| PARSE-02 | D-17 | `## Notes` outside a fence → exit 2, stderr names line N | `## Notes` inside a fence → exit 0 |
+| PARSE-02 | fence | `## 2026-01-01 …` inside ````` is not an entry; `~~~` inside a backtick fence does not close it; a shorter closer does not close; ```` a\`b` does not open; a list-item fence never closed is an unclosed-fence error | the same heading outside the fence is an entry (count +1); a longer closer closes; a list-item fence's indented closer does not open a new fence, and the list item ending ends its fence |
+| PARSE-02 | D-17 | `## Notes`, `## 2026-01-15999 y` and `## 2026-02-30 x` outside a fence → exit 2, stderr names line N | `## Notes` inside a fence → exit 0 |
 | PARSE-02 | D-20 | two Status bullets in one entry → exit 2 naming the anchor and both lines | the same label in two entries → OK |
 | PARSE-02 | field in fence | `- **Status:** x` inside a fenced block in an entry is not `status_line` | the same bullet outside the fence is |
 | PARSE-02 | version | `unknown (phase 54.1 closed 2026-01-01)` → norm null | the five shapes in Pattern 5 give the listed pairs |
@@ -54,12 +54,12 @@ Task IDs are assigned by the planner; this map lists the guard-level tests each 
 | PARSE-03 | diff no-EOL | targeted last line without newline → diff contains `\ No newline at end of file` | a middle-line target → no marker |
 | PARSE-04 | CAS | `expected_status_raw` differing by one trailing space → `cas_mismatch`, file unchanged | exact match → applied |
 | PARSE-04 | all-or-nothing | 1 valid + 1 unknown anchor → nothing written, `unknown_anchor` listed, exit 2 | 2 valid → both lines changed |
-| PARSE-04 | re-read guard | a spy wraps `os.fsync` so its first call appends a byte to the target → `stale_file`, target keeps the appended byte, no temp left | unmodified target → replaced |
+| PARSE-04 | re-read guard | a spy wraps `os.fsync` so its first call appends a byte to the target → `stale_file`, target keeps the appended byte, no temp left; a spy that adds a hard link on the first `os.fsync` → `hard_links`, both links keep the old bytes | unmodified target → replaced |
 | PARSE-04 | symlink | control: a raw `os.replace` onto the link makes `is_symlink()` False | via `apply-status --write` the link stays a symlink and the real file has the new content |
-| PARSE-04 | mode | control: a fresh `mkstemp` file is `0o600` ≠ `0o640` | the written file keeps `0o640` |
+| PARSE-04 | mode | controls: a fresh `mkstemp` file is `0o600`; a plain write after chmod turns `0o4640` into `0o640` (skipped as root) | the written file keeps `0o4640` |
 | PARSE-04 | temp cleanup | monkeypatch `os.replace` to raise `OSError` → original bytes intact, directory listing equal to before | success leaves no `.*.tmp` |
 | PARSE-04 | untouched bytes | control: target line differs | CRLF file: every non-target line is byte-identical and the target keeps `\r\n` |
-| PARSE-04 | new_status | `"a\nb"`, `""`, `"\u2028"` → `invalid_new_status`, no traceback; a lone surrogate in the --updates file is a file-level error (D-33: stderr, exit 2, no stdout) | plain text → applied |
+| PARSE-04 | new_status | `"a\nb"`, `""`, `"\u2028"` → `invalid_new_status`, no traceback; a lone surrogate in the --updates file is a file-level error (D-33: stderr, exit 2, no stdout); a lone surrogate passed by a library caller to `plan_status_updates` → `invalid_new_status`, no traceback | plain text → applied |
 
 *Status: ⬜ pending · ✅ green · ❌ red · ⚠️ flaky*
 
