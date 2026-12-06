@@ -268,3 +268,11 @@ def test_near_miss_of_a_profile_label_is_a_problem(bullet: bytes, loaded_profile
 def test_near_miss_of_an_unmapped_label_is_not_a_problem(loaded_profile: Profile) -> None:
     entry = parse_log(_log(HEADING, b"- **Notes**: x"), loaded_profile).entries[0]
     assert dict(entry.extra_fields) == {}
+
+
+@pytest.mark.parametrize("block_start", [b"### Notes", b"---", b"> quote"])
+def test_unindented_block_start_right_after_a_field_ends_it(
+    block_start: bytes, loaded_profile: Profile
+) -> None:
+    entry = parse_log(_log(HEADING, b"- **Status:** open", block_start), loaded_profile).entries[0]
+    assert entry.status_raw == "open"

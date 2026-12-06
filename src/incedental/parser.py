@@ -37,6 +37,11 @@ HEADING_PATTERN: re.Pattern[str] = re.compile(
 )
 FIELD_PATTERN: re.Pattern[str] = re.compile(r"- \*\*(?P<label>[^*]+?):\*\*(?: (?P<value>.*))?")
 TOP_LEVEL_BULLET_PATTERN: re.Pattern[str] = re.compile(r"^[-*+][ \t]")
+# An unindented ATX heading, block quote or thematic break starts a new block, so it is not
+# lazy continuation text of the field before it.
+BLOCK_START_PATTERN: re.Pattern[str] = re.compile(
+    r"#{1,6}(?:[ \t]|$)|>|(?P<mark>[-*_])(?:[ \t]*(?P=mark)){2,}[ \t]*$"
+)
 # A bold-labelled top-level bullet in a form FIELD_PATTERN refuses: another bullet marker,
 # the colon outside the bold, or no single space after it.
 NEAR_MISS_FIELD_PATTERN: re.Pattern[str] = re.compile(
@@ -362,7 +367,8 @@ def _next_field_state(
         return open_field, [*pending, text] if open_field is not None else []
     indented = text[0] in " \t"
     if open_field is not None and (
-        indented or not (pending or TOP_LEVEL_BULLET_PATTERN.match(text))
+        indented
+        or not (pending or TOP_LEVEL_BULLET_PATTERN.match(text) or BLOCK_START_PATTERN.match(text))
     ):
         open_field.parts.extend([*pending, text])
         return open_field, []
