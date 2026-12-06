@@ -59,7 +59,7 @@ Task IDs are assigned by the planner; this map lists the guard-level tests each 
 | PARSE-04 | mode | control: a fresh `mkstemp` file is `0o600` ≠ `0o640` | the written file keeps `0o640` |
 | PARSE-04 | temp cleanup | monkeypatch `os.replace` to raise `OSError` → original bytes intact, directory listing equal to before | success leaves no `.*.tmp` |
 | PARSE-04 | untouched bytes | control: target line differs | CRLF file: every non-target line is byte-identical and the target keeps `\r\n` |
-| PARSE-04 | new_status | `"a\nb"`, `""`, `"\u2028"`, a lone surrogate → `invalid_new_status`, no traceback | plain text → applied |
+| PARSE-04 | new_status | `"a\nb"`, `""`, `"\u2028"` → `invalid_new_status`, no traceback; a lone surrogate in the --updates file is a file-level error (D-33: stderr, exit 2, no stdout) | plain text → applied |
 
 *Status: ⬜ pending · ✅ green · ❌ red · ⚠️ flaky*
 

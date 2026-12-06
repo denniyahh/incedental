@@ -353,12 +353,12 @@ def test_spans_reassemble_file_exactly(sample_bytes: bytes, profile: Profile) ->
 | A4 | `ensure_ascii=False` would emit C1 controls raw | Pitfall 9 | None if the default is kept |
 | A5 | `os.replace` gives a new inode: hard links keep old text; owner, xattrs and ACLs are not copied; SELinux label comes from the directory default | Open Q2 | Metadata beyond mode bits not preserved |
 
-## Open Questions
+## Open Questions (RESOLVED)
 
-1. **Unclosed fence at EOF.** Known: CommonMark runs it to EOF and later entries vanish silently. Recommendation: make a fence still open at EOF a parse error (exit 2, opener line), matching D-17's strictness. A behaviour choice not covered by D-16.
-2. **Hard links / metadata beyond mode.** `os.replace` makes a new inode (A5). Recommendation: refuse `--write` when `st_nlink > 1` (conflict, exit 2) and define "metadata" in tests as mode bits. Not decided by D-29.
-3. **File-level `--updates` errors vs D-28 "always the JSON object".** Recommendation: unreadable file → exit 1 (like D-09); not JSON / wrong `schema_version` / wrong shape → stderr lines, exit 2, no stdout (like an invalid profile); per-update problems (unknown anchor, CAS, no Status line, multi-line status, duplicate anchor, invalid `new_status`) → `conflicts[]` in the stdout object, exit 2.
-4. **Conflict object shape** (D-28 costly to change). Recommendation: `{"index": int, "anchor": str | null, "reason": <code>, "detail": str}` with a closed `reason` StrEnum (`unknown_anchor`, `cas_mismatch`, `no_status_line`, `multiline_status`, `duplicate_anchor`, `invalid_new_status`, `stale_file`) so Phase 6 branches on codes, not text.
+1. **Unclosed fence at EOF.** Known: CommonMark runs it to EOF and later entries vanish silently. Recommendation: make a fence still open at EOF a parse error (exit 2, opener line), matching D-17's strictness. A behaviour choice not covered by D-16. **RESOLVED: D-31** (Plan 02).
+2. **Hard links / metadata beyond mode.** `os.replace` makes a new inode (A5). Recommendation: refuse `--write` when `st_nlink > 1` (conflict, exit 2) and define "metadata" in tests as mode bits. Not decided by D-29. **RESOLVED: D-32** (Plans 08, 09).
+3. **File-level `--updates` errors vs D-28 "always the JSON object".** Recommendation: unreadable file → exit 1 (like D-09); not JSON / wrong `schema_version` / wrong shape → stderr lines, exit 2, no stdout (like an invalid profile); per-update problems (unknown anchor, CAS, no Status line, multi-line status, duplicate anchor, invalid `new_status`) → `conflicts[]` in the stdout object, exit 2. **RESOLVED: D-33** (Plans 05, 06).
+4. **Conflict object shape** (D-28 costly to change). Recommendation: `{"index": int, "anchor": str | null, "reason": <code>, "detail": str}` with a closed `reason` StrEnum (`unknown_anchor`, `cas_mismatch`, `no_status_line`, `multiline_status`, `duplicate_anchor`, `invalid_new_status`, `stale_file`) so Phase 6 branches on codes, not text. **RESOLVED: D-34**, which adds `hard_links` (Plans 05, 07, 09).
 
 ## Environment Availability
 

@@ -61,7 +61,35 @@ Plans:
   2. Parser accurately handles fenced code blocks containing `## ` headings, multi-line fields, parenthetical `Status:` notes (`open (recurrence; ...)`, `bypassed (...)`), missing `Status:` lines, and mixed version formats (`@org/pkg 1.23.0`, backtick-wrapped JSON, `unknown`).
   3. User can run `incedental apply-status --updates <json>` in dry-run mode (default) to inspect a unified diff of planned `Status:` line edits while leaving `log_path` untouched on disk.
   4. Passing `--write` atomically updates only targeted `Status:` lines via same-directory `tempfile` + `os.fsync` + `os.replace`, preserving symlinks, permissions, line endings, and byte-for-byte untouched prose while rejecting stale status lines via compare-and-swap.
-**Plans**: TBD
+**Plans**: 9 plans
+
+Plans:
+**Wave 1**
+- [ ] 02-01-PLAN.md — Tracer: `parse` end to end with the full entry shape; LF-only line model and byte-exact losslessness
+
+**Wave 2** *(blocked on Wave 1 completion)*
+- [ ] 02-02-PLAN.md — CommonMark fences, undated-heading and unclosed-fence errors, duplicate-anchor suffixes
+
+**Wave 3** *(blocked on Wave 2 completion)*
+- [ ] 02-03-PLAN.md — Labelled fields with continuation lines, extra_fields, multi-line Status, duplicate-label error
+
+**Wave 4** *(blocked on Wave 3 completion)*
+- [ ] 02-04-PLAN.md — Version package/norm, inline URLs, upstream refs; real-log count check for the operator
+
+**Wave 5** *(blocked on Wave 4 completion)*
+- [ ] 02-05-PLAN.md — `apply-status --updates` dry run: CAS plan, exact unified diff, read-only proof
+
+**Wave 6** *(blocked on Wave 5 completion)*
+- [ ] 02-06-PLAN.md — Collect-all validation of hostile `--updates` files
+
+**Wave 7** *(blocked on Wave 6 completion)*
+- [ ] 02-07-PLAN.md — Remaining conflict codes, ordered and all-or-nothing
+
+**Wave 8** *(blocked on Wave 7 completion)*
+- [ ] 02-08-PLAN.md — `--write`: atomic same-directory temp + fsync + replace, symlink/mode/line-ending preservation
+
+**Wave 9** *(blocked on Wave 8 completion)*
+- [ ] 02-09-PLAN.md — Write-time guards: stale_file re-read, hard_links refusal, directory-sync reporting
 
 ### Phase 3: Deterministic Intra-Log Deduplication & Clustering
 **Goal**: Users can deterministically separate already-linked entries from un-triaged `open` incidents and cluster recurrences by artifact and text similarity at zero LLM cost.
