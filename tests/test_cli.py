@@ -9,7 +9,7 @@ from typing import NoReturn
 
 import pytest
 
-from incedental.cli import main
+from incedental.cli import SUBCOMMANDS, main
 
 STUB_TIMEOUT_SECONDS = 60
 PARSE_STUB_LINE = "incedental: parse: not implemented yet\n"
@@ -121,11 +121,12 @@ def test_subcommand_stub_runs_after_profile_load(
     assert captured.out == ""
 
 
+@pytest.mark.parametrize("name", SUBCOMMANDS)
 def test_stub_not_reached_when_profile_is_malformed(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    name: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     path = _write_text_profile(tmp_path, TRAILING_COMMA_JSON)
-    assert main(["--config", str(path), "execute"]) == 2
+    assert main(["--config", str(path), name]) == 2
     assert "not implemented yet" not in capsys.readouterr().err
 
 
@@ -349,6 +350,7 @@ def test_unexpected_type_error_in_validation_propagates(
 def test_usage_error_has_no_ansi_under_force_color() -> None:
     result = _run([sys.executable, "-m", "incedental", "parse"], env=_force_color_env())
     assert result.returncode == 1
+    assert "incedental: error: the following arguments are required: --config" in result.stderr
     assert ANSI_ESCAPE not in result.stderr
 
 
