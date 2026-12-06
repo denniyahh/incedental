@@ -61,14 +61,14 @@ Plans:
   2. Parser accurately handles fenced code blocks containing `## ` headings, multi-line fields, parenthetical `Status:` notes (`open (recurrence; ...)`, `bypassed (...)`), missing `Status:` lines, and mixed version formats (`@org/pkg 1.23.0`, backtick-wrapped JSON, `unknown`).
   3. User can run `incedental apply-status --updates <json>` in dry-run mode (default) to inspect a unified diff of planned `Status:` line edits while leaving `log_path` untouched on disk.
   4. Passing `--write` atomically updates only targeted `Status:` lines via same-directory `tempfile` + `os.fsync` + `os.replace`, preserving symlinks, permissions, line endings, and byte-for-byte untouched prose while rejecting stale status lines via compare-and-swap.
-**Plans**: 1/9 plans executed
+**Plans**: 2/9 plans executed
 
 Plans:
 **Wave 1**
 - [x] 02-01-PLAN.md — Tracer: `parse` end to end with the full entry shape; LF-only line model and byte-exact losslessness
 
 **Wave 2** *(blocked on Wave 1 completion)*
-- [ ] 02-02-PLAN.md — CommonMark fences, undated-heading and unclosed-fence errors, duplicate-anchor suffixes
+- [x] 02-02-PLAN.md — CommonMark fences, undated-heading and unclosed-fence errors, duplicate-anchor suffixes
 
 **Wave 3** *(blocked on Wave 2 completion)*
 - [ ] 02-03-PLAN.md — Labelled fields with continuation lines, extra_fields, multi-line Status, duplicate-label error
@@ -149,7 +149,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. Project Scaffold, Shared Models & Profile Config | 8/8 | Complete    | 2026-12-04 |
-| 2. Lossless Markdown Parser & Atomic Status Updater | 1/9 | In Progress | - |
+| 2. Lossless Markdown Parser & Atomic Status Updater | 2/9 | In Progress | - |
 | 3. Deterministic Intra-Log Deduplication & Clustering | 0/TBD | Not started | - |
 | 4. Issue Template Renderer & Fail-Closed PII Guard | 0/TBD | Not started | - |
 | 5. GitHub CLI Wrapper, Plan Executor & Unified CLI | 0/TBD | Not started | - |
