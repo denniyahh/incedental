@@ -1,5 +1,8 @@
-.planning/state.json
-.planning/milestone.lock
+# Personal planning and agent state lives on workspace/* branches, never on develop or main.
+.planning/
+devflow.toml
+GEMINI.md
+CLAUDE.md
 .gsd/
 __pycache__/
 .venv/
