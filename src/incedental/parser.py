@@ -12,6 +12,7 @@ from incedental.models import FieldRole, IncidentEntry, ParseResult, StatusKind
 SCHEMA_VERSION = 1
 ANCHOR_HASH_DIGITS = 8
 HEADING_PREFIX = "## "
+BYTE_ORDER_MARK = "\ufeff"
 HEADING_PATTERN: re.Pattern[str] = re.compile(
     r"^## (?P<date>[0-9]{4}-[0-9]{2}-[0-9]{2})(?=[ \t]|$)"
 )
@@ -142,6 +143,9 @@ def parse_log(data: bytes, profile: Profile) -> ParseResult:
         raise InputError((f"byte {exc.start}: not valid UTF-8",)) from exc
     lines = split_lines(data)
     texts = [_line_text(line) for line in lines]
+    if texts:
+        # A BOM hides a first-line heading from matching; the line bytes keep it.
+        texts[0] = texts[0].removeprefix(BYTE_ORDER_MARK)
     headings = [
         (index, match)
         for index, text in enumerate(texts)
