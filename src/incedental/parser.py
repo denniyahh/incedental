@@ -748,13 +748,15 @@ class LogWriteError(Exception):
     """The log could not be written; with ``replaced`` the new bytes are in place but unsynced.
 
     Without ``replaced`` the original file is left as it was. With it, only the directory fsync
-    after the replace failed, so the rename may not yet be durable.
+    after the replace failed, so the rename may not yet be durable; ``result`` then holds what
+    was applied.
     """
 
     def __init__(self, reason: str, *, replaced: bool = False) -> None:
         super().__init__(reason)
         self.reason = reason
         self.replaced = replaced
+        self.result: ApplyResult | None = None
 
 
 class WriteConflict(Exception):
@@ -837,8 +839,9 @@ def apply_status_updates(
 
     With any conflict nothing is applied or written and the diff is empty (D-27). A plan that
     leaves the bytes unchanged writes nothing. Read and parse errors propagate, as does
-    ``LogWriteError``. A ``WriteConflict`` at write time is reported against every update in the
-    batch (D-34). Diff headers carry the log's basename only.
+    ``LogWriteError``, which carries the applied result when the log was replaced. A
+    ``WriteConflict`` at write time is reported against every update in the batch (D-34). Diff
+    headers carry the log's basename only.
     """
     data = read_input(profile.log_path, MAX_LOG_BYTES)
     result = parse_log(data, profile)
@@ -847,6 +850,10 @@ def apply_status_updates(
     if conflicts:
         return ApplyResult(dry_run=dry_run, applied_count=0, conflicts=conflicts, unified_diff="")
     new_data = b"".join(new_lines)
+    diff = render_diff(result.lines, new_lines, profile.log_path.name)
+    applied = ApplyResult(
+        dry_run=dry_run, applied_count=len(updates), conflicts=(), unified_diff=diff
+    )
     if write and new_data != data:
         try:
             write_atomically(profile.log_path, data, new_data)
@@ -856,8 +863,11 @@ def apply_status_updates(
                 for index, update in enumerate(updates)
             )
             return ApplyResult(dry_run=False, applied_count=0, conflicts=refused, unified_diff="")
-    diff = render_diff(result.lines, new_lines, profile.log_path.name)
-    return ApplyResult(dry_run=dry_run, applied_count=len(updates), conflicts=(), unified_diff=diff)
+        except LogWriteError as error:
+            if error.replaced:
+                error.result = applied
+            raise
+    return applied
 
 
 def apply_output(result: ApplyResult) -> dict[str, object]:

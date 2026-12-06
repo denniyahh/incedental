@@ -109,6 +109,9 @@ def _run_apply_status(profile: Profile, updates_path: str, *, write: bool) -> in
         prefix = f"incedental: log {_escaped(str(profile.log_path))}"
         failure = "replaced, but syncing its directory failed" if error.replaced else "cannot write"
         sys.stderr.write(f"{prefix}: {failure}: {_escaped(error.reason)}\n")
+        if error.result is not None:
+            # The log holds the new bytes, so the D-28 object is still printed.
+            sys.stdout.write(json.dumps(apply_output(error.result)) + "\n")
         return ExitCode.RUNTIME
     sys.stdout.write(json.dumps(apply_output(result)) + "\n")
     return ExitCode.VALIDATION if result.conflicts else ExitCode.OK

@@ -188,7 +188,14 @@ def test_directory_sync_failure_after_replace_is_reported_as_replaced(
         f"{INJECTED_REASON}\n"
     )
     assert code == 1
-    assert captured.out == ""
+    assert captured.out != ""
+    payload = json.loads(captured.out)
+    assert {key: payload[key] for key in ("dry_run", "applied_count", "conflicts")} == {
+        "dry_run": False,
+        "applied_count": 1,
+        "conflicts": [],
+    }
+    assert "+- **Status:** closed\n" in payload["unified_diff"]
     assert log_path.read_bytes() == NEW_LOG
 
 
