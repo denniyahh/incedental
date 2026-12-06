@@ -15,7 +15,7 @@
     "branching_strategy": "phase",
     "create_tag": false,
     "repo_tagging": "single",
-    "phase_branch_template": "gsd/phase-{phase}-{slug}",
+    "phase_branch_template": "feature/phase-{phase}",
     "milestone_branch_template": "gsd/{milestone}-{slug}",
     "quick_branch_template": null
   },
