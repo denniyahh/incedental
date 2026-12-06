@@ -16,6 +16,9 @@ FENCE = b"```"
 HEADING = b"## 2026-01-02 x"
 ANCHOR = "2026-01-02:" + heading_hash("2026-01-02 x")
 DUPLICATE_STATUS_PROBLEM = f'line 3: duplicate field "Status" in entry {ANCHOR} (first at line 2)'
+NEAR_MISS_STATUS_PROBLEM = (
+    'line 2: bullet looks like field "Status" but is not in "- **Status:** value" form'
+)
 SHARED_STATUS_PROBLEM = 'fields: roles status, summary share the label "Status"'
 FENCED_STATUS_LINE = 6
 SAMPLE_STATUS_KINDS = [
@@ -247,3 +250,21 @@ def test_status_raw_keeps_trailing_note_verbatim(
 ) -> None:
     entry = parse_log(sample_log, loaded_profile).entries[1]
     assert entry.status_raw == SAMPLE_UPSTREAMED_STATUS
+
+
+@pytest.mark.parametrize(
+    "bullet",
+    [
+        b"- **Status**: open",
+        b"- **Status:**open",
+        b"- **Status:**\topen",
+        b"* **Status:** open",
+    ],
+)
+def test_near_miss_of_a_profile_label_is_a_problem(bullet: bytes, loaded_profile: Profile) -> None:
+    assert _problems(_log(HEADING, bullet), loaded_profile) == (NEAR_MISS_STATUS_PROBLEM,)
+
+
+def test_near_miss_of_an_unmapped_label_is_not_a_problem(loaded_profile: Profile) -> None:
+    entry = parse_log(_log(HEADING, b"- **Notes**: x"), loaded_profile).entries[0]
+    assert dict(entry.extra_fields) == {}

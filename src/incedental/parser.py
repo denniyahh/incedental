@@ -37,6 +37,11 @@ HEADING_PATTERN: re.Pattern[str] = re.compile(
 )
 FIELD_PATTERN: re.Pattern[str] = re.compile(r"- \*\*(?P<label>[^*]+?):\*\*(?: (?P<value>.*))?")
 TOP_LEVEL_BULLET_PATTERN: re.Pattern[str] = re.compile(r"^[-*+][ \t]")
+# A bold-labelled top-level bullet in a form FIELD_PATTERN refuses: another bullet marker,
+# the colon outside the bold, or no single space after it.
+NEAR_MISS_FIELD_PATTERN: re.Pattern[str] = re.compile(
+    r"[-*+][ \t]+\*\*(?P<label>[^*]+?)(?::\*\*|\*\*:)"
+)
 STATUS_TOKEN_PATTERN: re.Pattern[str] = re.compile(r"[^\s(]+")
 FENCE_OPEN_PATTERN: re.Pattern[str] = re.compile(r"^ {0,3}(?P<run>`{3,}|~{3,})(?P<info>.*)$")
 FENCE_CLOSE_PATTERN: re.Pattern[str] = re.compile(r"^ {0,3}(?P<run>`{3,}|~{3,})[ \t]*$")
@@ -56,6 +61,9 @@ BACKTICK = "`"
 ISSUE_NUMBER = r"([1-9][0-9]{0,8})\b"
 UNDATED_HEADING_PROBLEM = 'line {line}: "## " heading has no leading YYYY-MM-DD date'
 UNCLOSED_FENCE_PROBLEM = "line {line}: code fence opened here is never closed"
+NEAR_MISS_FIELD_PROBLEM = (
+    'line {line}: bullet looks like field "{label}" but is not in "- **{label}:** value" form'
+)
 DUPLICATE_FIELD_PROBLEM = (
     'line {line}: duplicate field "{label}" in entry {anchor} (first at line {first})'
 )
@@ -339,10 +347,17 @@ def _label_roles(profile: Profile) -> dict[str, FieldRole]:
 def _next_field_state(
     text: str, line: int, open_field: _Field | None, pending: list[str], found: _EntryFields
 ) -> tuple[_Field | None, list[str]]:
-    """Apply the D-19 continuation rules to one unfenced line; return the open field and blanks."""
+    """Apply the D-19 continuation rules to one unfenced line; return the open field and blanks.
+
+    A bullet that looks like a profile label's field but is not in field form is a problem.
+    """
     if (match := FIELD_PATTERN.fullmatch(text)) is not None:
         found.close(open_field)
         return _Field(match["label"], line, [match["value"] or ""]), []
+    near_miss = NEAR_MISS_FIELD_PATTERN.match(text)
+    if near_miss is not None and near_miss["label"] in found.label_roles:
+        problem = NEAR_MISS_FIELD_PROBLEM.format(line=line, label=near_miss["label"])
+        found.problems.append((line, problem))
     if text.strip(" \t") == "":
         return open_field, [*pending, text] if open_field is not None else []
     indented = text[0] in " \t"
