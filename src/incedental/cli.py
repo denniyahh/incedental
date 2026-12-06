@@ -10,7 +10,16 @@ from typing import NoReturn
 
 from incedental.config import Profile, ProfileError, ProfileReadError, load_profile
 from incedental.models import ExitCode
-from incedental.parser import InputError, InputReadError, parse_log, parse_output, read_input
+from incedental.parser import (
+    InputError,
+    InputReadError,
+    apply_output,
+    apply_status_updates,
+    load_updates,
+    parse_log,
+    parse_output,
+    read_input,
+)
 
 SUBCOMMANDS: tuple[str, ...] = (
     "parse",
@@ -49,8 +58,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = _Parser(prog="incedental", color=False)
     parser.add_argument("--config", required=True, metavar="PATH")
     subparsers = parser.add_subparsers(dest="command", required=True)
-    for name in SUBCOMMANDS:
-        subparsers.add_parser(name, color=False)
+    commands = {name: subparsers.add_parser(name, color=False) for name in SUBCOMMANDS}
+    commands["apply-status"].add_argument("--updates", required=True, metavar="PATH")
     return parser
 
 
@@ -83,6 +92,19 @@ def _run_parse(profile: Profile) -> int:
     return ExitCode.OK
 
 
+def _run_apply_status(profile: Profile, updates_path: str) -> int:
+    try:
+        updates = load_updates(read_input(Path(updates_path)))
+    except (InputError, InputReadError) as error:
+        return _report_input_failure("updates", updates_path, error)
+    try:
+        result = apply_status_updates(profile, updates)
+    except (InputError, InputReadError) as error:
+        return _report_input_failure("log", str(profile.log_path), error)
+    sys.stdout.write(json.dumps(apply_output(result)) + "\n")
+    return ExitCode.VALIDATION if result.conflicts else ExitCode.OK
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the CLI and return the process exit code."""
     args = build_parser().parse_args(argv)
@@ -92,5 +114,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _report_profile_failure(args.config, error)
     if args.command == "parse":
         return _run_parse(profile)
+    if args.command == "apply-status":
+        return _run_apply_status(profile, args.updates)
     sys.stderr.write(f"incedental: {args.command}: not implemented yet\n")
     return ExitCode.RUNTIME

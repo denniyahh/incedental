@@ -206,7 +206,6 @@ def test_cluster_stub_not_reached_when_profile_is_missing(tmp_path: Path) -> Non
         "render-template",
         "pii-check",
         "check-fork-mirrors",
-        "apply-status",
         "execute",
     ],
 )
@@ -224,7 +223,10 @@ def test_stub_not_reached_when_profile_is_malformed(
     name: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     path = _write_text_profile(tmp_path, TRAILING_COMMA_JSON)
-    assert main(["--config", str(path), name]) == 2
+    argv = ["--config", str(path), name]
+    if name == "apply-status":
+        argv += ["--updates", str(tmp_path / "updates.json")]
+    assert main(argv) == 2
     assert "not implemented yet" not in capsys.readouterr().err
 
 

@@ -64,6 +64,48 @@ class IncidentEntry:
     upstream_refs: tuple[int, ...]
 
 
+class ConflictReason(StrEnum):
+    """Why one status update cannot be applied (D-34); any conflict stops the whole batch."""
+
+    UNKNOWN_ANCHOR = "unknown_anchor"
+    CAS_MISMATCH = "cas_mismatch"
+    NO_STATUS_LINE = "no_status_line"
+    MULTILINE_STATUS = "multiline_status"
+    DUPLICATE_ANCHOR = "duplicate_anchor"
+    INVALID_NEW_STATUS = "invalid_new_status"
+    STALE_FILE = "stale_file"
+    HARD_LINKS = "hard_links"
+
+
+@dataclass(frozen=True, slots=True)
+class StatusUpdate:
+    """One requested Status rewrite, guarded by the exact status text it expects (D-26)."""
+
+    anchor: str
+    expected_status_raw: str
+    new_status: str
+
+
+@dataclass(frozen=True, slots=True)
+class Conflict:
+    """An update that cannot be applied: its 0-based index in the batch, anchor and reason."""
+
+    index: int
+    anchor: str | None
+    reason: ConflictReason
+    detail: str
+
+
+@dataclass(frozen=True, slots=True)
+class ApplyResult:
+    """The outcome of an apply-status run (D-28)."""
+
+    dry_run: bool
+    applied_count: int
+    conflicts: tuple[Conflict, ...]
+    unified_diff: str
+
+
 @dataclass(frozen=True, slots=True)
 class ParseResult:
     """A parsed log: every original line as bytes (ending kept) and the entries found in it."""

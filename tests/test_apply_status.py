@@ -156,10 +156,13 @@ def test_middle_line_target_has_no_no_newline_marker(
     write_log: Callable[[bytes], Path],
     write_updates: Callable[[object], Path],
 ) -> None:
-    write_log(TRACER_LOG + b"- **Version:** 1.0.0")
+    write_log(TRACER_LOG + b"- **Version:** 1.0.0\n")
     result = _run_apply(valid_profile_path, write_updates(_updates()))
     assert result.returncode == 0
-    assert NO_NEWLINE_MARKER not in result.stdout
+    diff = _payload(result)["unified_diff"]
+    assert isinstance(diff, str)
+    assert "+- **Status:** closed\n" in diff
+    assert NO_NEWLINE_MARKER not in diff
 
 
 def test_rewritten_line_keeps_crlf_ending_in_diff(

@@ -1,6 +1,7 @@
 """Lossless incident-log parser: LF-only byte lines, dated entries and their labelled fields."""
 
 import datetime
+import difflib
 import hashlib
 import json
 import re
@@ -12,7 +13,16 @@ from types import MappingProxyType
 from typing import NamedTuple
 
 from incedental.config import Profile
-from incedental.models import FieldRole, IncidentEntry, ParseResult, StatusKind
+from incedental.models import (
+    ApplyResult,
+    Conflict,
+    ConflictReason,
+    FieldRole,
+    IncidentEntry,
+    ParseResult,
+    StatusKind,
+    StatusUpdate,
+)
 
 SCHEMA_VERSION = 1
 ANCHOR_HASH_DIGITS = 8
@@ -46,6 +56,10 @@ DUPLICATE_FIELD_PROBLEM = (
     'line {line}: duplicate field "{label}" in entry {anchor} (first at line {first})'
 )
 SHARED_LABEL_PROBLEM = 'profile fields: roles {roles} share the label "{label}"'
+NO_NEWLINE_MARKER = "\\ No newline at end of file"
+FIELD_LABEL_END = b":**"
+UNKNOWN_ANCHOR_DETAIL = "no entry has this anchor"
+CAS_MISMATCH_DETAIL = "current status differs from expected_status_raw"
 EXTRACTED_ROLES: tuple[FieldRole, ...] = (
     FieldRole.COMPONENT,
     FieldRole.ARTIFACT,
@@ -488,4 +502,101 @@ def parse_output(log_path: Path, result: ParseResult) -> dict[str, object]:
         "log_path": str(log_path),
         "entry_count": len(result.entries),
         "entries": [_entry_output(entry) for entry in result.entries],
+    }
+
+
+def load_updates(data: bytes) -> tuple[StatusUpdate, ...]:
+    """Build one StatusUpdate per item of the document's "updates" list."""
+    document = json.loads(data.decode("utf-8"))
+    return tuple(
+        StatusUpdate(
+            anchor=item["anchor"],
+            expected_status_raw=item["expected_status_raw"],
+            new_status=item["new_status"],
+        )
+        for item in document["updates"]
+    )
+
+
+def _line_ending(line: bytes) -> bytes:
+    if line.endswith(b"\r\n"):
+        return b"\r\n"
+    return b"\n" if line.endswith(b"\n") else b""
+
+
+def _rewrite_status(line: bytes, new_status: str) -> bytes:
+    """Keep the bullet and label through ":**", then one space, the new status and the ending."""
+    prefix = line[: line.index(FIELD_LABEL_END) + len(FIELD_LABEL_END)]
+    return prefix + b" " + new_status.encode("utf-8") + _line_ending(line)
+
+
+def plan_status_updates(
+    result: ParseResult, updates: Sequence[StatusUpdate]
+) -> tuple[tuple[bytes, ...], tuple[Conflict, ...]]:
+    """Return the log lines with every Status rewrite applied, and the conflicts found.
+
+    The status comparison is exact (D-26); every untouched line is the original object.
+    """
+    by_anchor = {entry.anchor: entry for entry in result.entries}
+    lines = list(result.lines)
+    conflicts: list[Conflict] = []
+    for index, update in enumerate(updates):
+        entry = by_anchor.get(update.anchor)
+        if entry is None:
+            conflicts.append(
+                Conflict(index, update.anchor, ConflictReason.UNKNOWN_ANCHOR, UNKNOWN_ANCHOR_DETAIL)
+            )
+        elif entry.status_line is None or entry.status_raw != update.expected_status_raw:
+            conflicts.append(
+                Conflict(index, update.anchor, ConflictReason.CAS_MISMATCH, CAS_MISMATCH_DETAIL)
+            )
+        else:
+            position = entry.status_line - 1
+            lines[position] = _rewrite_status(lines[position], update.new_status)
+    return tuple(lines), tuple(conflicts)
+
+
+def render_diff(old: Sequence[bytes], new: Sequence[bytes], name: str) -> str:
+    """Return a unified diff of two line lists, marking lines that lack a final newline."""
+    diff = difflib.unified_diff(
+        [line.decode("utf-8") for line in old],
+        [line.decode("utf-8") for line in new],
+        f"a/{name}",
+        f"b/{name}",
+    )
+    return "".join(
+        line if line.endswith("\n") else f"{line}\n{NO_NEWLINE_MARKER}\n" for line in diff
+    )
+
+
+def apply_status_updates(profile: Profile, updates: Sequence[StatusUpdate]) -> ApplyResult:
+    """Plan the updates against the log and return the dry-run result; the log is only read.
+
+    With any conflict nothing is applied and the diff is empty (D-27). Read and parse errors
+    propagate. Diff headers carry the log's basename only.
+    """
+    result = parse_log(read_input(profile.log_path), profile)
+    new_lines, conflicts = plan_status_updates(result, updates)
+    if conflicts:
+        return ApplyResult(dry_run=True, applied_count=0, conflicts=conflicts, unified_diff="")
+    diff = render_diff(result.lines, new_lines, profile.log_path.name)
+    return ApplyResult(dry_run=True, applied_count=len(updates), conflicts=(), unified_diff=diff)
+
+
+def apply_output(result: ApplyResult) -> dict[str, object]:
+    """Return the apply-status JSON payload in the D-28 key order."""
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "dry_run": result.dry_run,
+        "applied_count": result.applied_count,
+        "conflicts": [
+            {
+                "index": conflict.index,
+                "anchor": conflict.anchor,
+                "reason": conflict.reason.value,
+                "detail": conflict.detail,
+            }
+            for conflict in result.conflicts
+        ],
+        "unified_diff": result.unified_diff,
     }
