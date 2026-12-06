@@ -2,17 +2,17 @@
 gsd_state_version: "1.0"
 current_phase: 2
 current_phase_name: Lossless Markdown Parser & Atomic Status Updater
-status: executing
-stopped_at: Completed 02-08-PLAN.md
-last_updated: "2026-12-06T16:56:15.163Z"
+status: verifying
+stopped_at: Completed 02-09-PLAN.md
+last_updated: "2026-12-06T16:59:36.311Z"
 last_activity: 2026-12-06
 last_activity_desc: Phase 2 execution started
-state_head: 4f190e287d4bc8b0760f3abd2029c59d291c88db
+state_head: 88138a5804c5c180b7456694bafae5a2492ce3d3
 progress:
   total_phases: 7
   completed_phases: 1
   total_plans: 17
-  completed_plans: 16
+  completed_plans: 17
   percent: 14
 ---
 
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-12-04)
 
 Phase: 2 (Lossless Markdown Parser & Atomic Status Updater) — EXECUTING
 Plan: 9 of 9
-Status: Ready to execute
+Status: Phase complete — ready for verification
 Last activity: 2026-12-06 — Phase 2 execution started
 
 Progress: [█░░░░░░░░░] 14%
@@ -72,6 +72,7 @@ Progress: [█░░░░░░░░░] 14%
 | Phase 02 P06 | 4 min | 2 tasks | 2 files |
 | Phase 02 P07 | 3min | 2 tasks | 2 files |
 | Phase 02 P08 | 3 min | 2 tasks | 3 files |
+| Phase 02 P09 | 3min | 2 tasks | 3 files |
 
 ## Accumulated Context
 
@@ -111,6 +112,8 @@ Recent decisions affecting current work:
 - [Phase 02]: 02-07: plan_status_updates validates new_status itself (lone surrogate gives invalid_new_status) because Phase 5 execute bypasses the --updates loader
 - [Phase 02]: 02-08: apply_status_updates takes write as a required keyword, so library callers choose dry run or write explicitly
 - [Phase 02]: 02-08: --write skips the replace when the planned bytes equal the bytes read (same inode)
+- [Phase 02]: Plan 09: pre-replace re-read compares bytes first (stale_file), then st_nlink (hard_links)
+- [Phase 02]: Plan 09: only a directory fsync failure after os.replace sets LogWriteError.replaced
 
 ### Pending Todos
 
@@ -140,6 +143,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-06T16:56:15.037Z
-Stopped at: Completed 02-08-PLAN.md
+Last session: 2026-12-06T16:59:36.172Z
+Stopped at: Completed 02-09-PLAN.md
 Resume file: None
