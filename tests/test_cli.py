@@ -458,3 +458,16 @@ def test_force_color_colours_default_argparse_usage() -> None:
     code = "import argparse; argparse.ArgumentParser(prog='x').parse_args(['--bogus'])"
     result = _run([sys.executable, "-c", code], env=_force_color_env())
     assert ANSI_ESCAPE in result.stderr
+
+
+def test_parse_escapes_unicode_line_separators_in_json(
+    valid_profile_dict: dict[str, object],
+    valid_profile_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    log_path = _log_path(valid_profile_dict)
+    log_path.write_bytes("## 2026-01-15 x\n- **Status:** open\u2028still\n".encode())
+    assert main(["--config", str(valid_profile_path), "parse"]) == 0
+    out = capsys.readouterr().out
+    assert "\u2028" not in out
+    assert json.loads(out)["entries"][0]["status_raw"] == "open\u2028still"
