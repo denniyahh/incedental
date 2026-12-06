@@ -13,6 +13,8 @@ import pytest
 from incedental.cli import SUBCOMMANDS, main
 
 STUB_TIMEOUT_SECONDS = 60
+FIFO_TIMEOUT_SECONDS = 10
+MAX_LOG_BYTES = 64 * 1024 * 1024
 TRACER_LOG = b"# Incidents\n\n## 2026-01-15 example tool drops a field\n- **Status:** open\n"
 TRACER_ANCHOR = "2026-01-15:6f6e4041"
 NON_UTF8_LOG = b"## 2026-01-15 ok\n\xff\n"
@@ -471,3 +473,34 @@ def test_parse_escapes_unicode_line_separators_in_json(
     out = capsys.readouterr().out
     assert "\u2028" not in out
     assert json.loads(out)["entries"][0]["status_raw"] == "open\u2028still"
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes need os.mkfifo")
+def test_log_named_pipe_without_writer_does_not_hang(
+    tmp_path: Path, valid_profile_dict: dict[str, object], write_profile: Callable[[object], Path]
+) -> None:
+    fifo = tmp_path / "incidents.fifo"
+    os.mkfifo(fifo)
+    profile = write_profile({**valid_profile_dict, "log_path": str(fifo)})
+    command = [sys.executable, "-m", "incedental", "--config", str(profile), "parse"]
+    try:
+        result = subprocess.run(
+            command, capture_output=True, text=True, check=False, timeout=FIFO_TIMEOUT_SECONDS
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"parse blocked on a writerless log pipe for {FIFO_TIMEOUT_SECONDS} s")
+    assert result.returncode == 0
+    assert json.loads(result.stdout)["entry_count"] == 0
+
+
+def test_log_over_the_size_cap_exits_2(
+    capsys: pytest.CaptureFixture[str], valid_profile_path: Path, write_log: Callable[[bytes], Path]
+) -> None:
+    log_path = write_log(b"")
+    with log_path.open("r+b") as handle:
+        handle.truncate(MAX_LOG_BYTES + 1)
+    code = main(["--config", str(valid_profile_path), "parse"])
+    assert code == 2
+    assert capsys.readouterr().err == (
+        f"incedental: log {log_path}: file is larger than {MAX_LOG_BYTES} bytes\n"
+    )

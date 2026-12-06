@@ -355,13 +355,13 @@ def _reject_constant(name: str) -> NoReturn:
     raise ProfileError((f"{ROOT_PATH}: {name} is not valid JSON",))
 
 
-def _read_capped(path: Path) -> bytes:
-    """Read at most ``MAX_PROFILE_BYTES + 1`` bytes; a named pipe with no writer reads empty."""
+def _read_capped(path: Path, cap: int) -> bytes:
+    """Read at most ``cap + 1`` bytes; a named pipe with no writer reads empty."""
     descriptor = os.open(path, os.O_RDONLY | NONBLOCKING_OPEN)
     with os.fdopen(descriptor, "rb") as handle:
         if NONBLOCKING_OPEN:
             os.set_blocking(descriptor, True)
-        return handle.read(MAX_PROFILE_BYTES + 1)
+        return handle.read(cap + 1)
 
 
 def load_profile(path: Path) -> Profile:
@@ -376,7 +376,7 @@ def load_profile(path: Path) -> Profile:
     problem ``(root): could not be validated``.
     """
     try:
-        raw = _read_capped(path)
+        raw = _read_capped(path, MAX_PROFILE_BYTES)
     except OSError as exc:
         raise ProfileReadError(exc.strerror or str(exc)) from exc
     except ValueError as exc:

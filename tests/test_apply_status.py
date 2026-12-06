@@ -251,7 +251,8 @@ def test_updates_path_with_nul_byte_exits_1(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == (
-        f"incedental: updates {tmp_path}/u\\x00.json: cannot read: embedded null byte\n"
+        f"incedental: updates {tmp_path}/u\\x00.json: "
+        "cannot read: open: embedded null character in path\n"
     )
 
 

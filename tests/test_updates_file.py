@@ -7,7 +7,11 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
+import pytest
+
 RUN_TIMEOUT_SECONDS = 60
+FIFO_TIMEOUT_SECONDS = 10
+MAX_UPDATES_BYTES = 16 * 1024 * 1024
 JSON_NESTING_DEPTH = 200_000
 INT_LITERAL_DIGITS = 5001
 TRACER_LOG = b"# Incidents\n\n## 2026-01-15 example tool drops a field\n- **Status:** open\n"
@@ -31,6 +35,8 @@ LONE_SURROGATE_PROBLEM = "updates[0].new_status: contains a lone surrogate"
 NAN_PROBLEM = "(root): NaN is not valid JSON"
 ESCAPED_KEY_PROBLEM = "a\\x1b: unknown key"
 MISSING_FILE_REASON = "cannot read: No such file or directory"
+EMPTY_INPUT_PROBLEM = "line 1 column 1: Expecting value"
+OVERSIZED_UPDATES_PROBLEM = f"file is larger than {MAX_UPDATES_BYTES} bytes"
 
 
 def _default_int_digit_limit_env() -> dict[str, str]:
@@ -49,7 +55,10 @@ def _write_raw(tmp_path: Path, data: str | bytes) -> Path:
 
 
 def _run_apply(
-    profile: Path, updates: Path, env: dict[str, str] | None = None
+    profile: Path,
+    updates: Path,
+    env: dict[str, str] | None = None,
+    timeout: float = RUN_TIMEOUT_SECONDS,
 ) -> subprocess.CompletedProcess[str]:
     command = [
         sys.executable,
@@ -62,7 +71,7 @@ def _run_apply(
         str(updates),
     ]
     return subprocess.run(
-        command, capture_output=True, text=True, check=False, timeout=RUN_TIMEOUT_SECONDS, env=env
+        command, capture_output=True, text=True, check=False, timeout=timeout, env=env
     )
 
 
@@ -236,3 +245,29 @@ def test_valid_updates_file_with_no_updates_exits_0(
     assert payload["applied_count"] == 0
     assert payload["conflicts"] == []
     assert payload["unified_diff"] == ""
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes need os.mkfifo")
+def test_updates_named_pipe_without_writer_does_not_hang(
+    tmp_path: Path, valid_profile_path: Path, write_log: Callable[[bytes], Path]
+) -> None:
+    write_log(TRACER_LOG)
+    fifo = tmp_path / "updates.fifo"
+    os.mkfifo(fifo)
+    try:
+        result = _run_apply(valid_profile_path, fifo, timeout=FIFO_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        pytest.fail(
+            f"apply-status blocked on a writerless --updates pipe for {FIFO_TIMEOUT_SECONDS} s"
+        )
+    _assert_problems(result, fifo, EMPTY_INPUT_PROBLEM)
+
+
+def test_updates_over_the_size_cap_exits_2(
+    tmp_path: Path, valid_profile_path: Path, write_log: Callable[[bytes], Path]
+) -> None:
+    write_log(TRACER_LOG)
+    updates = tmp_path / "updates.json"
+    with updates.open("wb") as handle:
+        handle.truncate(MAX_UPDATES_BYTES + 1)
+    _assert_problems(_run_apply(valid_profile_path, updates), updates, OVERSIZED_UPDATES_PROBLEM)

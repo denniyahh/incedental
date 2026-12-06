@@ -15,7 +15,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import NamedTuple, NoReturn, cast
 
-from incedental.config import Profile, _json_type_name, _ProfileObject
+from incedental.config import Profile, _json_type_name, _ProfileObject, _read_capped
 from incedental.models import (
     ApplyResult,
     Conflict,
@@ -68,6 +68,11 @@ NO_STATUS_LINE_DETAIL = "entry has no Status line"
 MULTILINE_STATUS_DETAIL = "current status spans more than one line"
 DUPLICATE_ANCHOR_DETAIL = "anchor already updated by updates[{first_index}]"
 INVALID_NEW_STATUS_DETAIL = "new_status must be non-empty, on one line and encodable as UTF-8"
+# Caps far above any real log or updates batch; they keep an unbounded input (such as
+# /dev/zero) from exhausting memory.
+MAX_LOG_BYTES = 64 * 1024 * 1024
+MAX_UPDATES_BYTES = 16 * 1024 * 1024
+OVERSIZED_INPUT_PROBLEM = "file is larger than {cap} bytes"
 EXTRACTED_ROLES: tuple[FieldRole, ...] = (
     FieldRole.COMPONENT,
     FieldRole.ARTIFACT,
@@ -97,15 +102,22 @@ class InputReadError(Exception):
         self.reason = reason
 
 
-def read_input(path: Path) -> bytes:
-    """Return the bytes at ``path``; any read failure becomes ``InputReadError``."""
+def read_input(path: Path, cap: int) -> bytes:
+    """Return the bytes at ``path``; a named pipe with no writer reads empty.
+
+    Any read failure becomes ``InputReadError``; more than ``cap`` bytes is an ``InputError``.
+    Only ``cap + 1`` bytes are ever read.
+    """
     try:
-        return path.read_bytes()
+        data = _read_capped(path, cap)
     except OSError as exc:
         raise InputReadError(exc.strerror or str(exc)) from exc
     except ValueError as exc:
         # The path holds a NUL byte.
         raise InputReadError(str(exc)) from exc
+    if len(data) > cap:
+        raise InputError((OVERSIZED_INPUT_PROBLEM.format(cap=cap),))
+    return data
 
 
 def split_lines(data: bytes) -> tuple[bytes, ...]:
@@ -814,7 +826,7 @@ def apply_status_updates(
     ``LogWriteError``. A ``WriteConflict`` at write time is reported against every update in the
     batch (D-34). Diff headers carry the log's basename only.
     """
-    data = read_input(profile.log_path)
+    data = read_input(profile.log_path, MAX_LOG_BYTES)
     result = parse_log(data, profile)
     new_lines, conflicts = plan_status_updates(result, updates)
     dry_run = not write

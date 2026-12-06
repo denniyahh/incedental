@@ -11,6 +11,8 @@ from typing import NoReturn
 from incedental.config import Profile, ProfileError, ProfileReadError, load_profile
 from incedental.models import ExitCode
 from incedental.parser import (
+    MAX_LOG_BYTES,
+    MAX_UPDATES_BYTES,
     InputError,
     InputReadError,
     LogWriteError,
@@ -87,7 +89,7 @@ def _report_input_failure(kind: str, path: str, error: InputError | InputReadErr
 
 def _run_parse(profile: Profile) -> int:
     try:
-        result = parse_log(read_input(profile.log_path), profile)
+        result = parse_log(read_input(profile.log_path, MAX_LOG_BYTES), profile)
     except (InputError, InputReadError) as error:
         return _report_input_failure("log", str(profile.log_path), error)
     sys.stdout.write(json.dumps(parse_output(profile.log_path, result)) + "\n")
@@ -96,7 +98,7 @@ def _run_parse(profile: Profile) -> int:
 
 def _run_apply_status(profile: Profile, updates_path: str, *, write: bool) -> int:
     try:
-        updates = load_updates(read_input(Path(updates_path)))
+        updates = load_updates(read_input(Path(updates_path), MAX_UPDATES_BYTES))
     except (InputError, InputReadError) as error:
         return _report_input_failure("updates", updates_path, error)
     try:
