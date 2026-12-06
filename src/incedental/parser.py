@@ -1,11 +1,14 @@
-"""Lossless incident-log parser: LF-only byte lines, dated entries and their Status field."""
+"""Lossless incident-log parser: LF-only byte lines, dated entries and their labelled fields."""
 
 import datetime
 import hashlib
 import re
 import unicodedata
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
+from typing import NamedTuple
 
 from incedental.config import Profile
 from incedental.models import FieldRole, IncidentEntry, ParseResult, StatusKind
@@ -18,6 +21,7 @@ HEADING_PATTERN: re.Pattern[str] = re.compile(
     r"^## (?P<date>[0-9]{4}-[0-9]{2}-[0-9]{2})(?=[ \t]|$)"
 )
 FIELD_PATTERN: re.Pattern[str] = re.compile(r"- \*\*(?P<label>[^*]+?):\*\*(?: (?P<value>.*))?")
+TOP_LEVEL_BULLET_PATTERN: re.Pattern[str] = re.compile(r"^[-*+][ \t]")
 STATUS_TOKEN_PATTERN: re.Pattern[str] = re.compile(r"[^\s(]+")
 FENCE_OPEN_PATTERN: re.Pattern[str] = re.compile(r"^ {0,3}(?P<run>`{3,}|~{3,})(?P<info>.*)$")
 FENCE_CLOSE_PATTERN: re.Pattern[str] = re.compile(r"^ {0,3}(?P<run>`{3,}|~{3,})[ \t]*$")
@@ -27,6 +31,10 @@ LIST_FENCE_OPEN_PATTERN: re.Pattern[str] = re.compile(
 TAB_STOP = 4
 UNDATED_HEADING_PROBLEM = 'line {line}: "## " heading has no leading YYYY-MM-DD date'
 UNCLOSED_FENCE_PROBLEM = "line {line}: code fence opened here is never closed"
+DUPLICATE_FIELD_PROBLEM = (
+    'line {line}: duplicate field "{label}" in entry {anchor} (first at line {first})'
+)
+SHARED_LABEL_PROBLEM = 'profile fields: roles {roles} share the label "{label}"'
 EXTRACTED_ROLES: tuple[FieldRole, ...] = (
     FieldRole.COMPONENT,
     FieldRole.ARTIFACT,
@@ -140,46 +148,168 @@ def _is_calendar_date(text: str) -> bool:
     return True
 
 
-def _status_field(
-    texts: list[str], start: int, end: int, label: str, fenced: frozenset[int]
-) -> tuple[int | None, str | None]:
-    """Return the 1-based line and raw value of the first unfenced Status field in start..end-1."""
-    for index in range(start, end):
-        if index in fenced:
+@dataclass(slots=True)
+class _Field:
+    """A labelled bullet still being read: its label, 1-based first line and value lines."""
+
+    label: str
+    line: int
+    parts: list[str]
+
+
+class _Fences(NamedTuple):
+    """0-based fence lines: the openers, and every line after an opener up to its closer."""
+
+    body: frozenset[int]
+    openers: frozenset[int]
+
+
+@dataclass(slots=True)
+class _EntryFields:
+    """One entry's field values, filled as each labelled bullet ends (D-19..D-22)."""
+
+    anchor: str
+    label_roles: Mapping[str, FieldRole]
+    fields: dict[FieldRole, str | None] = field(
+        default_factory=lambda: dict.fromkeys(EXTRACTED_ROLES)
+    )
+    extra_fields: dict[str, str] = field(default_factory=dict)
+    status: tuple[int, str] | None = None
+    version_raw: str | None = None
+    first_lines: dict[str, int] = field(default_factory=dict)
+    problems: list[tuple[int, str]] = field(default_factory=list)
+
+    def close(self, ended: _Field | None) -> None:
+        """Store the value of a field that has ended; a repeated mapped label is a problem."""
+        if ended is None:
+            return
+        value = "\n".join(ended.parts)
+        role = self.label_roles.get(ended.label)
+        if role is None:
+            previous = self.extra_fields.get(ended.label)
+            self.extra_fields[ended.label] = value if previous is None else f"{previous}\n{value}"
+        elif ended.label in self.first_lines:
+            self.problems.append(
+                (
+                    ended.line,
+                    DUPLICATE_FIELD_PROBLEM.format(
+                        line=ended.line,
+                        label=ended.label,
+                        anchor=self.anchor,
+                        first=self.first_lines[ended.label],
+                    ),
+                )
+            )
+        else:
+            self.first_lines[ended.label] = ended.line
+            if role is FieldRole.STATUS:
+                self.status = (ended.line, value)
+            elif role is FieldRole.VERSION:
+                self.version_raw = value
+            else:
+                self.fields[role] = value
+
+
+def _label_roles(profile: Profile) -> dict[str, FieldRole]:
+    """Map each profile label to its role, walking roles in ``FieldRole`` order (D-19, D-20).
+
+    A label claimed by two or more roles raises ``InputError``, one problem per label.
+    """
+    claims: dict[str, list[FieldRole]] = {}
+    for role in FieldRole:
+        label = profile.fields.get(role)
+        if label is not None:
+            claims.setdefault(label, []).append(role)
+    problems = tuple(
+        SHARED_LABEL_PROBLEM.format(roles=", ".join(role.value for role in roles), label=label)
+        for label, roles in claims.items()
+        if len(roles) > 1
+    )
+    if problems:
+        raise InputError(problems)
+    return {label: roles[0] for label, roles in claims.items()}
+
+
+def _next_field_state(
+    text: str, line: int, open_field: _Field | None, pending: list[str], found: _EntryFields
+) -> tuple[_Field | None, list[str]]:
+    """Apply the D-19 continuation rules to one unfenced line; return the open field and blanks."""
+    if (match := FIELD_PATTERN.fullmatch(text)) is not None:
+        found.close(open_field)
+        return _Field(match["label"], line, [match["value"] or ""]), []
+    if text.strip(" \t") == "":
+        return open_field, [*pending, text] if open_field is not None else []
+    indented = text[0] in " \t"
+    if open_field is not None and (
+        indented or not (pending or TOP_LEVEL_BULLET_PATTERN.match(text))
+    ):
+        open_field.parts.extend([*pending, text])
+        return open_field, []
+    found.close(open_field)
+    return None, []
+
+
+def _collect_fields(
+    texts: list[str], start: int, end: int, fences: _Fences, found: _EntryFields
+) -> None:
+    """Read the labelled bullets after the heading at 0-based ``start`` up to ``end - 1``.
+
+    A fence opener is classified like any line; the fence then belongs to the field still
+    open (or to none), and its body and closer join that field unchanged.
+    """
+    open_field: _Field | None = None
+    pending: list[str] = []
+    owner: _Field | None = None
+    for index in range(start + 1, end):
+        if index in fences.body:
+            if owner is not None:
+                owner.parts.append(texts[index])
             continue
-        match = FIELD_PATTERN.fullmatch(texts[index])
-        if match is not None and match["label"] == label:
-            return index + 1, match["value"] or ""
-    return None, None
+        open_field, pending = _next_field_state(texts[index], index + 1, open_field, pending, found)
+        if index in fences.openers:
+            owner = open_field
+    found.close(open_field)
 
 
 def _entry(
-    texts: list[str], start: int, end: int, anchor: str, label: str, fenced: frozenset[int]
-) -> IncidentEntry:
-    """Build the entry whose heading is at 0-based ``start`` and whose last line is ``end - 1``."""
-    heading_text = texts[start].removeprefix(HEADING_PREFIX)
-    status_line, status_raw = _status_field(texts, start + 1, end, label, fenced)
-    return IncidentEntry(
+    texts: list[str],
+    start: int,
+    end: int,
+    anchor: str,
+    label_roles: Mapping[str, FieldRole],
+    fences: _Fences,
+) -> tuple[IncidentEntry, list[tuple[int, str]]]:
+    """Build the entry whose heading is at 0-based ``start``; also return its field problems."""
+    found = _EntryFields(anchor, label_roles)
+    _collect_fields(texts, start, end, fences, found)
+    status_line, status_raw = found.status if found.status is not None else (None, None)
+    entry = IncidentEntry(
         anchor=anchor,
         date=anchor[: anchor.index(":")],
-        heading=heading_text,
+        heading=texts[start].removeprefix(HEADING_PREFIX),
         heading_line=start + 1,
         end_line=end,
         status_line=status_line,
         status_raw=status_raw,
         status_kind=_status_kind(status_raw),
-        version_raw=None,
+        version_raw=found.version_raw,
         version_package=None,
         version_norm=None,
-        fields=MappingProxyType(dict.fromkeys(EXTRACTED_ROLES)),
-        extra_fields=MappingProxyType({}),
+        fields=MappingProxyType(found.fields),
+        extra_fields=MappingProxyType(found.extra_fields),
         inline_urls=(),
         upstream_refs=(),
     )
+    return entry, found.problems
 
 
 def parse_log(data: bytes, profile: Profile) -> ParseResult:
-    """Split ``data`` into lines and find every dated entry; non-UTF-8 raises ``InputError``."""
+    """Split ``data`` into lines and parse every dated entry.
+
+    A shared profile label, non-UTF-8 input, or any entry or field problem raises
+    ``InputError``; entry and field problems are reported together in line order.
+    """
+    label_roles = _label_roles(profile)
     try:
         data.decode("utf-8")
     except UnicodeDecodeError as exc:
@@ -189,26 +319,34 @@ def parse_log(data: bytes, profile: Profile) -> ParseResult:
     if texts:
         # A BOM hides a first-line heading from matching; the line bytes keep it.
         texts[0] = texts[0].removeprefix(BYTE_ORDER_MARK)
-    headings, fenced = _scan_entries(texts)
+    headings, fences, problems = _scan_entries(texts)
     ends = [index for index, _ in headings[1:]] + [len(texts)]
-    label = profile.fields[FieldRole.STATUS]
-    entries = tuple(
-        _entry(texts, start, end, anchor, label, fenced)
-        for (start, anchor), end in zip(headings, ends, strict=False)
-    )
-    return ParseResult(lines=lines, entries=entries)
+    entries: list[IncidentEntry] = []
+    for (start, anchor), end in zip(headings, ends, strict=False):
+        entry, entry_problems = _entry(texts, start, end, anchor, label_roles, fences)
+        entries.append(entry)
+        problems.extend(entry_problems)
+    if problems:
+        raise InputError(
+            tuple(text for _, text in sorted(problems, key=lambda problem: problem[0]))
+        )
+    return ParseResult(lines=lines, entries=tuple(entries))
 
 
-def _scan_entries(texts: list[str]) -> tuple[list[tuple[int, str]], frozenset[int]]:
-    """Return each heading's 0-based line and unique anchor, and the fenced lines (D-16..D-18).
+def _scan_entries(
+    texts: list[str],
+) -> tuple[list[tuple[int, str]], _Fences, list[tuple[int, str]]]:
+    """Return each heading's 0-based line and unique anchor, the fence lines, and problems.
 
-    Undated headings and an unclosed fence are all collected, in line order, into one
-    ``InputError``. Fences nested in list items four or more spaces deep are not tracked:
-    every line of one is indented, so it can never be a heading or a top-level field.
+    Undated headings and an unclosed fence are returned as (1-based line, problem) pairs
+    in line order (D-16..D-18). Fences nested in list items four or more spaces deep are
+    not tracked: every line of one is indented, so it can never be a heading or a top-level
+    field.
     """
-    problems: list[str] = []
+    problems: list[tuple[int, str]] = []
     headings: list[tuple[int, str]] = []
     fenced: set[int] = set()
+    openers: set[int] = set()
     seen: dict[str, int] = {}
     fence: tuple[str, int, int] | None = None
     for index, text in enumerate(texts):
@@ -223,20 +361,18 @@ def _scan_entries(texts: list[str]) -> tuple[list[tuple[int, str]], frozenset[in
             fence = None
         if (opener := _fence_opener(expanded)) is not None:
             fence = (*opener, index)
-            fenced.add(index)
+            openers.add(index)
         elif text.startswith(HEADING_PREFIX):
             match = HEADING_PATTERN.match(text)
             if match is None or not _is_calendar_date(match["date"]):
-                problems.append(UNDATED_HEADING_PROBLEM.format(line=index + 1))
+                problems.append((index + 1, UNDATED_HEADING_PROBLEM.format(line=index + 1)))
                 continue
             base = f"{match['date']}:{heading_hash(text.removeprefix(HEADING_PREFIX))}"
             seen[base] = seen.get(base, 0) + 1
             headings.append((index, base if seen[base] == 1 else f"{base}-{seen[base]}"))
     if fence is not None:
-        problems.append(UNCLOSED_FENCE_PROBLEM.format(line=fence[2] + 1))
-    if problems:
-        raise InputError(tuple(problems))
-    return headings, frozenset(fenced)
+        problems.append((fence[2] + 1, UNCLOSED_FENCE_PROBLEM.format(line=fence[2] + 1)))
+    return headings, _Fences(frozenset(fenced), frozenset(openers)), problems
 
 
 def _entry_output(entry: IncidentEntry) -> dict[str, object]:
