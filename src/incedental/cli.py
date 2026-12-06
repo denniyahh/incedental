@@ -105,7 +105,8 @@ def _run_apply_status(profile: Profile, updates_path: str, *, write: bool) -> in
         return _report_input_failure("log", str(profile.log_path), error)
     except LogWriteError as error:
         prefix = f"incedental: log {_escaped(str(profile.log_path))}"
-        sys.stderr.write(f"{prefix}: cannot write: {_escaped(error.reason)}\n")
+        failure = "replaced, but syncing its directory failed" if error.replaced else "cannot write"
+        sys.stderr.write(f"{prefix}: {failure}: {_escaped(error.reason)}\n")
         return ExitCode.RUNTIME
     sys.stdout.write(json.dumps(apply_output(result)) + "\n")
     return ExitCode.VALIDATION if result.conflicts else ExitCode.OK

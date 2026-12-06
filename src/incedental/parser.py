@@ -28,6 +28,7 @@ from incedental.models import (
 )
 
 SCHEMA_VERSION = 1
+STALE_FILE_DETAIL = "log changed on disk after it was read"
 ANCHOR_HASH_DIGITS = 8
 HEADING_PREFIX = "## "
 BYTE_ORDER_MARK = "\ufeff"
@@ -718,11 +719,41 @@ def render_diff(old: Sequence[bytes], new: Sequence[bytes], name: str) -> str:
 
 
 class LogWriteError(Exception):
-    """The log could not be replaced; the original file is left as it was."""
+    """The log could not be written; with ``replaced`` the new bytes are in place but unsynced.
 
-    def __init__(self, reason: str) -> None:
+    Without ``replaced`` the original file is left as it was. With it, only the directory fsync
+    after the replace failed, so the rename may not yet be durable.
+    """
+
+    def __init__(self, reason: str, *, replaced: bool = False) -> None:
         super().__init__(reason)
         self.reason = reason
+        self.replaced = replaced
+
+
+class WriteConflict(Exception):
+    """The log may not be replaced: it changed after it was read, or has other hard links."""
+
+    def __init__(self, reason: ConflictReason, detail: str) -> None:
+        super().__init__(detail)
+        self.reason = reason
+        self.detail = detail
+
+
+def _hard_links_conflict(link_count: int) -> WriteConflict:
+    return WriteConflict(
+        ConflictReason.HARD_LINKS,
+        f"log has {link_count} hard links; replacing it would split them",
+    )
+
+
+def _require_unchanged(target: Path, planned_against: bytes) -> None:
+    """Re-read the target just before the replace (D-29, D-32); the window after it is accepted."""
+    if target.read_bytes() != planned_against:
+        raise WriteConflict(ConflictReason.STALE_FILE, STALE_FILE_DETAIL)
+    link_count = target.stat().st_nlink
+    if link_count > 1:
+        raise _hard_links_conflict(link_count)
 
 
 def _fsync_directory(directory: Path) -> None:
@@ -733,16 +764,21 @@ def _fsync_directory(directory: Path) -> None:
         os.close(descriptor)
 
 
-def write_atomically(path: Path, new_data: bytes) -> None:
+def write_atomically(path: Path, planned_against: bytes, new_data: bytes) -> None:
     """Replace the file behind ``path`` with ``new_data`` through a same-directory temp (D-29).
 
-    The symlink is resolved first so the real file is replaced, not the link. The original mode
-    is set after the data is written, because a write clears setuid. A temp file left by a
-    failure before the replace is removed; every ``OSError`` becomes ``LogWriteError``.
+    The symlink is resolved first so the real file is replaced, not the link. A log with more
+    than one hard link is refused before any temp exists (D-32). The original mode is set after
+    the data is written, because a write clears setuid. Just before the replace the target is
+    re-read and must still hold ``planned_against`` with one link, else ``WriteConflict``. A
+    temp file left by a failure before the replace is removed; every ``OSError`` becomes
+    ``LogWriteError``, with ``replaced`` set when only the directory fsync after it failed.
     """
     try:
         target = path.resolve(strict=True)
-        mode = stat.S_IMODE(target.stat().st_mode)
+        status = target.stat()
+        if status.st_nlink > 1:
+            raise _hard_links_conflict(status.st_nlink)
         descriptor, temp_name = tempfile.mkstemp(
             dir=target.parent, prefix=f".{target.name}.", suffix=".tmp"
         )
@@ -751,17 +787,21 @@ def write_atomically(path: Path, new_data: bytes) -> None:
             with os.fdopen(descriptor, "wb") as handle:
                 handle.write(new_data)
                 handle.flush()
-                os.fchmod(handle.fileno(), mode)
+                os.fchmod(handle.fileno(), stat.S_IMODE(status.st_mode))
                 os.fsync(handle.fileno())
+            _require_unchanged(target, planned_against)
             # D-29 names os.replace, and the failure-injection test patches it as a module
             # attribute, which Path.replace reaches only through pathlib internals.
             os.replace(temp, target)  # noqa: PTH105
         except BaseException:
             temp.unlink(missing_ok=True)
             raise
-        _fsync_directory(target.parent)
     except OSError as exc:
         raise LogWriteError(exc.strerror or str(exc)) from exc
+    try:
+        _fsync_directory(target.parent)
+    except OSError as exc:
+        raise LogWriteError(exc.strerror or str(exc), replaced=True) from exc
 
 
 def apply_status_updates(
@@ -771,7 +811,8 @@ def apply_status_updates(
 
     With any conflict nothing is applied or written and the diff is empty (D-27). A plan that
     leaves the bytes unchanged writes nothing. Read and parse errors propagate, as does
-    ``LogWriteError``. Diff headers carry the log's basename only.
+    ``LogWriteError``. A ``WriteConflict`` at write time is reported against every update in the
+    batch (D-34). Diff headers carry the log's basename only.
     """
     data = read_input(profile.log_path)
     result = parse_log(data, profile)
@@ -781,7 +822,14 @@ def apply_status_updates(
         return ApplyResult(dry_run=dry_run, applied_count=0, conflicts=conflicts, unified_diff="")
     new_data = b"".join(new_lines)
     if write and new_data != data:
-        write_atomically(profile.log_path, new_data)
+        try:
+            write_atomically(profile.log_path, data, new_data)
+        except WriteConflict as refusal:
+            refused = tuple(
+                Conflict(index, update.anchor, refusal.reason, refusal.detail)
+                for index, update in enumerate(updates)
+            )
+            return ApplyResult(dry_run=False, applied_count=0, conflicts=refused, unified_diff="")
     diff = render_diff(result.lines, new_lines, profile.log_path.name)
     return ApplyResult(dry_run=dry_run, applied_count=len(updates), conflicts=(), unified_diff=diff)
 
