@@ -4,7 +4,10 @@ import datetime
 import difflib
 import hashlib
 import json
+import os
 import re
+import stat
+import tempfile
 import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -714,18 +717,73 @@ def render_diff(old: Sequence[bytes], new: Sequence[bytes], name: str) -> str:
     )
 
 
-def apply_status_updates(profile: Profile, updates: Sequence[StatusUpdate]) -> ApplyResult:
-    """Plan the updates against the log and return the dry-run result; the log is only read.
+class LogWriteError(Exception):
+    """The log could not be replaced; the original file is left as it was."""
 
-    With any conflict nothing is applied and the diff is empty (D-27). Read and parse errors
-    propagate. Diff headers carry the log's basename only.
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _fsync_directory(directory: Path) -> None:
+    descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def write_atomically(path: Path, new_data: bytes) -> None:
+    """Replace the file behind ``path`` with ``new_data`` through a same-directory temp (D-29).
+
+    The symlink is resolved first so the real file is replaced, not the link. The original mode
+    is set after the data is written, because a write clears setuid. A temp file left by a
+    failure before the replace is removed; every ``OSError`` becomes ``LogWriteError``.
     """
-    result = parse_log(read_input(profile.log_path), profile)
+    try:
+        target = path.resolve(strict=True)
+        mode = stat.S_IMODE(target.stat().st_mode)
+        descriptor, temp_name = tempfile.mkstemp(
+            dir=target.parent, prefix=f".{target.name}.", suffix=".tmp"
+        )
+        temp = Path(temp_name)
+        try:
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write(new_data)
+                handle.flush()
+                os.fchmod(handle.fileno(), mode)
+                os.fsync(handle.fileno())
+            # D-29 names os.replace, and the failure-injection test patches it as a module
+            # attribute, which Path.replace reaches only through pathlib internals.
+            os.replace(temp, target)  # noqa: PTH105
+        except BaseException:
+            temp.unlink(missing_ok=True)
+            raise
+        _fsync_directory(target.parent)
+    except OSError as exc:
+        raise LogWriteError(exc.strerror or str(exc)) from exc
+
+
+def apply_status_updates(
+    profile: Profile, updates: Sequence[StatusUpdate], *, write: bool
+) -> ApplyResult:
+    """Plan the updates against the log; with ``write``, replace the log atomically.
+
+    With any conflict nothing is applied or written and the diff is empty (D-27). A plan that
+    leaves the bytes unchanged writes nothing. Read and parse errors propagate, as does
+    ``LogWriteError``. Diff headers carry the log's basename only.
+    """
+    data = read_input(profile.log_path)
+    result = parse_log(data, profile)
     new_lines, conflicts = plan_status_updates(result, updates)
+    dry_run = not write
     if conflicts:
-        return ApplyResult(dry_run=True, applied_count=0, conflicts=conflicts, unified_diff="")
+        return ApplyResult(dry_run=dry_run, applied_count=0, conflicts=conflicts, unified_diff="")
+    new_data = b"".join(new_lines)
+    if write and new_data != data:
+        write_atomically(profile.log_path, new_data)
     diff = render_diff(result.lines, new_lines, profile.log_path.name)
-    return ApplyResult(dry_run=True, applied_count=len(updates), conflicts=(), unified_diff=diff)
+    return ApplyResult(dry_run=dry_run, applied_count=len(updates), conflicts=(), unified_diff=diff)
 
 
 def apply_output(result: ApplyResult) -> dict[str, object]:

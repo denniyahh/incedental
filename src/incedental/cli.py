@@ -13,6 +13,7 @@ from incedental.models import ExitCode
 from incedental.parser import (
     InputError,
     InputReadError,
+    LogWriteError,
     apply_output,
     apply_status_updates,
     load_updates,
@@ -60,6 +61,7 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", required=True)
     commands = {name: subparsers.add_parser(name, color=False) for name in SUBCOMMANDS}
     commands["apply-status"].add_argument("--updates", required=True, metavar="PATH")
+    commands["apply-status"].add_argument("--write", action="store_true")
     return parser
 
 
@@ -92,15 +94,19 @@ def _run_parse(profile: Profile) -> int:
     return ExitCode.OK
 
 
-def _run_apply_status(profile: Profile, updates_path: str) -> int:
+def _run_apply_status(profile: Profile, updates_path: str, *, write: bool) -> int:
     try:
         updates = load_updates(read_input(Path(updates_path)))
     except (InputError, InputReadError) as error:
         return _report_input_failure("updates", updates_path, error)
     try:
-        result = apply_status_updates(profile, updates)
+        result = apply_status_updates(profile, updates, write=write)
     except (InputError, InputReadError) as error:
         return _report_input_failure("log", str(profile.log_path), error)
+    except LogWriteError as error:
+        prefix = f"incedental: log {_escaped(str(profile.log_path))}"
+        sys.stderr.write(f"{prefix}: cannot write: {_escaped(error.reason)}\n")
+        return ExitCode.RUNTIME
     sys.stdout.write(json.dumps(apply_output(result)) + "\n")
     return ExitCode.VALIDATION if result.conflicts else ExitCode.OK
 
@@ -115,6 +121,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "parse":
         return _run_parse(profile)
     if args.command == "apply-status":
-        return _run_apply_status(profile, args.updates)
+        return _run_apply_status(profile, args.updates, write=args.write)
     sys.stderr.write(f"incedental: {args.command}: not implemented yet\n")
     return ExitCode.RUNTIME
