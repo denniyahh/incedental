@@ -44,6 +44,12 @@ Requirements PARSE-01..04. Clustering, PII, templates and GitHub calls are other
 - **D-28:** Output is always the JSON object on stdout (`dry_run`, `applied_count`, `conflicts`, `unified_diff`) — the diff is a string field, not raw stdout, preserving D-05; humans read it with `jq -r .unified_diff`. Dry run never opens `log_path` for writing. — **Reversibility:** costly — the Phase 6 skill parses this object.
 - **D-29:** `--write`: resolve symlinks to the real target; write a temp file in the target's directory; copy the original mode bits; `fsync` the temp file; immediately before `os.replace`, re-read the target and abort (exit 2, conflict) if its bytes differ from what was planned against; `os.replace`, then `fsync` the directory. The symlink itself is untouched; untouched lines are copied as original bytes. Temp file is removed on any failure. No file locking (single-operator tool).
 
+### Resolved after research (`--auto`: research recommendation adopted)
+- **D-31:** A fence still open at EOF is a parse error: exit 2, stderr names the opener line (otherwise every later entry vanishes silently).
+- **D-32:** `--write` refuses a target with `st_nlink > 1` (conflict `hard_links`, exit 2), because `os.replace` creates a new inode and other links would keep the old text. "Preserved metadata" means mode bits; owner, xattrs and ACLs are not copied.
+- **D-33:** `--updates` file errors: unreadable → exit 1 (like D-09); not JSON / wrong `schema_version` / wrong shape / invalid text (e.g. lone surrogates) → one stderr line per problem, exit 2, no stdout. Per-update problems go in `conflicts[]` on stdout, exit 2.
+- **D-34:** Conflict object: `{"index": int, "anchor": str | null, "reason": <code>, "detail": str}` with a closed `ConflictReason` StrEnum: `unknown_anchor`, `cas_mismatch`, `no_status_line`, `multiline_status`, `duplicate_anchor`, `invalid_new_status`, `stale_file`, `hard_links`. — **Reversibility:** costly — the Phase 6 skill branches on these codes.
+
 ### Tests
 - **D-30:** Fixtures are synthetic excerpts that mirror the real log's patterns (fenced `## ` heading, parenthetical/trailing status notes, multi-line fields, missing Status, three version formats, CRLF file, symlinked log). The real log is not copied into the repo (personal data); reading it read-only is Phase 6's SKILL-03 check. Each guard (fence, CAS, atomic write, symlink, mode) gets a must-trip and a must-pass case (SAFE-03).
 
@@ -68,7 +74,7 @@ Requirements PARSE-01..04. Clustering, PII, templates and GitHub calls are other
 - `.planning/phases/01-project-scaffold-shared-models-profile-config/01-CONTEXT.md` — D-01..D-15 (exit codes, stdout contract, profile `fields`)
 
 ### Real-world input (read-only)
-- `~/.config/agents/gsd-manual-fix-incidents.md` — the log this must parse (206 entries + 1 fenced example; statuses open 156, upstreamed 27, triaged 10, wont-fix 6, bypassed 3, closed 1; ~4 without Status; LF only). Do not copy into the repo.
+- `~/.config/agents/gsd-manual-fix-incidents.md` — the log this must parse (206 entries + 1 fenced example whose own Status line is not an entry; statuses open 155, upstreamed 27, triaged 10, wont-fix 6, bypassed 3, closed 1; ~4 without Status; LF only). Do not copy into the repo.
 
 </canonical_refs>
 
