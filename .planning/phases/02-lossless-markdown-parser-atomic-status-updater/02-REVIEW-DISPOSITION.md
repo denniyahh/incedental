@@ -13,11 +13,11 @@ findings:
     title: "A profile error (shared field label) is reported against the log file"
   - id: WR-03
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "Near-miss labelled bullets are dropped silently, against D-19's \"nothing is silently dropped\""
   - id: WR-04
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "ATX headings, thematic breaks and block quotes are glued into the preceding field, which blocks apply-status on the entry"
   - id: WR-05
     severity: warning
@@ -25,7 +25,7 @@ findings:
     title: "A profile field label containing `*` is accepted but can never match"
   - id: WR-06
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "A write that replaced the log exits 1 with empty stdout, the same as a write that changed nothing"
   - id: WR-07
     severity: warning
@@ -51,9 +51,9 @@ findings:
     severity: info
     disposition: open
     title: "Stale `ExitCode.VALIDATION` docstring; weak fsync assertion in one test"
-open: 9
+open: 6
 total: 12
-recorded: 2026-12-06T18:53:59.422Z
+recorded: 2026-12-06T18:54:23.096Z
 ---
 
 # Phase 02: Code Review Disposition
@@ -62,10 +62,10 @@ recorded: 2026-12-06T18:53:59.422Z
 |---------|----------|-------------|--------|
 | WR-01 | warning | fixed | 02-REVIEW-FIX.md |
 | WR-02 | warning | fixed | 02-REVIEW-FIX.md |
-| WR-03 | warning | open | - |
-| WR-04 | warning | open | - |
+| WR-03 | warning | fixed | 02-REVIEW-FIX.md |
+| WR-04 | warning | fixed | 02-REVIEW-FIX.md |
 | WR-05 | warning | fixed | 02-REVIEW-FIX.md |
-| WR-06 | warning | open | - |
+| WR-06 | warning | fixed | 02-REVIEW-FIX.md |
 | WR-07 | warning | open | - |
 | IN-01 | info | open | - |
 | IN-02 | info | open | - |
