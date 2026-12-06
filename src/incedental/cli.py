@@ -1,14 +1,16 @@
 """Command-line entry point: argument parsing, profile loading and dispatch."""
 
 import argparse
+import json
 import sys
 import unicodedata
 from collections.abc import Sequence
 from pathlib import Path
 from typing import NoReturn
 
-from incedental.config import ProfileError, ProfileReadError, load_profile
+from incedental.config import Profile, ProfileError, ProfileReadError, load_profile
 from incedental.models import ExitCode
+from incedental.parser import InputError, InputReadError, parse_log, parse_output, read_input
 
 SUBCOMMANDS: tuple[str, ...] = (
     "parse",
@@ -62,12 +64,33 @@ def _report_profile_failure(config: str, error: ProfileError | ProfileReadError)
     return ExitCode.VALIDATION
 
 
+def _report_input_failure(kind: str, path: str, error: InputError | InputReadError) -> int:
+    prefix = f"incedental: {kind} {_escaped(path)}"
+    if isinstance(error, InputReadError):
+        sys.stderr.write(f"{prefix}: cannot read: {_escaped(error.reason)}\n")
+        return ExitCode.RUNTIME
+    for problem in error.problems:
+        sys.stderr.write(f"{prefix}: {_escaped(problem)}\n")
+    return ExitCode.VALIDATION
+
+
+def _run_parse(profile: Profile) -> int:
+    try:
+        result = parse_log(read_input(profile.log_path), profile)
+    except (InputError, InputReadError) as error:
+        return _report_input_failure("log", str(profile.log_path), error)
+    sys.stdout.write(json.dumps(parse_output(profile.log_path, result)) + "\n")
+    return ExitCode.OK
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the CLI and return the process exit code."""
     args = build_parser().parse_args(argv)
     try:
-        load_profile(Path(args.config))
+        profile = load_profile(Path(args.config))
     except (ProfileError, ProfileReadError) as error:
         return _report_profile_failure(args.config, error)
+    if args.command == "parse":
+        return _run_parse(profile)
     sys.stderr.write(f"incedental: {args.command}: not implemented yet\n")
     return ExitCode.RUNTIME

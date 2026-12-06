@@ -1,5 +1,6 @@
 """CLI contract: entry points, subcommand stubs, exit codes and stderr format."""
 
+import json
 import os
 import subprocess
 import sys
@@ -12,7 +13,10 @@ import pytest
 from incedental.cli import SUBCOMMANDS, main
 
 STUB_TIMEOUT_SECONDS = 60
-PARSE_STUB_LINE = "incedental: parse: not implemented yet\n"
+TRACER_LOG = b"# Incidents\n\n## 2026-01-15 example tool drops a field\n- **Status:** open\n"
+TRACER_ANCHOR = "2026-01-15:6f6e4041"
+NON_UTF8_LOG = b"## 2026-01-15 ok\n\xff\n"
+NON_UTF8_OFFSET = 17
 TRAILING_COMMA_JSON = '{"a":1,}'
 ANSI_ESCAPE = "\x1b["
 OVERSIZED_INT_DIGITS = 5001
@@ -76,26 +80,121 @@ def _write_text_profile(tmp_path: Path, text: str) -> Path:
     return path
 
 
-def test_parse_stub_reached_through_module_entrypoint(valid_profile_path: Path) -> None:
+def _log_path(profile: dict[str, object]) -> Path:
+    value = profile["log_path"]
+    assert isinstance(value, str)
+    return Path(value)
+
+
+def _tracer_payload(log_path: Path) -> dict[str, object]:
+    return {
+        "schema_version": 1,
+        "log_path": str(log_path),
+        "entry_count": 1,
+        "entries": [
+            {
+                "anchor": TRACER_ANCHOR,
+                "date": "2026-01-15",
+                "heading": "2026-01-15 example tool drops a field",
+                "heading_line": 3,
+                "end_line": 4,
+                "status_line": 4,
+                "status_raw": "open",
+                "status_kind": "open",
+                "version_raw": None,
+                "version_package": None,
+                "version_norm": None,
+                "fields": {
+                    "component": None,
+                    "artifact": None,
+                    "summary": None,
+                    "evidence": None,
+                    "recurrence": None,
+                },
+                "extra_fields": {},
+                "inline_urls": [],
+                "upstream_refs": [],
+            }
+        ],
+    }
+
+
+def _assert_tracer_parsed(result: subprocess.CompletedProcess[str], log_path: Path) -> None:
+    assert result.returncode == 0
+    assert result.stderr == ""
+    assert result.stdout.endswith("}\n")
+    assert json.loads(result.stdout) == _tracer_payload(log_path)
+
+
+def test_parse_prints_entry_json_through_module_entrypoint(
+    valid_profile_dict: dict[str, object], valid_profile_path: Path
+) -> None:
+    log_path = _log_path(valid_profile_dict)
+    log_path.write_bytes(TRACER_LOG)
     result = _run(
         [sys.executable, "-m", "incedental", "--config", str(valid_profile_path), "parse"]
     )
-    assert result.returncode == 1
-    assert result.stdout == ""
-    assert result.stderr == PARSE_STUB_LINE
+    _assert_tracer_parsed(result, log_path)
 
 
-def test_parse_stub_reached_through_console_script(valid_profile_path: Path) -> None:
+def test_parse_prints_entry_json_through_console_script(
+    valid_profile_dict: dict[str, object], valid_profile_path: Path
+) -> None:
+    log_path = _log_path(valid_profile_dict)
+    log_path.write_bytes(TRACER_LOG)
     script = Path(sys.executable).with_name("incedental")
     result = _run([str(script), "--config", str(valid_profile_path), "parse"])
-    assert result.returncode == 1
+    _assert_tracer_parsed(result, log_path)
+
+
+def test_parse_missing_log_exits_1(
+    valid_profile_dict: dict[str, object],
+    valid_profile_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    log_path = _log_path(valid_profile_dict)
+    assert main(["--config", str(valid_profile_path), "parse"]) == 1
+    captured = capsys.readouterr()
+    assert captured.err == f"incedental: log {log_path}: cannot read: No such file or directory\n"
+    assert captured.out == ""
+
+
+def test_parse_directory_log_exits_1(
+    valid_profile_dict: dict[str, object],
+    write_profile: Callable[[object], Path],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    log_dir = tmp_path / "log-dir"
+    log_dir.mkdir()
+    valid_profile_dict["log_path"] = str(log_dir)
+    path = write_profile(valid_profile_dict)
+    assert main(["--config", str(path), "parse"]) == 1
+    captured = capsys.readouterr()
+    assert captured.err.startswith("incedental: log ")
+    assert captured.err.endswith(": cannot read: Is a directory\n")
+    assert captured.out == ""
+
+
+def test_parse_non_utf8_log_exits_2_without_traceback(
+    valid_profile_dict: dict[str, object], valid_profile_path: Path
+) -> None:
+    log_path = _log_path(valid_profile_dict)
+    log_path.write_bytes(NON_UTF8_LOG)
+    result = _run(
+        [sys.executable, "-m", "incedental", "--config", str(valid_profile_path), "parse"]
+    )
+    assert result.returncode == 2
     assert result.stdout == ""
-    assert result.stderr == PARSE_STUB_LINE
+    assert result.stderr == (
+        f"incedental: log {log_path}: byte {NON_UTF8_OFFSET}: not valid UTF-8\n"
+    )
+    assert "Traceback" not in result.stderr
 
 
-def test_parse_stub_not_reached_when_profile_is_missing(tmp_path: Path) -> None:
+def test_cluster_stub_not_reached_when_profile_is_missing(tmp_path: Path) -> None:
     missing = tmp_path / "absent.json"
-    result = _run([sys.executable, "-m", "incedental", "--config", str(missing), "parse"])
+    result = _run([sys.executable, "-m", "incedental", "--config", str(missing), "cluster"])
     assert result.returncode != 0
     assert "not implemented yet" not in result.stderr
 
@@ -103,7 +202,6 @@ def test_parse_stub_not_reached_when_profile_is_missing(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "name",
     [
-        "parse",
         "cluster",
         "render-template",
         "pii-check",

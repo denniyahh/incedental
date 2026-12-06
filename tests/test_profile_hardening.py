@@ -182,10 +182,14 @@ def test_profile_over_size_cap_is_a_profile_error(
 def test_profile_at_size_cap_is_accepted(
     valid_profile_dict: dict[str, object], tmp_path: Path
 ) -> None:
+    log_path = valid_profile_dict["log_path"]
+    assert isinstance(log_path, str)
+    Path(log_path).write_bytes(b"")
     path = _padded_profile(valid_profile_dict, tmp_path, PROFILE_SIZE_CAP_BYTES)
     result = _run_cli(path)
-    assert result.returncode == STUB_EXIT
-    assert result.stderr == "incedental: parse: not implemented yet\n"
+    assert result.returncode == 0
+    assert result.stderr == ""
+    assert json.loads(result.stdout)["entry_count"] == 0
 
 
 def test_unbounded_profile_does_not_exhaust_memory() -> None:

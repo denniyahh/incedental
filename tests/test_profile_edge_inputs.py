@@ -69,7 +69,10 @@ def test_set_home_expands_tilde(
     path = write_profile(valid_profile_dict)
     result = _run_cli(path, {**os.environ, "HOME": str(tmp_path)})
     assert result.returncode == RUNTIME_EXIT
-    assert result.stderr == "incedental: parse: not implemented yet\n"
+    assert result.stderr == (
+        f"incedental: log {tmp_path / 'logs' / 'incidents.md'}: cannot read: "
+        "No such file or directory\n"
+    )
 
 
 @pytest.mark.parametrize("log_path", ["./~/logs/incidents.md", "././~/x"])
