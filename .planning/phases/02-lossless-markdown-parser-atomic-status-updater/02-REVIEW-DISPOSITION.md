@@ -5,11 +5,11 @@ titles: json
 findings:
   - id: WR-01
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "`--updates` and log reads are unbounded and block on a FIFO"
   - id: WR-02
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "A profile error (shared field label) is reported against the log file"
   - id: WR-03
     severity: warning
@@ -21,7 +21,7 @@ findings:
     title: "ATX headings, thematic breaks and block quotes are glued into the preceding field, which blocks apply-status on the entry"
   - id: WR-05
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "A profile field label containing `*` is accepted but can never match"
   - id: WR-06
     severity: warning
@@ -51,20 +51,20 @@ findings:
     severity: info
     disposition: open
     title: "Stale `ExitCode.VALIDATION` docstring; weak fsync assertion in one test"
-open: 12
+open: 9
 total: 12
-recorded: 2026-12-06T17:14:11.424Z
+recorded: 2026-12-06T18:53:59.422Z
 ---
 
 # Phase 02: Code Review Disposition
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
-| WR-01 | warning | open | - |
-| WR-02 | warning | open | - |
+| WR-01 | warning | fixed | 02-REVIEW-FIX.md |
+| WR-02 | warning | fixed | 02-REVIEW-FIX.md |
 | WR-03 | warning | open | - |
 | WR-04 | warning | open | - |
-| WR-05 | warning | open | - |
+| WR-05 | warning | fixed | 02-REVIEW-FIX.md |
 | WR-06 | warning | open | - |
 | WR-07 | warning | open | - |
 | IN-01 | info | open | - |
