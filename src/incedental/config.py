@@ -7,8 +7,9 @@ import sys
 import warnings
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from pathlib import Path, PurePath
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from types import MappingProxyType
+from typing import NoReturn
 
 from incedental.models import FieldRole
 
@@ -72,7 +73,10 @@ REQUIRED_FIELD_ROLES: tuple[FieldRole, ...] = (
     FieldRole.ARTIFACT,
     FieldRole.SUMMARY,
 )
-REPO_PATTERN: re.Pattern[str] = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
+# GitHub owners: 1-39 characters, hyphens only between alphanumerics.
+REPO_PATTERN: re.Pattern[str] = re.compile(
+    r"(?=[A-Za-z0-9-]{1,39}/)[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*/[A-Za-z0-9._-]{1,100}"
+)
 VERSION_PATTERN: re.Pattern[str] = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 ABSOLUTE_PATH_KEYS: tuple[str, ...] = ("log_path", "local_checkout")
 TEMPLATE_PROBLEM = "issue_template: must be a relative path inside local_checkout"
@@ -82,6 +86,8 @@ UNUSABLE_PATH_PROBLEM = "contains a character that cannot be used in a path"
 # from exhausting memory.
 MAX_PROFILE_BYTES = 1024 * 1024
 OVERSIZED_PROBLEM = f"{ROOT_PATH}: profile is larger than {MAX_PROFILE_BYTES} bytes"
+# Opening a named pipe waits for a writer unless it is opened non-blocking (0 where unsupported).
+NONBLOCKING_OPEN = getattr(os, "O_NONBLOCK", 0)
 
 _Checker = Callable[[object, str, list[str]], None]
 
@@ -91,10 +97,10 @@ class _ProfileObject(dict[str, object]):
 
     def __init__(self, pairs: list[tuple[str, object]]) -> None:
         super().__init__()
-        duplicates: list[str] = []
+        duplicates: dict[str, None] = {}
         for key, value in pairs:
-            if key in self and key not in duplicates:
-                duplicates.append(key)
+            if key in self:
+                duplicates[key] = None
             self[key] = value
         self.duplicate_keys: tuple[str, ...] = tuple(duplicates)
 
@@ -210,7 +216,8 @@ def _regex_problem(pattern: str) -> str | None:
             # exc.msg can quote fragments of the pattern (group names, escapes), so only the
             # position is reported.
             return "" if exc.pos is None else f" at position {exc.pos}"
-        except OverflowError, RecursionError:
+        # ValueError: a repeat count longer than the int-string digit limit.
+        except OverflowError, RecursionError, ValueError:
             return ""
         except FutureWarning:
             return " (ambiguous syntax)"
@@ -253,15 +260,24 @@ def _unusable_in_path(value: str) -> bool:
     return False
 
 
+def _home_is_root() -> bool:
+    """Whether ~ expands to a filesystem root, as it does when HOME is set but empty."""
+    home = Path("~").expanduser()
+    return home == Path(home.anchor)
+
+
 def _absolute_path(value: str, key: str, problems: list[str]) -> Path | None:
     """Expand a leading ``~`` and normalise ``value``; it must then be absolute (D-15).
 
     The filesystem is not touched: each subcommand checks the paths it reads (D-09).
     """
+    # Only a leading ~ expands: Path("./~/x") drops the "./" and would expand otherwise.
     try:
-        expanded = Path(value).expanduser()
+        expanded = Path(value).expanduser() if value.startswith("~") else Path(value)
     # ValueError: the ~user name holds a NUL byte or a character the filesystem cannot encode.
     except RuntimeError, ValueError:
+        expanded = None
+    if expanded is None or (PurePath(value).parts[0] == "~" and _home_is_root()):
         problems.append(f"{key}: cannot expand ~ to a home directory")
         return None
     if not expanded.is_absolute():
@@ -279,9 +295,11 @@ def _template_escapes(value: str) -> bool:
     It needs no checkout, so it is reported even when ``local_checkout`` is rejected (D-13).
     """
     relative = os.path.normpath(value)
+    # A root or drive under either path flavour escapes: "\\x" and "C:x" are not absolute on
+    # Windows, yet joining them replaces the checkout's root or drive.
     return (
         value.startswith("~")
-        or PurePath(value).is_absolute()
+        or bool(PurePosixPath(value).anchor or PureWindowsPath(value).anchor)
         or relative in (os.curdir, os.pardir)
         or relative.startswith(os.pardir + os.sep)
     )
@@ -333,22 +351,37 @@ def _schema_problems(document: object) -> tuple[str, ...]:
     return tuple(problems)
 
 
+def _reject_constant(name: str) -> NoReturn:
+    raise ProfileError((f"{ROOT_PATH}: {name} is not valid JSON",))
+
+
+def _read_capped(path: Path) -> bytes:
+    """Read at most ``MAX_PROFILE_BYTES + 1`` bytes; a named pipe with no writer reads empty."""
+    descriptor = os.open(path, os.O_RDONLY | NONBLOCKING_OPEN)
+    with os.fdopen(descriptor, "rb") as handle:
+        if NONBLOCKING_OPEN:
+            os.set_blocking(descriptor, True)
+        return handle.read(MAX_PROFILE_BYTES + 1)
+
+
 def load_profile(path: Path) -> Profile:
     """Read and decode the profile at ``path`` and build a ``Profile``.
 
     Raises ``ProfileReadError`` when the file cannot be read and ``ProfileError``
     when it is larger than ``MAX_PROFILE_BYTES`` (1 MiB; only that much plus one byte is
-    read), when its bytes are not UTF-8, not well-formed JSON, nested too deeply, hold an
-    over-long integer literal, or do not match the profile schema (every schema
-    problem is collected into one error). An unexpected ValueError, RecursionError or
+    read), when its bytes are not UTF-8, not well-formed JSON (NaN and Infinity included),
+    nested too deeply, hold an over-long integer literal, or do not match the profile schema
+    (every schema problem is collected into one error). An unexpected ValueError, RecursionError or
     warning raised as an error during the schema or path checks becomes the single
     problem ``(root): could not be validated``.
     """
     try:
-        with path.open("rb") as handle:
-            raw = handle.read(MAX_PROFILE_BYTES + 1)
+        raw = _read_capped(path)
     except OSError as exc:
         raise ProfileReadError(exc.strerror or str(exc)) from exc
+    except ValueError as exc:
+        # The path holds a NUL byte.
+        raise ProfileReadError(str(exc)) from exc
     if len(raw) > MAX_PROFILE_BYTES:
         raise ProfileError((OVERSIZED_PROBLEM,))
     try:
@@ -356,7 +389,9 @@ def load_profile(path: Path) -> Profile:
     except UnicodeDecodeError as exc:
         raise ProfileError((f"(root): not valid UTF-8 at byte {exc.start}",)) from exc
     try:
-        document = json.loads(text, object_pairs_hook=_ProfileObject)
+        document = json.loads(
+            text, object_pairs_hook=_ProfileObject, parse_constant=_reject_constant
+        )
     except json.JSONDecodeError as exc:
         raise ProfileError((f"line {exc.lineno} column {exc.colno}: {exc.msg}",)) from exc
     except RecursionError as exc:
