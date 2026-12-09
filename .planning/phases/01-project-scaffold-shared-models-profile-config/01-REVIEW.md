@@ -153,3 +153,12 @@ The existing usage-error escaping and regex-cache regression tests passed. They 
 **Issue:** The context manager starts after `os.fdopen` succeeds. On Linux, reading a directory raised the expected `ProfileReadError` and left a descriptor open on each of three calls. Three subsequent regular-file loads added none.
 
 **Fix:** Close the descriptor if conversion to a stream raises, transferring ownership to the stream only after conversion succeeds.
+
+## DeepSeek follow-up on plan 01-09
+
+DeepSeek Flash via Pi and the configured LiteLLM route reviewed the gap fix at `c0f2220`. Local checks found no actionable defect among the two reported findings.
+
+- The reported exception-clause syntax error does not reproduce. Python 3.15.2 compiled the clause and caught each listed exception separately. The intentionally malformed control raised `SyntaxError`.
+- The reported empty-HOME coverage gap is already covered. The existing leading-tilde test asserts the exact expansion diagnostic. The dot-prefixed case failed on the test-only commit with the wrong diagnostic and passed on the reviewed code.
+
+The local path suite passed all 40 cases on POSIX. Separate child-process probes passed with unset HOME and with named-user expansion under empty HOME. Windows behavior received source review.
