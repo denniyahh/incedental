@@ -93,7 +93,11 @@ def _run_parse(profile: Profile, *, cluster: bool = False) -> int:
         result = parse_log(read_input(profile.log_path, MAX_LOG_BYTES), profile)
     except (InputError, InputReadError) as error:
         return _report_input_failure("log", str(profile.log_path), error)
-    output = cluster_output(result.entries) if cluster else parse_output(profile.log_path, result)
+    output = (
+        cluster_output(result.entries, min_version_for_active=profile.min_version_for_active)
+        if cluster
+        else parse_output(profile.log_path, result)
+    )
     sys.stdout.write(json.dumps(output, ensure_ascii=True) + "\n")
     return ExitCode.OK
 

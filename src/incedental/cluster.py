@@ -122,11 +122,17 @@ def _render_cluster(
     members: list[IncidentEntry],
     component_key: str | None,
     artifact_key: str | None,
+    min_version_for_active: tuple[int, int, int] | None,
 ) -> dict[str, object]:
     ordered = sorted(members, key=lambda entry: entry.anchor)
     anchors = [entry.anchor for entry in ordered]
     encoded = json.dumps(anchors, ensure_ascii=True, separators=(",", ":")).encode("ascii")
     newest = max(ordered, key=lambda entry: (entry.date, entry.heading_line))
+    below_min_version = (
+        min_version_for_active is not None
+        and newest.version_norm is not None
+        and tuple(map(int, newest.version_norm.split("."))) < min_version_for_active
+    )
     summary = newest.fields[FieldRole.SUMMARY]
     if not summary or not summary.strip():
         summary = newest.heading.removeprefix(newest.date).strip()
@@ -143,14 +149,16 @@ def _render_cluster(
         "entry_count": len(ordered),
         "date_range": [min(entry.date for entry in ordered), newest.date],
         "newest_version": newest.version_norm,
-        "below_min_version": False,
-        "priority_hint": None,
+        "below_min_version": below_min_version,
+        "priority_hint": "check-fixed-on-base-first" if below_min_version else None,
         "representative_summary": summary,
         "evidence_snippets": list(evidence),
     }
 
 
-def cluster_output(entries: tuple[IncidentEntry, ...]) -> dict[str, object]:
+def cluster_output(
+    entries: tuple[IncidentEntry, ...], min_version_for_active: tuple[int, int, int] | None = None
+) -> dict[str, object]:
     """Render linked incidents and the clusters of unlinked open incidents."""
     pre_linked: list[dict[str, object]] = []
     groups: list[_Group] = []
@@ -181,7 +189,10 @@ def cluster_output(entries: tuple[IncidentEntry, ...]) -> dict[str, object]:
         groups.extend((members, key) for members in _connected_groups(candidates, key[1]))
     # Members inherit anchor order from the partition loop.
     groups.sort(key=lambda group: group[0][0].anchor)
-    clusters = [_render_cluster(members, *key) for members, key in groups]
+    clusters = [
+        _render_cluster(members, *key, min_version_for_active=min_version_for_active)
+        for members, key in groups
+    ]
     return {
         "schema_version": SCHEMA_VERSION,
         "total_entries": len(entries),
