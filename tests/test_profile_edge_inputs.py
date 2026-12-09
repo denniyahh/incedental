@@ -83,6 +83,33 @@ def test_dot_prefixed_tilde_is_a_relative_path(
     assert _problems(write_profile(valid_profile_dict)) == (RELATIVE_LOG_PROBLEM,)
 
 
+@pytest.mark.parametrize("key", ["log_path", "local_checkout"])
+@pytest.mark.parametrize("value", [".", "././"])
+def test_dot_only_profile_path_exits_2(
+    valid_profile_dict: dict[str, object], write_profile: WriteProfile, key: str, value: str
+) -> None:
+    valid_profile_dict[key] = value
+    path = write_profile(valid_profile_dict)
+    result = _run_cli(path, dict(os.environ))
+    assert result.returncode == VALIDATION_EXIT
+    assert result.stdout == ""
+    assert (
+        result.stderr
+        == f"incedental: profile {path}: {key}: must be an absolute path or start with ~\n"
+    )
+
+
+def test_dot_prefixed_tilde_with_empty_home_stays_relative(
+    valid_profile_dict: dict[str, object], write_profile: WriteProfile
+) -> None:
+    valid_profile_dict["log_path"] = "./~/logs/incidents.md"
+    path = write_profile(valid_profile_dict)
+    result = _run_cli(path, {**os.environ, "HOME": ""})
+    assert result.returncode == VALIDATION_EXIT
+    assert result.stdout == ""
+    assert result.stderr == f"incedental: profile {path}: {RELATIVE_LOG_PROBLEM}\n"
+
+
 @pytest.mark.parametrize("template", ["\\other\\bug.yml", "C:foo.yml", "C:\\x\\bug.yml"])
 def test_template_with_a_windows_root_or_drive_is_rejected(
     valid_profile_dict: dict[str, object], write_profile: WriteProfile, template: str
