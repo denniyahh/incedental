@@ -105,15 +105,15 @@ Plans:
   1. User can run `incedental cluster` to partition entries citing an `upstream_repo#NNN` URL separately from genuinely un-triaged `open` entries without invoking any LLM or network call.
   2. Un-triaged `open` entries are deterministically grouped into stable cluster IDs by normalized `(component, artifact)` and stdlib lexical similarity (Union-Find) without collapsing unrelated bugs on hot shared files.
   3. Clusters whose newest entry predates `min_version_for_active` (using numeric semver comparison) are explicitly tagged for prioritized `fixed-on-base` verification.
-**Plans**: 0/3 plans executed
+**Plans**: 3/3 plans executed
 **Wave 1**
-- [ ] 03-01-PLAN.md
+- [x] 03-01-PLAN.md
 
 **Wave 2** *(blocked on Wave 1 completion)*
-- [ ] 03-02-PLAN.md
+- [x] 03-02-PLAN.md
 
 **Wave 3** *(blocked on Wave 2 completion)*
-- [ ] 03-03-PLAN.md
+- [x] 03-03-PLAN.md
 
 ### Phase 4: Issue Template Renderer & Fail-Closed PII Guard
 **Goal**: Users can render upstream-compliant issue drafts from GitHub Issue Form YAML templates and block any outbound PII or private-path leak with negative-control-verified fail-closed scanning.
@@ -164,7 +164,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6
 |-------|----------------|--------|-----------|
 | 1. Project Scaffold, Shared Models & Profile Config | 9/9 | Complete    | 2026-12-09 |
 | 2. Lossless Markdown Parser & Atomic Status Updater | 9/9 | Complete    | 2026-12-09 |
-| 3. Deterministic Intra-Log Deduplication & Clustering | 0/3 | Planned     | - |
+| 3. Deterministic Intra-Log Deduplication & Clustering | 3/3 | In Progress | - |
 | 4. Issue Template Renderer & Fail-Closed PII Guard | 0/TBD | Not started | - |
 | 5. GitHub CLI Wrapper, Plan Executor & Unified CLI | 0/TBD | Not started | - |
 | 6. Portable 5-Stage Agent Skill & First Target Validation | 0/TBD | Not started | - |
