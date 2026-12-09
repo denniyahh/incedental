@@ -1,5 +1,6 @@
 """CLI contract: entry points, subcommand stubs, exit codes and stderr format."""
 
+import errno
 import json
 import os
 import subprocess
@@ -194,11 +195,15 @@ def test_parse_non_utf8_log_exits_2_without_traceback(
     assert "Traceback" not in result.stderr
 
 
-def test_cluster_stub_not_reached_when_profile_is_missing(tmp_path: Path) -> None:
+def test_missing_profile_exits_1_in_real_process(tmp_path: Path) -> None:
     missing = tmp_path / "absent.json"
     result = _run([sys.executable, "-m", "incedental", "--config", str(missing), "cluster"])
-    assert result.returncode != 0
-    assert "not implemented yet" not in result.stderr
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert (
+        result.stderr
+        == f"incedental: profile {missing}: cannot read: {os.strerror(errno.ENOENT)}\n"
+    )
 
 
 @pytest.mark.parametrize(
