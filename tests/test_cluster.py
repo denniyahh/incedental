@@ -214,7 +214,9 @@ def test_clustering_shared_third_checkout_alias_is_not_similarity(
         _incident(1, summary, heading=heading, artifact="/sample/.worktrees/first/src/runner.py"),
         _incident(2, summary, heading=heading, artifact="/sample/.worktrees/second/src/runner.py"),
     )
-    assert _members(groups) == [[anchors[0]], [anchors[1]]]
+    assert _members(groups) == [[anchors[0]], [anchors[1]]], (
+        "checkout aliases alone must stay separate"
+    )
 
 
 def test_clustering_keeps_words_beside_same_artifact_alias(loaded_profile: Profile) -> None:
@@ -232,10 +234,12 @@ def test_clustering_keeps_words_beside_same_artifact_alias(loaded_profile: Profi
     assert _members(groups) == [anchors]
 
 
-def test_clustering_keeps_words_in_distinct_path_mention(loaded_profile: Profile) -> None:
-    mention = "`/sample/.worktrees/release-review/src/runner.py.backup`"
+@pytest.mark.parametrize("mention", [f"`{THIRD_CHECKOUT}.backup`", f"{THIRD_CHECKOUT}_"])
+def test_clustering_keeps_words_in_distinct_path_mention(
+    loaded_profile: Profile, mention: str
+) -> None:
     anchors, groups = _clusters(loaded_profile, _incident(1, mention), _incident(2, mention))
-    assert _members(groups) == [anchors]
+    assert _members(groups) == [anchors], "distinct paths must keep their lexical evidence"
 
 
 def test_clustering_membership_id_and_review_order(loaded_profile: Profile) -> None:

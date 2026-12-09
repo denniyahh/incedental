@@ -2,14 +2,124 @@
 
 import hashlib
 import json
+import re
+import unicodedata
+from collections import defaultdict
+from itertools import combinations
 
 from incedental.models import FieldRole, IncidentEntry, StatusKind
 
 SCHEMA_VERSION = 1
+_CHECKOUT = r"\.worktrees/ ?[^/\s][^/]*"
+_WORKTREE_PREFIX = re.compile(rf"^(?:.*?/)?{_CHECKOUT}/")
+_WORKTREE_SUFFIX = re.compile(rf" in (?:.*?/)?{_CHECKOUT}$")
+_CHECKOUT_PATH = re.compile(rf"(?:.*?/)?{_CHECKOUT}")
+_PHASE_PLAN = re.compile(
+    r"^\.planning/phases/(?P<phase>[0-9]+(?:\.[0-9]+)*)-(?P<slug>[^/]+)/"
+    r"(?P=phase)-(?P<slot>[0-9]+)-plan\.md$"
+)
+_TEXT_SPAN = re.compile(
+    r"""[([{<*_~]*(?P<quote>(?>`+)|["'])(?P<quoted>[^\n]+?)(?P=quote)(?=$|[\s)\]}>*_~.,;:!?])"""
+    r"|(?P<bare>\S+)"
+)
+_MARKDOWN_SPAN = re.compile(r"(?P<mark>\*\*|__|~~|\*|_)(?P<path>.+)(?P=mark)")
+_IN_CHECKOUT = re.compile(r"\s+in\s+", re.IGNORECASE)
+_TOKEN = re.compile(r"[^\W_]+")
+
+type _Group = tuple[list[IncidentEntry], tuple[str | None, str | None]]
+
+
+def _fold(text: str) -> str:
+    return unicodedata.normalize("NFC", text).casefold()
+
+
+def _normalize_key(value: str | None) -> str | None:
+    return " ".join(_fold(value or "").replace("\\", "/").split()) or None
+
+
+def _artifact_key(value: str | None) -> str | None:
+    key = _normalize_key(value)
+    if key is None:
+        return None
+    key = _WORKTREE_SUFFIX.sub("", key)
+    key = _WORKTREE_PREFIX.sub("", key).removeprefix("./")
+    return (
+        _PHASE_PLAN.sub(r".planning/phases/{phase}-\g<slug>/{phase}-\g<slot>-plan.md", key) or None
+    )
+
+
+def _span_text(span: re.Match[str]) -> str:
+    if (quoted := span["quoted"]) is not None:
+        return quoted
+    path = span["bare"].lstrip("([{<").rstrip(")]}>.,;:!?")
+    if markup := _MARKDOWN_SPAN.fullmatch(path):
+        return markup["path"].lstrip("([{<").rstrip(")]}>.,;:!?")
+    return path
+
+
+def _mask_artifact_mentions(text: str, artifact_key: str) -> str:
+    parts: list[str] = []
+    copied_until = 0
+    for span in _TEXT_SPAN.finditer(text):
+        if span.start() < copied_until:
+            continue
+        path = _span_text(span)
+        end = span.end()
+        if suffix_intro := _IN_CHECKOUT.match(text, end):
+            suffix = _TEXT_SPAN.match(text, suffix_intro.end())
+            if suffix and _CHECKOUT_PATH.fullmatch(_normalize_key(_span_text(suffix)) or ""):
+                path = f"{path} in {_span_text(suffix)}"
+                end = suffix.end()
+        if ("/" in path or "\\" in path) and _artifact_key(path) == artifact_key:
+            parts.append(text[copied_until : span.start()])
+            copied_until = end
+    parts.append(text[copied_until:])
+    return " ".join(parts)
+
+
+def _incident_tokens(entry: IncidentEntry, artifact_key: str) -> set[str]:
+    heading = entry.heading.removeprefix(entry.date)
+    summary = entry.fields[FieldRole.SUMMARY] or ""
+    text = " ".join(_mask_artifact_mentions(part, artifact_key) for part in (heading, summary))
+    key_text = " ".join(
+        entry.fields[role] or "" for role in (FieldRole.COMPONENT, FieldRole.ARTIFACT)
+    )
+    return set(_TOKEN.findall(_fold(text))) - set(_TOKEN.findall(_fold(key_text)))
+
+
+def _connected_groups(entries: list[IncidentEntry], artifact_key: str) -> list[list[IncidentEntry]]:
+    parents = list(range(len(entries)))
+    sizes = [1] * len(entries)
+    tokens = [_incident_tokens(entry, artifact_key) for entry in entries]
+
+    def root(index: int) -> int:
+        while parents[index] != index:
+            parents[index] = parents[parents[index]]
+            index = parents[index]
+        return index
+
+    active = (index for index, words in enumerate(tokens) if words)
+    for left, right in combinations(active, 2):
+        shared = len(tokens[left] & tokens[right])
+        union = len(tokens[left]) + len(tokens[right]) - shared
+        if shared < 2 or 2 * shared < union:
+            continue
+        left_root, right_root = root(left), root(right)
+        if left_root == right_root:
+            continue
+        if sizes[left_root] < sizes[right_root]:
+            left_root, right_root = right_root, left_root
+        parents[right_root] = left_root
+        sizes[left_root] += sizes[right_root]
+
+    members: dict[int, list[IncidentEntry]] = defaultdict(list)
+    for index, entry in enumerate(entries):
+        members[root(index)].append(entry)
+    return list(members.values())
 
 
 def _render_cluster(
-    members: tuple[IncidentEntry, ...],
+    members: list[IncidentEntry],
     component_key: str | None,
     artifact_key: str | None,
 ) -> dict[str, object]:
@@ -43,8 +153,10 @@ def _render_cluster(
 def cluster_output(entries: tuple[IncidentEntry, ...]) -> dict[str, object]:
     """Render linked incidents and the clusters of unlinked open incidents."""
     pre_linked: list[dict[str, object]] = []
-    clusters: list[dict[str, object]] = []
+    groups: list[_Group] = []
+    buckets: dict[tuple[str, str], list[IncidentEntry]] = defaultdict(list)
     non_open = 0
+    open_unlinked = 0
     for entry in sorted(entries, key=lambda entry: entry.anchor):
         if entry.upstream_refs:
             pre_linked.append(
@@ -55,19 +167,28 @@ def cluster_output(entries: tuple[IncidentEntry, ...]) -> dict[str, object]:
                 }
             )
         elif entry.status_kind == StatusKind.OPEN:
-            component = (entry.fields[FieldRole.COMPONENT] or "").strip() or None
-            artifact = (entry.fields[FieldRole.ARTIFACT] or "").strip() or None
-            clusters.append(_render_cluster((entry,), component, artifact))
+            open_unlinked += 1
+            component = _normalize_key(entry.fields[FieldRole.COMPONENT])
+            artifact = _artifact_key(entry.fields[FieldRole.ARTIFACT])
+            if component is None or artifact is None:
+                groups.append(([entry], (component, artifact)))
+            else:
+                buckets[component, artifact].append(entry)
         else:
             non_open += 1
 
+    for key, candidates in buckets.items():
+        groups.extend((members, key) for members in _connected_groups(candidates, key[1]))
+    # Members inherit anchor order from the partition loop.
+    groups.sort(key=lambda group: group[0][0].anchor)
+    clusters = [_render_cluster(members, *key) for members, key in groups]
     return {
         "schema_version": SCHEMA_VERSION,
         "total_entries": len(entries),
         "counts": {
             "pre_linked": len(pre_linked),
             "non_open": non_open,
-            "open_unlinked": len(clusters),
+            "open_unlinked": open_unlinked,
             "clusters": len(clusters),
         },
         "pre_linked": pre_linked,
