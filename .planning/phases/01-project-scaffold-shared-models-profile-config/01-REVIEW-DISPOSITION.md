@@ -13,11 +13,11 @@ findings:
     title: "`pii_patterns` that CPython flags as \"will change meaning\" are now accepted silently, so the PII gate's behaviour depends on the interpreter version"
   - id: IN-01
     severity: info
-    disposition: open
+    disposition: fixed
     title: "Bidi and format characters (category Cf) are not escaped"
   - id: IN-02
     severity: info
-    disposition: open
+    disposition: fixed
     title: "The escaping is ambiguous because the backslash itself is not escaped"
   - id: IN-03
     severity: info
@@ -25,11 +25,11 @@ findings:
     title: "The validation backstop discards the cause, which hides internal bugs"
   - id: IN-04
     severity: info
-    disposition: open
+    disposition: fixed
     title: "`issue_template` values starting with `~` are rejected with a message that does not fit them"
   - id: IN-05
     severity: info
-    disposition: open
+    disposition: fixed
     title: "The missing-profile real-process test asserts only a non-zero exit"
   - id: CR-03
     severity: critical
@@ -41,11 +41,11 @@ findings:
     title: "Root home is treated as an empty home"
   - id: WR-04
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "A surrogate field label cannot match UTF-8 log text"
   - id: WR-05
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "A failed profile stream opens a descriptor that stays live"
   - id: CR-01
     severity: critical
@@ -55,7 +55,7 @@ findings:
     severity: critical
     disposition: fixed
     title: "A `pii_patterns` entry with about 500 or more nested groups crashes the loader with a traceback"
-open: 6
+open: 0
 total: 13
 recorded: 2026-12-09T19:58:30.985Z
 ---
@@ -66,15 +66,15 @@ recorded: 2026-12-09T19:58:30.985Z
 |---------|----------|-------------|--------|
 | WR-01 | warning | fixed | 01-REVIEW-FIX.md |
 | WR-02 | warning | fixed | `aa033a8`, regex cache and warning-filter regression tests |
-| IN-01 | info | open | - |
-| IN-02 | info | open | - |
+| IN-01 | info | fixed | 01-REVIEW-FIX.md, #14 |
+| IN-02 | info | fixed | 01-REVIEW-FIX.md, #14 |
 | IN-03 | info | skipped | The operator selected the exact generic backstop diagnostic in 01-08-PLAN.md. The backstop and TypeError control tests pass. |
-| IN-04 | info | open | - |
-| IN-05 | info | open | - |
+| IN-04 | info | fixed | 01-REVIEW-FIX.md, #14 |
+| IN-05 | info | fixed | 01-REVIEW-FIX.md, #15 |
 | CR-03 | critical | fixed | 01-09-SUMMARY.md |
 | WR-03 | warning | fixed | 01-09-SUMMARY.md |
-| WR-04 | warning | open | - |
-| WR-05 | warning | open | - |
+| WR-04 | warning | fixed | 01-REVIEW-FIX.md, #13 |
+| WR-05 | warning | fixed | 01-REVIEW-FIX.md, #12 |
 | CR-01 | critical | fixed | `fe9b557`, oversized-integer and nested-profile CLI tests |
 | CR-02 | critical | fixed | `fe9b557`, deeply nested pattern CLI test |
 

@@ -1,6 +1,6 @@
 ---
 phase: 01-project-scaffold-shared-models-profile-config
-verified: 2026-12-09T20:24:40Z
+verified: 2026-12-09T21:09:31Z
 status: passed
 score: 12/12 grouped must-haves verified
 covered_files:
@@ -42,7 +42,7 @@ covered_files:
   - tests/test_profile_edge_inputs.py
   - tests/test_profile_hardening.py
   - uv.lock
-covered_digest: "v4:sha256:1b848d36a13747e466de4ec8c3336b51efab5c8d6a03f1e661a1afeebe52d713"
+covered_digest: "v4:sha256:3b5962684c309a6a798208ea3dd567ac3700819e3363e1a23f4140421b33c5d5"
 behavior_unverified: 0
 overrides_applied: 0
 re_verification:
@@ -59,7 +59,7 @@ re_verification:
 
 **Goal:** Establish the zero-dependency Python 3.15+ package, shared models, and validated JSON profile loader.
 
-**Status:** Passed on the Phase 02 code at `f852827`. Ruff lint and format, strict mypy, and all 350 tests passed on Python 3.15.2. The focused rerun passed all 43 path and entry point cases.
+**Status:** Passed on the Phase 02 code at `0603108`. Ruff lint and format, strict mypy, and all 357 tests passed on Python 3.15.2.
 
 ## Observable truths
 
@@ -105,10 +105,9 @@ All three phase requirement IDs are claimed by plans.
 
 The earlier verification records the judgment-tier decisions. Current automated coverage and inspected wiring still support the checks for stdlib-only imports, rejecting unknown and duplicate keys, preventing dispatch on a profile error, and omitting the bounded pattern, version, and ~user values from their diagnostics.
 
-## Additional findings from the previous review
+## Review follow-up
 
-- A lone surrogate in `fields.status` loads as a valid field label even though UTF-8 log text cannot contain it. This is a later parser-label compatibility issue beyond the original Phase 01 non-empty-label schema.
-- Reading a directory as a profile raises `ProfileReadError`, but the Linux process's open descriptor count grew from four to seven after three directory errors. Three subsequent regular-file loads left it at seven. This is a cleanup defect in `_read_capped` separate from the verified CLI diagnostic for unreadable input.
+The profile loader rejects a lone surrogate in a field label and accepts the accented-label control. On Linux, both the profile loader and shared log reader kept the same open descriptors through repeated directory failures and successful reads. The remaining diagnostic and subprocess assertions are recorded in 01-REVIEW-FIX.md with their controls.
 
 ## Human verification
 

@@ -42,3 +42,46 @@ status: all_fixed
 _Fixed: 2026-12-05T01:14:35Z_
 _Fixer: Claude (gsd-code-fixer)_
 _Iteration: 1_
+
+
+## December 9 follow-up
+
+Six regression cases failed before the fixes and three controls passed. After the fixes, Ruff lint and format checks, strict mypy and all 357 tests passed on Python 3.15.2. The operator-selected generic backstop diagnostic remains the recorded disposition for IN-03.
+
+## Fixed Issues
+
+### WR-05: A failed profile stream opens a descriptor that stays live
+
+**Commit:** `65b3529` ([#12](https://github.com/denniyahh/incedental/issues/12))
+
+The capped reader owns the descriptor through stream creation and closes it on every exit. A forced stream-creation failure checks for EBADF. Real directory and regular-file reads through both entry points left the Linux descriptor set stable.
+
+### WR-04: A surrogate field label cannot match UTF-8 log text
+
+**Commit:** `8f17782` ([#13](https://github.com/denniyahh/incedental/issues/13))
+
+Field labels must encode as UTF-8. An escaped lone surrogate fails with a role-specific diagnostic, and the accented-label control loads.
+
+### IN-01: Bidi and format characters (category Cf) are not escaped
+
+**Commit:** `139f59e` ([#14](https://github.com/denniyahh/incedental/issues/14))
+
+Profile diagnostics escape Unicode format characters. The subprocess test rejects a raw U+202E in an unknown key.
+
+### IN-02: The escaping is ambiguous because the backslash itself is not escaped
+
+**Commit:** `139f59e` ([#14](https://github.com/denniyahh/incedental/issues/14))
+
+Profile validation messages distinguish literal backslashes from escape sequences. The newline and literal backslash-n controls produce different diagnostics.
+
+### IN-04: `issue_template` values starting with `~` are rejected with a message that does not fit them
+
+**Commit:** `139f59e` ([#14](https://github.com/denniyahh/incedental/issues/14))
+
+Leading-tilde template paths retain their rejection and get a dedicated diagnostic. Absolute and escaping paths retain the containment diagnostic.
+
+### IN-05: The missing-profile real-process test asserts only a non-zero exit
+
+**Commit:** `0603108` ([#15](https://github.com/denniyahh/incedental/issues/15))
+
+The missing-profile subprocess test checks exact stderr, empty stdout and exit 1. Changing the exit code to 2 in a scratch copy produced the expected assertion failure.
