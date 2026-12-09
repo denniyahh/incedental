@@ -179,9 +179,15 @@ def _check_field_roles(value: object, path: str, problems: list[str]) -> None:
 
 
 def _check_label_matchable(value: object, path: str, problems: list[str]) -> None:
-    """Reject a label no field line can carry: the parser reads labels up to "*" on one line."""
-    if isinstance(value, str) and ("*" in value or "\n" in value):
+    """Reject labels that cannot appear on a UTF-8 log field line."""
+    if not isinstance(value, str):
+        return
+    if "*" in value or "\n" in value:
         problems.append(f'{path}: label must not contain "*" or a newline')
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        problems.append(f"{path}: label must be encodable as UTF-8")
 
 
 def _check_shared_labels(value: object, path: str, problems: list[str]) -> None:

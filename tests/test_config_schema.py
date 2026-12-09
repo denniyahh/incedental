@@ -44,6 +44,22 @@ def _set_at(document: dict[str, object], key_path: tuple[str, ...], value: objec
     target[key_path[-1]] = value
 
 
+def test_rejects_a_field_label_that_cannot_be_encoded_as_utf8(
+    valid_profile_dict: dict[str, object], write_profile: WriteProfile
+) -> None:
+    _set_at(valid_profile_dict, ("fields", "status"), "\ud800")
+    assert _problems(write_profile(valid_profile_dict)) == (
+        "fields.status: label must be encodable as UTF-8",
+    )
+
+
+def test_accepts_a_utf8_field_label(
+    valid_profile_dict: dict[str, object], write_profile: WriteProfile
+) -> None:
+    _set_at(valid_profile_dict, ("fields", "status"), "État")
+    assert load_profile(write_profile(valid_profile_dict)).fields[FieldRole.STATUS] == "État"
+
+
 def test_accepts_full_profile_with_every_field(
     valid_profile_dict: dict[str, object], valid_profile_path: Path
 ) -> None:
