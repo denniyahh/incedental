@@ -273,6 +273,61 @@ def test_cluster_output_repeats_across_hash_seeds(
     assert result["clusters"][0]["evidence_snippets"] == ["First sample", "Second sample"]
 
 
+def test_cluster_version_threshold_from_profile(
+    valid_profile_dict: dict[str, object],
+    write_profile: Callable[[object], Path],
+    write_log: Callable[[bytes], Path],
+) -> None:
+    log = (
+        b"## 2026-01-01 cursor rollback drops checkpoint\n- **Status:** open\n"
+        b"- **Produced by:** Writer\n- **Artifact:** src/runner.py\n- **Version:** 1.23.0\n"
+        b"## 2026-01-02 cursor rollback drops checkpoint on restart\n- **Status:** open\n"
+        b"- **Produced by:** Writer\n- **Artifact:** src/runner.py\n- **Version:** 1.9.0\n"
+        b"## 2026-01-03 unrelated path\n- **Status:** open\n"
+    )
+    log_path = write_log(log)
+    profile_path = write_profile(valid_profile_dict)
+    command = [sys.executable, "-m", "incedental", "--config", str(profile_path), "cluster"]
+    configured = _run(command)
+    assert configured.returncode == 0, configured.stderr
+    configured_groups = json.loads(configured.stdout)["clusters"]
+    assert [group["entry_count"] for group in configured_groups] == [2, 1]
+    first = configured_groups[0]
+    assert first["newest_version"] == "1.9.0"
+    assert first["priority_hint"] == "check-fixed-on-base-first", (
+        "newest 1.9.0 must trigger fixed-on-base priority"
+    )
+    assert first["below_min_version"] is True
+
+    del valid_profile_dict["min_version_for_active"]
+    write_profile(valid_profile_dict)
+    omitted = _run(command)
+    assert omitted.returncode == 0, omitted.stderr
+    omitted_groups = json.loads(omitted.stdout)["clusters"]
+    assert omitted_groups[0]["newest_version"] == "1.9.0"
+    assert omitted_groups[0]["below_min_version"] is False
+    assert omitted_groups[0]["priority_hint"] is None
+    for field in ("entry_anchors", "cluster_id"):
+        assert json.dumps([group[field] for group in configured_groups]) == json.dumps(
+            [group[field] for group in omitted_groups]
+        )
+    assert log_path.read_bytes() == log
+
+
+def test_cluster_version_equal_threshold(
+    write_log: Callable[[bytes], Path], valid_profile_path: Path
+) -> None:
+    write_log(TRACER_LOG + b"- **Version:** 1.22.0\n")
+    result = _run(
+        [sys.executable, "-m", "incedental", "--config", str(valid_profile_path), "cluster"]
+    )
+    assert result.returncode == 0, result.stderr
+    (group,) = json.loads(result.stdout)["clusters"]
+    assert group["newest_version"] == "1.22.0"
+    assert group["below_min_version"] is False
+    assert group["priority_hint"] is None
+
+
 def test_cluster_emits_zero_result_for_empty_log(
     write_log: Callable[[bytes], Path],
     valid_profile_path: Path,

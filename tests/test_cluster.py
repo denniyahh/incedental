@@ -20,6 +20,7 @@ def _incident(
     component: str | None = "Writer",
     artifact: str | None = "src/runner.py",
     evidence: str | None = None,
+    version: str | None = None,
 ) -> str:
     fields = {
         "Status": "open",
@@ -27,6 +28,7 @@ def _incident(
         "Artifact": artifact,
         "What was wrong": summary,
         "Evidence": evidence,
+        "Version": version,
     }
     return (
         f"## 2026-01-{day:02d} {heading}".rstrip()
@@ -45,6 +47,62 @@ def _clusters(profile: Profile, *incidents: str) -> tuple[list[str], list[dict[s
 
 def _members(groups: list[dict[str, object]]) -> list[object]:
     return [group["entry_anchors"] for group in groups]
+
+
+@pytest.mark.parametrize(
+    ("version", "newest_version", "expected_hint"),
+    [
+        pytest.param("1.9.0", "1.9.0", "check-fixed-on-base-first", id="below"),
+        pytest.param("01.9.0", "01.9.0", "check-fixed-on-base-first", id="leading-zero"),
+        pytest.param("1.22.0", "1.22.0", None, id="equal"),
+        pytest.param("1.22.1", "1.22.1", None, id="greater"),
+        pytest.param("unknown", None, None, id="unknown"),
+    ],
+)
+def test_cluster_version_compares_newest(
+    loaded_profile: Profile, version: str, newest_version: str | None, expected_hint: str | None
+) -> None:
+    log = _incident(2, version=version) + _incident(1, version="1.0.0")
+    entries = parse_log(log.encode(), loaded_profile).entries
+    (group,) = cast(
+        list[dict[str, object]],
+        cluster_output(entries, min_version_for_active=loaded_profile.min_version_for_active)[
+            "clusters"
+        ],
+    )
+    assert group["entry_anchors"] == sorted(entry.anchor for entry in entries)
+    assert group["newest_version"] == newest_version
+    assert group["below_min_version"] is (expected_hint is not None)
+    assert group["priority_hint"] == expected_hint
+
+
+@pytest.mark.parametrize("later_heading", ["later report", "newer report"])
+def test_cluster_version_breaks_date_tie_by_source_position(
+    loaded_profile: Profile, later_heading: str
+) -> None:
+    log = _incident(1, heading="earlier report", version="1.22.0") + _incident(
+        1, heading=later_heading, version="1.9.0"
+    )
+    entries = parse_log(log.encode(), loaded_profile).entries
+    (group,) = cast(
+        list[dict[str, object]],
+        cluster_output(entries, min_version_for_active=loaded_profile.min_version_for_active)[
+            "clusters"
+        ],
+    )
+    assert group["entry_anchors"] == sorted(entry.anchor for entry in entries)
+    assert group["newest_version"] == "1.9.0"
+    assert group["below_min_version"] is True
+    assert group["priority_hint"] == "check-fixed-on-base-first"
+
+
+def test_cluster_version_without_threshold(loaded_profile: Profile) -> None:
+    anchors, groups = _clusters(loaded_profile, _incident(1, version="1.9.0"))
+    assert _members(groups) == [anchors]
+    (group,) = groups
+    assert group["newest_version"] == "1.9.0"
+    assert group["below_min_version"] is False
+    assert group["priority_hint"] is None
 
 
 def test_clustering_joins_worktree_recurrence(loaded_profile: Profile) -> None:
