@@ -1,8 +1,11 @@
 """CLI contract: entry points, subcommand stubs, exit codes and stderr format."""
 
 import errno
+import hashlib
+import io
 import json
 import os
+import socket
 import subprocess
 import sys
 from collections.abc import Callable
@@ -11,6 +14,7 @@ from typing import NoReturn
 
 import pytest
 
+from incedental import cli
 from incedental.cli import SUBCOMMANDS, main
 
 STUB_TIMEOUT_SECONDS = 60
@@ -148,6 +152,256 @@ def test_parse_prints_entry_json_through_console_script(
     script = Path(sys.executable).with_name("incedental")
     result = _run([str(script), "--config", str(valid_profile_path), "parse"])
     _assert_tracer_parsed(result, log_path)
+
+
+def _assert_tracer_clustered(result: subprocess.CompletedProcess[str]) -> None:
+    assert result.stderr == ""
+    assert result.stdout.endswith("}\n")
+    digest = hashlib.sha256(f'["{TRACER_ANCHOR}"]'.encode("ascii")).hexdigest()
+    assert json.loads(result.stdout) == {
+        "schema_version": 1,
+        "total_entries": 1,
+        "counts": {"pre_linked": 0, "non_open": 0, "open_unlinked": 1, "clusters": 1},
+        "pre_linked": [],
+        "clusters": [
+            {
+                "cluster_id": f"C-{digest}",
+                "component_key": None,
+                "artifact_key": None,
+                "entry_count": 1,
+                "entry_anchors": [TRACER_ANCHOR],
+                "date_range": ["2026-01-15", "2026-01-15"],
+                "newest_version": None,
+                "below_min_version": False,
+                "priority_hint": None,
+                "representative_summary": "example tool drops a field",
+                "evidence_snippets": [],
+            }
+        ],
+    }
+
+
+def test_cluster_emits_singleton_json_from_module(
+    write_log: Callable[[bytes], Path], valid_profile_path: Path
+) -> None:
+    write_log(TRACER_LOG)
+    result = _run(
+        [sys.executable, "-m", "incedental", "--config", str(valid_profile_path), "cluster"]
+    )
+    assert result.returncode == 0, "cluster module entry point must exit 0"
+    _assert_tracer_clustered(result)
+
+
+def test_cluster_emits_singleton_json_from_console(
+    write_log: Callable[[bytes], Path], valid_profile_path: Path
+) -> None:
+    write_log(TRACER_LOG)
+    script = Path(sys.executable).with_name("incedental")
+    result = _run([str(script), "--config", str(valid_profile_path), "cluster"])
+    assert result.returncode == 0
+    _assert_tracer_clustered(result)
+
+
+def test_cluster_partitions_entries_by_parsed_reference_then_status(
+    write_log: Callable[[bytes], Path],
+    valid_profile_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    write_log(
+        b"## 2026-01-04 unlinked open\n- **Status:** open\n"
+        b"## 2026-01-02 closed linked\n- **Status:** closed (example-org/example-repo#27)\n"
+        b"## 2026-01-01 open linked\n- **Status:** open\n"
+        b"- **Evidence:** https://github.com/example-org/example-repo/issues/12 "
+        b"and example-org/example-repo#12\n"
+        b"## 2026-01-03 foreign link\n- **Status:** open\n"
+        b"- **Evidence:** https://github.com/example-org/other/issues/12 and example-org/other#12\n"
+        b"## 2026-01-05 triaged local\n- **Status:** triaged\n"
+        b"## 2026-01-06 missing status\n"
+    )
+    assert main(["--config", str(valid_profile_path), "cluster"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["pre_linked"] == [
+        {"anchor": "2026-01-01:6a22034b", "status_kind": "open", "upstream_refs": [12]},
+        {"anchor": "2026-01-02:c2e157c3", "status_kind": "closed", "upstream_refs": [27]},
+    ]
+    assert [group["entry_anchors"] for group in result["clusters"]] == [
+        ["2026-01-03:c18f8d2f"],
+        ["2026-01-04:b94e2634"],
+    ]
+    counts = result["counts"]
+    assert counts == {"pre_linked": 2, "non_open": 2, "open_unlinked": 2, "clusters": 2}
+    assert (
+        result["total_entries"]
+        == counts["pre_linked"] + counts["non_open"] + counts["open_unlinked"]
+        == 6
+    )
+    assert counts["pre_linked"] == len(result["pre_linked"])
+    assert counts["clusters"] == len(result["clusters"])
+    assert counts["open_unlinked"] == sum(group["entry_count"] for group in result["clusters"])
+
+
+def test_cluster_emits_zero_result_for_empty_log(
+    write_log: Callable[[bytes], Path],
+    valid_profile_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    write_log(b"")
+    assert main(["--config", str(valid_profile_path), "cluster"]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert json.loads(captured.out) == {
+        "schema_version": 1,
+        "total_entries": 0,
+        "counts": {"pre_linked": 0, "non_open": 0, "open_unlinked": 0, "clusters": 0},
+        "pre_linked": [],
+        "clusters": [],
+    }
+
+
+@pytest.mark.parametrize(
+    ("case", "exit_code", "message"),
+    [
+        ("missing", 1, "cannot read: No such file or directory"),
+        ("directory", 1, "cannot read: Is a directory"),
+        ("non-utf8", 2, f"byte {NON_UTF8_OFFSET}: not valid UTF-8"),
+        ("over-cap", 2, f"file is larger than {len(TRACER_LOG)} bytes"),
+    ],
+)
+def test_cluster_log_errors_match_parse(
+    case: str,
+    exit_code: int,
+    message: str,
+    valid_profile_dict: dict[str, object],
+    write_profile: Callable[[object], Path],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    log_path = tmp_path / "log-\x1b[31m.md"
+    valid_profile_dict["log_path"] = str(log_path)
+    argv = ["--config", str(write_profile(valid_profile_dict))]
+    if case == "directory":
+        log_path.mkdir()
+    elif case == "non-utf8":
+        log_path.write_bytes(NON_UTF8_LOG)
+    elif case == "over-cap":
+        monkeypatch.setattr(cli, "MAX_LOG_BYTES", len(TRACER_LOG))
+        log_path.write_bytes(TRACER_LOG + b"\n")
+
+    assert main([*argv, "parse"]) == exit_code
+    parsed = capsys.readouterr()
+    assert parsed.out == ""
+    assert parsed.err == f"incedental: log {tmp_path}/log-\\x1b[31m.md: {message}\n"
+    assert main([*argv, "cluster"]) == exit_code
+    assert capsys.readouterr() == parsed
+
+
+def test_cluster_accepts_log_at_cap(
+    write_log: Callable[[bytes], Path],
+    valid_profile_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    write_log(TRACER_LOG)
+    monkeypatch.setattr(cli, "MAX_LOG_BYTES", len(TRACER_LOG))
+    assert main(["--config", str(valid_profile_path), "cluster"]) == 0
+    assert json.loads(capsys.readouterr().out)["total_entries"] == 1
+
+
+def test_cluster_reads_locally_and_preserves_log(
+    write_log: Callable[[bytes], Path], valid_profile_path: Path, tmp_path: Path
+) -> None:
+    evidence = "field\x1b[31m followed by\u2028separator"
+    data = TRACER_LOG + f"- **Evidence:** {evidence}\n".encode()
+    log_path = write_log(data)
+    before = log_path.stat()
+    assert not (tmp_path / "checkout").exists()
+    result = _run(
+        [sys.executable, "-m", "incedental", "--config", str(valid_profile_path), "cluster"]
+    )
+    after = log_path.stat()
+    assert result.returncode == 0
+    assert result.stderr == ""
+    assert "\\u001b" in result.stdout
+    assert "\\u2028" in result.stdout
+    assert result.stdout.isascii()
+    assert json.loads(result.stdout)["clusters"][0]["evidence_snippets"] == [evidence]
+    assert log_path.read_bytes() == data
+    assert after.st_mode == before.st_mode
+    assert after.st_ino == before.st_ino
+    assert after.st_size == before.st_size
+    assert after.st_mtime_ns == before.st_mtime_ns
+    with log_path.open("ab") as handle:
+        handle.write(b"\n")
+    assert log_path.read_bytes() != data
+
+
+def test_cluster_opens_only_configured_inputs_and_starts_no_external_work(
+    write_log: Callable[[bytes], Path],
+    valid_profile_path: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scratch = tmp_path / "artifact.txt"
+    scratch.write_bytes(b"synthetic artifact")
+    data = TRACER_LOG + f"- **Artifact:** {scratch}\n".encode()
+    log_path = write_log(data)
+    allowed = {valid_profile_path, log_path}
+    opened: set[Path] = set()
+    descriptors: set[int] = set()
+    low_open, buffered_open = os.open, io.open
+
+    def guard_os_open(path: Path, flags: int, *args: object, **kwargs: object) -> int:
+        assert path in allowed, "os.open blocked unconfigured path"
+        assert flags in (os.O_RDONLY, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)), (
+            "os.open blocked write"
+        )
+        assert not args and not kwargs
+        descriptor = low_open(path, flags)
+        descriptors.add(descriptor)
+        opened.add(path)
+        return descriptor
+
+    def guard_io_open(file: Path | int, mode: str = "r", *, closefd: bool = True) -> io.IOBase:
+        assert mode in {"r", "rb"}, "io.open blocked write"
+        assert file in allowed or file in descriptors, "io.open blocked unconfigured path"
+        if mode == "rb":
+            return buffered_open(file, "rb", closefd=closefd)
+        return buffered_open(file, "r", closefd=closefd)
+
+    def guard_subprocess(*args: object, **kwargs: object) -> NoReturn:
+        raise AssertionError("subprocess blocked launch")
+
+    def guard_socket(*args: object, **kwargs: object) -> NoReturn:
+        raise AssertionError("socket blocked creation")
+
+    with monkeypatch.context() as guards:
+        guards.setattr(os, "open", guard_os_open)
+        guards.setattr(io, "open", guard_io_open)
+        guards.setattr(subprocess, "Popen", guard_subprocess)
+        guards.setattr(socket, "socket", guard_socket)
+        assert main(["--config", str(valid_profile_path), "cluster"]) == 0
+        assert opened == allowed
+        with pytest.raises(AssertionError, match=r"^io\.open blocked write$"), log_path.open("a"):
+            pass
+        guarded_io_open = io.open
+        with (
+            pytest.raises(AssertionError, match=r"^io\.open blocked unconfigured path$"),
+            guarded_io_open(scratch),
+        ):
+            pass
+        with pytest.raises(AssertionError, match=r"^os\.open blocked unconfigured path$"):
+            os.close(os.open(scratch, os.O_RDONLY))
+        with pytest.raises(AssertionError, match=r"^subprocess blocked launch$"):
+            _run([sys.executable, "--version"])
+        with pytest.raises(AssertionError, match=r"^socket blocked creation$"):
+            socket.socket().close()
+
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert json.loads(captured.out)["total_entries"] == 1
+    assert log_path.read_bytes() == data
 
 
 def test_parse_missing_log_exits_1(
