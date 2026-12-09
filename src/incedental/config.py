@@ -298,12 +298,15 @@ def _absolute_path(value: str, key: str, problems: list[str]) -> Path | None:
     The filesystem is not touched: each subcommand checks the paths it reads (D-09).
     """
     # Only a leading ~ expands: Path("./~/x") drops the "./" and would expand otherwise.
+    starts_with_tilde = value.startswith("~")
     try:
-        expanded = Path(value).expanduser() if value.startswith("~") else Path(value)
+        expanded = Path(value).expanduser() if starts_with_tilde else Path(value)
     # ValueError: the ~user name holds a NUL byte or a character the filesystem cannot encode.
     except RuntimeError, ValueError:
         expanded = None
-    if expanded is None or (PurePath(value).parts[0] == "~" and _home_is_root()):
+    if expanded is None or (
+        starts_with_tilde and PurePath(value).parts[0] == "~" and _home_is_root()
+    ):
         problems.append(f"{key}: cannot expand ~ to a home directory")
         return None
     if not expanded.is_absolute():
