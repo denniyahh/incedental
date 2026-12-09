@@ -1,9 +1,10 @@
 ---
 phase: 01-project-scaffold-shared-models-profile-config
-verified: 2026-12-04T23:59:00Z
+verified: 2026-12-09T20:24:40Z
 status: passed
-score: 48/48 must-haves verified
+score: 12/12 grouped must-haves verified
 covered_files:
+  - .planning/REQUIREMENTS.md
   - .planning/phases/01-project-scaffold-shared-models-profile-config/01-01-PLAN.md
   - .planning/phases/01-project-scaffold-shared-models-profile-config/01-01-SUMMARY.md
   - .planning/phases/01-project-scaffold-shared-models-profile-config/01-02-PLAN.md
@@ -20,6 +21,9 @@ covered_files:
   - .planning/phases/01-project-scaffold-shared-models-profile-config/01-07-SUMMARY.md
   - .planning/phases/01-project-scaffold-shared-models-profile-config/01-08-PLAN.md
   - .planning/phases/01-project-scaffold-shared-models-profile-config/01-08-SUMMARY.md
+  - .planning/phases/01-project-scaffold-shared-models-profile-config/01-09-PLAN.md
+  - .planning/phases/01-project-scaffold-shared-models-profile-config/01-09-SUMMARY.md
+  - .planning/phases/01-project-scaffold-shared-models-profile-config/01-CONTEXT.md
   - .python-version
   - pyproject.toml
   - src/incedental/__init__.py
@@ -27,6 +31,7 @@ covered_files:
   - src/incedental/cli.py
   - src/incedental/config.py
   - src/incedental/models.py
+  - src/incedental/parser.py
   - src/incedental/py.typed
   - tests/conftest.py
   - tests/test_cli.py
@@ -34,141 +39,77 @@ covered_files:
   - tests/test_config_paths.py
   - tests/test_config_schema.py
   - tests/test_packaging.py
+  - tests/test_profile_edge_inputs.py
+  - tests/test_profile_hardening.py
   - uv.lock
-covered_digest: "v4:sha256:291c62c838c44a711cfd92ee05ff8829823f5b83b9b73dc2e407ceb9dd2f01fb"
+covered_digest: "v4:sha256:1b848d36a13747e466de4ec8c3336b51efab5c8d6a03f1e661a1afeebe52d713"
 behavior_unverified: 0
 overrides_applied: 0
 re_verification:
   previous_status: gaps_found
-  previous_score: 32/34
+  previous_score: 9/11
   gaps_closed:
-    - "A pii_patterns entry that fails re.compile is rejected as a pii_patterns[i] profile problem (RecursionError case) — closed by 01-06"
-    - "An invalid profile (malformed JSON or schema errors) exits 2 with `incedental: profile <path>: <problem>` lines (5001-digit integer, 200000-deep nesting) — closed by 01-06; related inputs found later by review (NUL/surrogate ~user path, >4300-digit version part, `[[a]` under -W error) closed by 01-07 and 01-08"
+    - "CONF-02 / D-15: dot-only relative paths return the field-specific validation problem."
+    - "CONF-02 / D-02: explicit POSIX root HOME expands successfully."
   gaps_remaining: []
   regressions: []
 ---
 
-# Phase 1: Project Scaffold, Shared Models & Profile Config Verification Report
+# Phase 01 verification
 
-**Phase Goal:** Establish the zero-dependency Python 3.15+ `uv` package, shared domain models, and validated JSON profile loader so every downstream module builds on strict types and fail-fast configuration.
-**Verified:** 2026-12-04T23:59:00Z
-**Status:** passed
-**Re-verification:** Yes — after gap closure plans 01-06, 01-07, 01-08
+**Goal:** Establish the zero-dependency Python 3.15+ package, shared models, and validated JSON profile loader.
 
-## Goal Achievement
+**Status:** Passed on the Phase 02 code at `f852827`. Ruff lint and format, strict mypy, and all 350 tests passed on Python 3.15.2. The focused rerun passed all 43 path and entry point cases.
 
-Both previous gaps are closed. Every hostile input in the previous report and in 01-REVIEW (CR-01, WR-03) now exits 2 with exactly one `incedental: profile <path>: ...` line, empty stdout and no traceback. This was reproduced in child processes (`python -I -m incedental --config <p> parse`, `PYTHONINTMAXSTRDIGITS` removed from the child env). Controls in the same run: a valid profile exits 1 with the one-line stub, both with and without `PYTHONWARNINGS=error`. A malformed `{` profile exits 2 with one line. A 4300-digit version part and a 9-digit part load and reach the stub, so the 4301-digit rejection comes from the digit limit and not from a general rejection of long versions.
+## Observable truths
 
-### Previous gaps
+| Contract | Result | Current evidence |
+|----------|--------|------------------|
+| Roadmap 1 / CONF-03. Python 3.15+, uv, zero runtime dependencies, and quality checks | Verified | `pyproject.toml` declares `>=3.15`, `dependencies = []`, `uv_build`, and the console script. `.python-version` pins 3.15. The orchestrator ran pytest and both Ruff checks successfully. This verifier ran `mypy --strict --cache-dir /dev/null src tests` successfully over 23 files. |
+| Roadmap 2 / CONF-01 and CONF-02. Load profiles with the specified schema and expand leading ~ | Verified | The schema tests passed. The child loader expanded both profile fields relative to explicit root and ordinary POSIX homes. |
+| Roadmap 3 / CONF-02. Malformed JSON, missing keys, and invalid regexes yield clear errors | Verified | `load_profile` collects schema problems, catches `JSONDecodeError` before the broader exception cases, and reports regex problems by index. Existing CLI and schema tests covering those named cases passed in the full suite. |
+| 01-01. Packaging, lock sources, and shared vocabularies | Verified | All 13 registry declarations are `https://pypi.org/simple`. `models.py` carries `ExitCode` and `FieldRole`. `test_packaging.py` checks the Python floor, entry point, zero runtime dependencies, and the stdlib import scan with planted controls. |
+| 01-02. Entry points validate profiles before dispatch and distinguish usage, unreadable input, and validation errors | Verified | The console script and `__main__.py` reach `cli.main`, which invokes `load_profile` before dispatch. Current tests cover usage, unreadable, malformed, empty, non-UTF-8, BOM, and color cases. Phase 02 implements `parse` and `apply-status` as planned. The valid empty-log parse returned JSON and exit 0. |
+| 01-03. Collect-all schema checks and defaults | Verified | `_ProfileObject` tracks duplicates, and `_schema_problems` checks root, duplicate, unknown, required, and value problems. `test_config_schema.py` exercises full and minimal profiles, null fork settings, empty optionals, and mixed errors. |
+| 01-04. Role, repository, version, and regex validation | Verified | `config.py` validates exact roles through `FieldRole`, checks repo and version formats, and keeps regex input out of error text. `test_config_formats.py` covers allowed values, rejected boundaries, and combined errors. |
+| 01-05. Tilde expansion, absolute paths, normalization, and template containment | Verified | Path tests passed for ordinary relative rejection, absolute input, normalization, lexical containment, and nonexistent paths. |
+| 01-06. Oversized integers, deeply nested JSON, and deeply nested regexes produce specific diagnostics | Verified | The corresponding named subprocess tests passed in the full suite. The typed error paths remain connected from `config.py` to `cli.py`. |
+| 01-07. Invalid ~user names report a fixed diagnostic, and unknown-user handling remains | Verified | `_absolute_path` catches `RuntimeError, ValueError` from `expanduser` using Python 3.15 syntax. The named NUL and unknown-user cases passed in the full suite. |
+| 01-08. Oversized versions, ambiguous regexes, and the narrow validation backstop retain their diagnostics | Verified | `_parse_version` handles digit-limit errors, `_regex_problem` promotes the warning locally, and `load_profile` retains its narrow exception set. Named tests cover warning filters, backstop cases and the propagating TypeError control. |
+| 01-09. Close the two profile path regressions | Verified | Both fields reject dot-only paths with exit 2 and the exact diagnostic. Dot-prefixed tilde stays relative with empty HOME. The root-home child resolves both fields and the template. The RED and GREEN commits and the controls are recorded in 01-09-SUMMARY.md. |
 
-| Gap | Status | Evidence |
-|-----|--------|----------|
-| 1. RecursionError in `re.compile` (1000 nested groups) escapes, exit 1 | CLOSED | `config.py:204` `except OverflowError, RecursionError`. Child process: rc=2, 1 line `pii_patterns[0]: does not compile`, pattern marker absent from stderr. Test `test_deeply_nested_pattern_exits_2_without_traceback` |
-| 2. ValueError / RecursionError from `json.loads` escape, exit 1 | CLOSED | `config.py:335-339`, after the `JSONDecodeError` clause. Child process: 5001-digit int gives rc=2 and `(root): integer literal is too long`. 200000-deep array gives rc=2 and `(root): JSON nesting is too deep`. Each is one line. Two real-process tests |
+## Artifacts and wiring
 
-### Observable Truths
+The literal GSD checks passed 25 of 26 artifact patterns and 18 of 20 links. The 01-07 artifact pattern expects a parenthesized exception clause. The current Python 3.15 spelling catches the same exception types and passed the NUL-username subprocess case. The 01-09 link checker expects a literal reference to the target file. Source inspection and the passing subprocess tests verify both links through the module entry point and through the child loader's import of `load_profile`.
 
-The 34 truths from the previous report were rechecked as a regression pass. All 136 tests pass, and the gates and child-process probes below hold. SC3 and 01-04.5, which failed last time, are now VERIFIED. The new gap-closure truths are listed below. Each plan's gates truth repeats SC1 and is counted there.
+## Behavioral probes
 
-| # | Truth | Status | Evidence |
-|---|-------|--------|----------|
-| SC1 | uv / Python >=3.15, `dependencies = []`, ruff, format, mypy --strict, pytest clean | VERIFIED | `uv sync --locked` 0; `ruff check` 0; `ruff format --check` 0; `mypy --strict src tests` 0 (11 files); `pytest` 136 passed |
-| SC2 | Profile via `--config` with required/optional keys, `~` expanded | VERIFIED | Regression: unchanged code paths, tests green; valid-profile child process reaches stub |
-| SC3 | Malformed JSON / missing fields / invalid regex → fail fast, clear stderr, non-zero | VERIFIED | Previously FAILED. All reproduced hostile inputs now give rc=2 and one line (table below) |
-| 01-04.5 | Entry failing re.compile → `pii_patterns[i]` problem, text never echoed | VERIFIED | Previously FAILED; re.error, RecursionError and FutureWarning branches all reproduced rc=2 with no pattern text |
-| 01-06.1 | 5001-digit int → exit 2, exact `(root): integer literal is too long` | VERIFIED | child process + test |
-| 01-06.2 | 200000-deep nesting → exit 2, exact `(root): JSON nesting is too deep` | VERIFIED | child process + test |
-| 01-06.3 | 1000 nested groups → exit 2, `pii_patterns[0]: does not compile`, text absent | VERIFIED | child process + test |
-| 01-06.4 | Syntax errors keep `line L column C: msg` | VERIFIED | `JSONDecodeError` clause precedes `ValueError` (`config.py:333,337`); `{` control rc=2 `line 1 column 2: ...`; malformed/empty/BOM tests green |
-| 01-07.1 | `~a\0b/x` log_path → exit 2, `log_path: cannot expand ~ to a home directory` | VERIFIED | child process + `test_nul_byte_in_tilde_path_exits_2_without_traceback` |
-| 01-07.2 | Path value never echoed | VERIFIED | fixed string after the key (`config.py:245`); stderr was exactly that line |
-| 01-07.3 | Lone surrogate `~\ud800/x` → same problem | VERIFIED | child process (local_checkout): rc=2, `local_checkout: cannot expand ~ to a home directory`. No automated test (01-REVIEW IN-07, info) |
-| 01-07.4 | Unknown-user RuntimeError path keeps its message | VERIFIED | `test_rejects_tilde_for_unknown_user` green |
-| 01-08.1 | 4301-digit version part → exit 2, `min_version_for_active: must be a numeric version X.Y.Z` | VERIFIED | `_parse_version` catches the int() ValueError (`config.py:180-184`); child process rc=2 with 1 line and the version not echoed; 4300-digit control loads |
-| 01-08.2 | `[[a]` → exit 2, `pii_patterns[0]: does not compile (ambiguous syntax)`, with and without PYTHONWARNINGS=error | VERIFIED | `catch_warnings(action="error", category=FutureWarning)` (`config.py:197`); both child-process runs rc=2, 1 line, no FutureWarning line, pattern not echoed; two tests |
-| 01-08.3 | Uncaught ValueError / RecursionError / Warning in schema or path checks → exit 2, one `(root): could not be validated` line; each class pinned by a test | VERIFIED | `config.py:340-344`. Mutation in scratch copies: dropping ValueError, RecursionError or Warning each turns 2 tests red; unmutated control 7/7 pass |
-| 01-08.4 | TypeError still propagates | VERIFIED | `test_unexpected_type_error_in_validation_propagates`; mutation adding TypeError to the clause turns it red |
-| 01-08.5 | Specific messages keep winning; unreadable file still exit 1 | VERIFIED | Child processes for the int, nesting, deep-pattern and NUL inputs show their specific messages and not the backstop line. `test_missing_profile_file_exits_1` and `test_directory_as_profile_exits_1` are green |
-| 01-08.6 | No diagnostic echoes version, pattern or exception text | VERIFIED | Each problem is the key path plus a fixed string. Marker absence was checked on stderr in the child processes |
+| Input | Verified result |
+|-------|-----------------|
+| `.` and `././`, set separately in `log_path` and `local_checkout` | Exit 2, empty stdout and the field-specific relative-path diagnostic |
+| `./~/logs/incidents.md` with empty HOME | Exit 2, empty stdout and the relative-path diagnostic |
+| `~/logs/incidents.md` and `~/checkouts/repo` with explicit `HOME=/` | Child loader returns both paths and the checkout-relative template under root |
+| Current-user tilde with empty and ordinary HOME, and an already-absolute path | Exact empty-home rejection and expected ordinary-home and absolute paths |
 
-**Score:** 48/48 truths verified (0 present, behavior-unverified)
+## Requirements coverage
 
-### Prohibitions (judgment tier, settled from evidence)
+| Requirement | Status | Basis |
+|-------------|--------|-------|
+| CONF-01 | Satisfied | Schema checks and both CLI entry points load a valid profile. |
+| CONF-02 | Satisfied | Child HOME controls, field-specific relative-path diagnostics, and JSON and regex error tests passed. |
+| CONF-03 | Satisfied | Metadata, pinned installed interpreter, dependency scans and current automated gates above. |
 
-| Plan | Prohibition | Verdict | Evidence |
-|------|-------------|---------|----------|
-| 01-01..01-04 | as previously recorded | Holds | regression: tests green |
-| 01-06 | No pii_patterns text in the RecursionError diagnostic | Holds | `secretmark` prefix absent from stderr of the 1000-group case |
-| 01-07 | No log_path / local_checkout value echoed | Holds | stderr was exactly the fixed key problem |
-| 01-08 | No version, pattern, warning or exception text echoed | Holds | 4301-digit and `secretmark[[a]` cases: no value in stderr; backstop line is the constant `UNVALIDATED_PROBLEM` |
+All three phase requirement IDs are claimed by plans.
 
-### Required Artifacts
+## Prohibitions
 
-| Artifact | Status | Details |
-|----------|--------|---------|
-| `src/incedental/config.py` | VERIFIED | contains RecursionError (01-06), `except RuntimeError, ValueError` in PEP 758 form (01-07; the plan's parenthesised `contains:` string does not match, but the code is equivalent), and `could not be validated` (01-08) |
-| `tests/test_cli.py` | VERIFIED | `without_traceback` (6 tests), `nul_byte`, `unexpected_error`, PYTHONWARNINGS / PYTHONINTMAXSTRDIGITS set on the child env only |
-| Phase 01-01..05 artifacts | VERIFIED | regression: present, gates green |
+The earlier verification records the judgment-tier decisions. Current automated coverage and inspected wiring still support the checks for stdlib-only imports, rejecting unknown and duplicate keys, preventing dispatch on a profile error, and omitting the bounded pattern, version, and ~user values from their diagnostics.
 
-### Key Link Verification
+## Additional findings from the previous review
 
-| From | To | Via | Status |
-|------|----|----|--------|
-| tests/test_cli.py | config.py | child `python -m incedental --config <p> parse` | WIRED |
-| config.py | cli.py | ProfileError → `_report_profile_failure` → exit 2 | WIRED (reproduced) |
-| cli.py, `__main__.py`, pyproject, models | as before | | WIRED (regression) |
+- A lone surrogate in `fields.status` loads as a valid field label even though UTF-8 log text cannot contain it. This is a later parser-label compatibility issue beyond the original Phase 01 non-empty-label schema.
+- Reading a directory as a profile raises `ProfileReadError`, but the Linux process's open descriptor count grew from four to seven after three directory errors. Three subsequent regular-file loads left it at seven. This is a cleanup defect in `_read_capped` separate from the verified CLI diagnostic for unreadable input.
 
-### Behavioral Spot-Checks (child processes)
+## Human verification
 
-| Input | Result | Status |
-|-------|--------|--------|
-| valid profile (control) | rc=1, 0 B stdout, 1 line stub | PASS |
-| valid profile, PYTHONWARNINGS=error (control) | rc=1, 1 line stub | PASS |
-| `{` (control) | rc=2, 1 line `line 1 column 2: ...` | PASS |
-| 5001-digit integer | rc=2, 1 line | PASS |
-| 200000-deep array | rc=2, 1 line | PASS |
-| 1000 nested regex groups | rc=2, 1 line, no echo | PASS |
-| `~a\0b/x` log_path | rc=2, 1 line | PASS |
-| `~\ud800/x` local_checkout | rc=2, 1 line | PASS |
-| 4300-digit version part (control) | rc=1, stub | PASS |
-| 4301-digit version part | rc=2, 1 line, no echo | PASS |
-| `[[a]` with PYTHONWARNINGS=error / removed | rc=2, 1 line each, no echo | PASS |
-| `[[a]` twice under -W error | rc=2, 2 lines (one per entry) | PASS |
-| `a{4294967296}` under -W error | rc=2, 1 line | PASS |
-
-### Probe Execution
-
-Step 7c: no probes declared or present.
-
-### Requirements Coverage
-
-| Requirement | Plans | Status | Evidence |
-|-------------|-------|--------|----------|
-| CONF-01 | 01-02..05, 01-08 | SATISFIED | SC2, 01-03/04/05 truths |
-| CONF-02 | 01-02..08 | SATISFIED | SC3 now holds on every reproduced hostile input; previously BLOCKED (partial) |
-| CONF-03 | 01-01, 01-02, 01-05..08 | SATISFIED | SC1 |
-
-No orphaned requirements. REQUIREMENTS.md maps only CONF-01/02/03 to Phase 1, and every plan claims at least one of them.
-
-### Anti-Patterns Found
-
-| File | Line | Pattern | Severity | Impact |
-|------|------|---------|----------|--------|
-| config.py / cli.py | 158, 289-297 / 43, 46 | untrusted keys and `--config` path echoed unescaped (01-REVIEW WR-01) | Warning | a key with a newline can split one problem into two lines; exit code stays 2. Not a phase must-have |
-| config.py | 226 | `base_ref` not format-checked (WR-02) | Warning | no git call until Phase 5 |
-| config.py | 338 | comment names `sys.int_info.default_max_str_digits`; the limit applied is `sys.get_int_max_str_digits()` (IN-06) | Info | comment only |
-
-No TBD, FIXME, XXX, TODO or HACK markers in `src` or `tests`. Every commit hash in the 01-06..08 SUMMARYs resolves.
-
-### Human Verification Required
-
-None.
-
-### Gaps Summary
-
-None. The loader now maps every crash input that was reproduced to exit 2 with a fixed, non-echoing problem line. The ValueError/RecursionError/Warning backstop covers whatever escapes the specific handlers, and each exception class in it is pinned by a test that turns red under mutation. The remaining 01-REVIEW warnings and info items are not phase must-haves.
-
----
-
-_Verified: 2026-12-04T23:59:00Z_
-_Verifier: Claude (gsd-verifier)_
+Both gaps have executable RED and GREEN evidence. The phase requirements have no outstanding manual checks.

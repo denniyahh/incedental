@@ -1,23 +1,28 @@
 ---
 phase: 01-project-scaffold-shared-models-profile-config
-reviewed: 2026-12-05T01:12:17Z
-depth: deep
-files_reviewed: 4
+reviewed: 2026-12-09T19:57:10Z
+depth: standard
+files_reviewed: 7
 files_reviewed_list:
   - src/incedental/cli.py
   - src/incedental/config.py
+  - src/incedental/models.py
+  - tests/conftest.py
   - tests/test_cli.py
-  - tests/test_profile_hardening.py
+  - tests/test_config_formats.py
+  - tests/test_config_schema.py
 findings:
-  critical: 0
-  warning: 2
+  critical: 1
+  warning: 5
   info: 5
-  total: 7
+  total: 11
   necessity: 0
 status: issues_found
 ---
 
 # Phase 01: Code Review Report
+
+## Review from 2026-12-05
 
 **Reviewed:** 2026-12-05T01:12:17Z
 **Depth:** deep
@@ -110,3 +115,41 @@ If accepting the pattern is the operator's settled decision under D-03, record t
 _Reviewed: 2026-12-05T01:12:17Z_
 _Reviewer: Claude (gsd-code-reviewer)_
 _Depth: deep_
+
+## Incremental review from 2026-12-09
+
+Reviewed the Phase 01 configuration, CLI, shared models, and associated tests at `c295290` on `feature/phase-02`. The frontmatter file list describes this review, and finding totals include the earlier review. Codex corroborated the four findings below. agy corroborated the dot-only path failure and identified the related dot-prefixed tilde diagnostic. The descriptor evidence applies to Linux.
+
+The existing usage-error escaping and regex-cache regression tests passed. They cover the current fixes for WR-01 and WR-02.
+
+### CR-03: Dot-only paths escape profile validation
+
+**File:** `src/incedental/config.py:306`
+
+**Issue:** Path normalization gives dot-only input no components. Indexing the first component raises `IndexError`. Dot-only values in both `log_path` and `local_checkout` produced a traceback and exit 1. An ordinary relative path produced the expected validation diagnostic and exit 2.
+
+**Fix:** Classify tilde input before inspecting normalized components, and let dot-only inputs use the existing relative-path diagnostic.
+
+### WR-03: Root home is treated as an empty home
+
+**File:** `src/incedental/config.py:289`
+
+**Issue:** With `HOME=/`, the loader rejects a valid `~/incidents.md` expansion. The same path passed with a temporary home containing the log and correctly failed with empty `HOME`. The normalized first-component test also classifies a dot-prefixed tilde path as a tilde expansion, so it can yield the home-expansion diagnostic even though the original path is relative.
+
+**Fix:** Distinguish empty `HOME` from a valid root home on platforms that use it, and apply that check only to an actual leading tilde.
+
+### WR-04: A surrogate field label cannot match UTF-8 log text
+
+**File:** `src/incedental/config.py:181`
+
+**Issue:** A JSON-escaped lone surrogate in `fields.status` passes profile validation. The UTF-8 log parser cannot match that label, and the parser can report a present status as missing.
+
+**Fix:** Reject field labels that cannot be encoded as strict UTF-8, with a diagnostic naming the field.
+
+### WR-05: A failed profile stream opens a descriptor that stays live
+
+**File:** `src/incedental/config.py:387`
+
+**Issue:** The context manager starts after `os.fdopen` succeeds. On Linux, reading a directory raised the expected `ProfileReadError` and left a descriptor open on each of three calls. Three subsequent regular-file loads added none.
+
+**Fix:** Close the descriptor if conversion to a stream raises, transferring ownership to the stream only after conversion succeeds.

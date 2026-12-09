@@ -57,6 +57,8 @@ created: "2026-12-04"
 | 1-07-02 | 07 | 1 | CONF-02, CONF-03 | — | ValueError from expanduser reported as path problem | unit + gate | `uv run pytest tests/ -q -k "nul_byte or unknown_user"` | ✅ | ✅ green |
 | 1-08-01 | 08 | 1 | CONF-01, CONF-02, CONF-03 | — | RED: oversized version part, nested-set pattern, validation backstop | integration | `uv run pytest tests/test_cli.py -q -k "oversized_version_part or nested_set_pattern or unexpected_error"` | ✅ | ✅ green |
 | 1-08-02 | 08 | 1 | CONF-01, CONF-02, CONF-03 | — | Bounded version parse, FutureWarning as pattern problem, backstop exits cleanly | integration + gate | full suite command | ✅ | ✅ green |
+| 1-09-01 | 09 | 6 | CONF-02 | T-1-25 | Dot-only paths and dot-prefixed tilde give the exact CLI validation diagnostic | integration | `uv run pytest tests/test_profile_edge_inputs.py -q -k "dot_only_profile_path or dot_prefixed_tilde_with_empty_home"` | ✅ | ✅ green |
+| 1-09-02 | 09 | 6 | CONF-01, CONF-02, CONF-03 | T-1-26 | Explicit POSIX root and ordinary HOME expand, empty HOME is rejected, and absolute paths load | integration + gate | Full project checks recorded in 01-09-SUMMARY.md | ✅ | ✅ green |
 
 *Status: ⬜ pending · ✅ green · ❌ red · ⚠️ flaky*
 

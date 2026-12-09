@@ -31,6 +31,22 @@ findings:
     severity: info
     disposition: open
     title: "The missing-profile real-process test asserts only a non-zero exit"
+  - id: CR-03
+    severity: critical
+    disposition: fixed
+    title: "Dot-only paths escape profile validation"
+  - id: WR-03
+    severity: warning
+    disposition: fixed
+    title: "Root home is treated as an empty home"
+  - id: WR-04
+    severity: warning
+    disposition: open
+    title: "A surrogate field label cannot match UTF-8 log text"
+  - id: WR-05
+    severity: warning
+    disposition: open
+    title: "A failed profile stream opens a descriptor that stays live"
   - id: CR-01
     severity: critical
     disposition: open
@@ -39,9 +55,9 @@ findings:
     severity: critical
     disposition: open
     title: "A `pii_patterns` entry with about 500 or more nested groups crashes the loader with a traceback"
-open: 8
-total: 9
-recorded: 2026-12-05T01:14:55.064Z
+open: 10
+total: 13
+recorded: 2026-12-09T19:58:30.985Z
 ---
 
 # Phase 01: Code Review Disposition
@@ -55,6 +71,10 @@ recorded: 2026-12-05T01:14:55.064Z
 | IN-03 | info | open | - |
 | IN-04 | info | open | - |
 | IN-05 | info | open | - |
+| CR-03 | critical | fixed | 01-09-SUMMARY.md |
+| WR-03 | warning | fixed | 01-09-SUMMARY.md |
+| WR-04 | warning | open | - |
+| WR-05 | warning | open | - |
 | CR-01 | critical | open | - (not in the current review) |
 | CR-02 | critical | open | - (not in the current review) |
 

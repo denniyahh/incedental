@@ -30,7 +30,7 @@ Decimal phases appear between their surrounding integers in numeric order.
   1. User can install and run `incedental` in a `uv`-managed Python `>=3.15` environment with zero external runtime dependencies (`dependencies = []`), and `ruff check`, `ruff format --check`, `mypy --strict`, and `pytest` all pass cleanly.
   2. User can load a JSON project profile via `--config <path>` with `name`, `log_path`, `upstream_repo`, `local_checkout`, `base_ref`, `fields`, and optional `fork_repo`, `issue_template`, `fork_labels`, `pii_patterns`, and `min_version_for_active`, with `~` paths automatically expanded.
   3. Passing malformed JSON, missing required profile fields, or an invalid regex in `pii_patterns` causes the CLI to fail fast with a clear diagnostic message on stderr and a non-zero exit code.
-**Plans**: 8/8 plans complete
+**Plans**: 9/9 plans complete
 
 Plans:
 - [x] 01-08-PLAN.md
@@ -51,6 +51,12 @@ Plans:
 
 **Wave 5** *(blocked on Wave 4 completion)*
 - [x] 01-05-PLAN.md — TDD: profile paths (~ expansion, absolute rule, normalisation, issue_template containment) and phase gate
+
+**Wave 6** *(blocked on Wave 5 completion)*
+- [x] 01-09-PLAN.md
+
+**Cross-cutting constraints:** <!-- gsd:generated -->
+- ruff check, ruff format --check, mypy --strict and the full pytest suite exit 0 (CONF-03)
 
 ### Phase 2: Lossless Markdown Parser & Atomic Status Updater
 **Goal**: Users can losslessly parse real-world append-only markdown incident logs into versioned JSON and atomically update targeted `Status:` lines without corrupting untouched prose, symlinks, or file metadata.
@@ -148,7 +154,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Project Scaffold, Shared Models & Profile Config | 8/8 | Complete    | 2026-12-04 |
+| 1. Project Scaffold, Shared Models & Profile Config | 9/9 | Complete    | 2026-12-09 |
 | 2. Lossless Markdown Parser & Atomic Status Updater | 9/9 | In Progress | - |
 | 3. Deterministic Intra-Log Deduplication & Clustering | 0/TBD | Not started | - |
 | 4. Issue Template Renderer & Fail-Closed PII Guard | 0/TBD | Not started | - |
