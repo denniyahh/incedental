@@ -240,6 +240,39 @@ def test_cluster_partitions_entries_by_parsed_reference_then_status(
     assert counts["open_unlinked"] == sum(group["entry_count"] for group in result["clusters"])
 
 
+def test_cluster_output_repeats_across_hash_seeds(
+    write_log: Callable[[bytes], Path], valid_profile_path: Path
+) -> None:
+    write_log(
+        b"## 2026-01-04 unrelated path\n- **Status:** open\n"
+        b"## 2026-01-03 linked\n- **Status:** closed (example-org/example-repo#17)\n"
+        b"## 2026-01-02 cursor rollback drops checkpoint\n- **Status:** open\n"
+        b"- **Produced by:** Writer\n- **Artifact:** /sample/.worktrees/feature/src/runner.py\n"
+        b"- **Evidence:** Second sample\n"
+        b"## 2026-01-01 cursor rollback drops checkpoint\n- **Status:** open\n"
+        b"- **Produced by:** Writer\n- **Artifact:** src/runner.py\n"
+        b"- **Evidence:** First sample\n"
+    )
+    command = [sys.executable, "-m", "incedental", "--config", str(valid_profile_path), "cluster"]
+    first, second = (
+        subprocess.run(
+            command,
+            capture_output=True,
+            check=False,
+            timeout=STUB_TIMEOUT_SECONDS,
+            env={**os.environ, "PYTHONHASHSEED": seed},
+        )
+        for seed in ("1", "2")
+    )
+    assert first.returncode == second.returncode == 0
+    assert first.stderr == second.stderr == b""
+    assert first.stdout == second.stdout
+    result = json.loads(first.stdout)
+    assert result["counts"] == {"open_unlinked": 3, "clusters": 2, "pre_linked": 1, "non_open": 0}
+    assert [group["entry_count"] for group in result["clusters"]] == [2, 1]
+    assert result["clusters"][0]["evidence_snippets"] == ["First sample", "Second sample"]
+
+
 def test_cluster_emits_zero_result_for_empty_log(
     write_log: Callable[[bytes], Path],
     valid_profile_path: Path,
