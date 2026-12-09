@@ -328,8 +328,7 @@ def _template_escapes(value: str) -> bool:
     # A root or drive under either path flavour escapes: "\\x" and "C:x" are not absolute on
     # Windows, yet joining them replaces the checkout's root or drive.
     return (
-        value.startswith("~")
-        or bool(PurePosixPath(value).anchor or PureWindowsPath(value).anchor)
+        bool(PurePosixPath(value).anchor or PureWindowsPath(value).anchor)
         or relative in (os.curdir, os.pardir)
         or relative.startswith(os.pardir + os.sep)
     )
@@ -349,6 +348,8 @@ def _path_values(document: _ProfileObject, problems: list[str]) -> dict[str, Pat
     if isinstance(template, str) and template:
         if _unusable_in_path(template):
             problems.append(f"issue_template: {UNUSABLE_PATH_PROBLEM}")
+        elif template.startswith("~"):
+            problems.append("issue_template: must not start with ~")
         elif _template_escapes(template):
             problems.append(TEMPLATE_PROBLEM)
         elif checkout is not None:

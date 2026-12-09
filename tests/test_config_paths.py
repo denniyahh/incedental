@@ -169,13 +169,23 @@ def test_rejects_tilde_for_unknown_user(
 
 @pytest.mark.parametrize(
     "template",
-    ["../repo2/x.yml", "/etc/passwd", "a/../../x.yml", ".", "./", "a/..", "~/x.yml"],
+    ["../repo2/x.yml", "/etc/passwd", "a/../../x.yml", ".", "./", "a/.."],
 )
 def test_rejects_template_outside_checkout(
     valid_profile_dict: dict[str, object], write_profile: WriteProfile, template: str
 ) -> None:
     valid_profile_dict["issue_template"] = template
     assert _problems(write_profile(valid_profile_dict)) == (TEMPLATE_PROBLEM,)
+
+
+@pytest.mark.parametrize("template", ["~/x.yml", "~draft.yml"])
+def test_rejects_leading_tilde_in_template_with_specific_diagnostic(
+    valid_profile_dict: dict[str, object], write_profile: WriteProfile, template: str
+) -> None:
+    valid_profile_dict["issue_template"] = template
+    assert _problems(write_profile(valid_profile_dict)) == (
+        "issue_template: must not start with ~",
+    )
 
 
 def test_rejects_only_checkout_when_checkout_is_relative(
