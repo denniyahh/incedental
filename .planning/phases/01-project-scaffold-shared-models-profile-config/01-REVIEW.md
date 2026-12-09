@@ -162,3 +162,12 @@ DeepSeek Flash via Pi and the configured LiteLLM route reviewed the gap fix at `
 - The reported empty-HOME coverage gap is already covered. The existing leading-tilde test asserts the exact expansion diagnostic. The dot-prefixed case failed on the test-only commit with the wrong diagnostic and passed on the reviewed code.
 
 The local path suite passed all 40 cases on POSIX. Separate child-process probes passed with unset HOME and with named-user expansion under empty HOME. Windows behavior received source review.
+
+## Claude and DeepSeek review of the Phase 01 fixes
+
+Claude Opus 5.5 and DeepSeek Flash via Pi and LiteLLM reviewed the source and test diff from `54f1125` to `fecd440`. Claude reported no concrete defect. DeepSeek raised two diagnostic edge cases. Local before-and-after checks found the same behavior for both cases.
+
+- A NUL character in a tilde-prefixed template takes precedence over the tilde diagnostic. Both revisions report the invalid path character.
+- Log diagnostics can render a literal backslash sequence like an escaped control character. Both revisions exhibit that ambiguity. The changed profile validation messages distinguish the two inputs.
+
+Both reviewers traced descriptor ownership and UTF-8 label validation. The ten focused regression cases passed locally on the reviewed revision.
