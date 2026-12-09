@@ -113,6 +113,21 @@ def test_expands_tilde_against_child_home(
     ]
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX HOME override")
+def test_expands_tilde_against_explicit_root_home(
+    valid_profile_dict: dict[str, object], write_profile: WriteProfile, tmp_path: Path
+) -> None:
+    valid_profile_dict["log_path"] = "~/logs/incidents.md"
+    valid_profile_dict["local_checkout"] = "~/checkouts/repo"
+    profile = write_profile(valid_profile_dict)
+    lines = _load_in_child(profile, home=Path("/"), cwd=tmp_path)
+    assert lines == [
+        "/logs/incidents.md",
+        "/checkouts/repo",
+        f"/checkouts/repo/{DEFAULT_TEMPLATE}",
+    ]
+
+
 def test_normalises_dot_segments_in_log_path(
     valid_profile_dict: dict[str, object], write_profile: WriteProfile, tmp_path: Path
 ) -> None:
