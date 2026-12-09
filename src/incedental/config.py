@@ -7,7 +7,7 @@ import sys
 import warnings
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import MappingProxyType
 from typing import NoReturn
 
@@ -286,12 +286,6 @@ def _unusable_in_path(value: str) -> bool:
     return False
 
 
-def _home_is_root() -> bool:
-    """Whether ~ expands to a filesystem root, as it does when HOME is set but empty."""
-    home = Path("~").expanduser()
-    return home == Path(home.anchor)
-
-
 def _absolute_path(value: str, key: str, problems: list[str]) -> Path | None:
     """Expand a leading ``~`` and normalise ``value``; it must then be absolute (D-15).
 
@@ -299,14 +293,15 @@ def _absolute_path(value: str, key: str, problems: list[str]) -> Path | None:
     """
     # Only a leading ~ expands: Path("./~/x") drops the "./" and would expand otherwise.
     starts_with_tilde = value.startswith("~")
+    current_user_tilde = value == "~" or value.startswith("~/")
+    # An empty POSIX HOME expands to root. An explicit HOME="/" is valid.
+    empty_home = os.name == "posix" and current_user_tilde and os.environ.get("HOME") == ""
     try:
         expanded = Path(value).expanduser() if starts_with_tilde else Path(value)
     # ValueError: the ~user name holds a NUL byte or a character the filesystem cannot encode.
     except RuntimeError, ValueError:
         expanded = None
-    if expanded is None or (
-        starts_with_tilde and PurePath(value).parts[0] == "~" and _home_is_root()
-    ):
+    if expanded is None or empty_home:
         problems.append(f"{key}: cannot expand ~ to a home directory")
         return None
     if not expanded.is_absolute():
