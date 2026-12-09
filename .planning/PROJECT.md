@@ -12,17 +12,16 @@ Turn noisy, append-only incident logs into verified, deduplicated, PII-free upst
 
 ### Validated
 
-(None yet — ship to validate)
+- ✓ Lossless Markdown incident-log parser (`parse`) with multiline fields, version normalization, stable anchors, and upstream references — Phase 2
+- ✓ Atomic Status line updater (`apply-status`) with dry-run previews and compare-and-swap protection — Phase 2
 
 ### Active
 
 - [ ] JSON profile schema and loader (`config.py`) supporting arbitrary log field mappings, optional `fork_repo`, `issue_template`, `pii_patterns`, and `min_version_for_active`
-- [ ] Lossless markdown incident-log parser (`parse`) handling multi-line fields, parenthetical `Status:` notes, mixed version formats, stable anchors, and inline `upstream_repo#NNN` URL detection
 - [ ] Deterministic intra-log deduplication and clustering (`cluster`) separating pre-linked entries from un-triaged `open` entries and grouping by normalized `(component, artifact)` and text similarity
 - [ ] GitHub issue template parser and draft renderer (`render-template`) supporting `.github/ISSUE_TEMPLATE/*.yml` with a clean standard fallback
 - [ ] Fail-closed deterministic PII and private-path guard (`pii-check`) combining configured `pii_patterns` with built-in home-directory and secret regexes
 - [ ] `gh` CLI wrapper (`check-fork-mirrors`, `execute`) for upstream open+closed duplicate search, `CREATE_NEW` / `ADD_EVIDENCE` / `LINK_ONLY` execution, and idempotent personal-fork mirroring when `fork_repo` is configured
-- [ ] Lossless atomic `Status:` line updater (`apply-status`) using `tempfile` + `os.replace`, dry-run by default and mutating only with `--write`
 - [ ] Portable 5-stage AI agent skill (`skills/incident-triage/SKILL.md`) implementing parse/cluster, parallel codebase verification at `base_ref`, upstream duplicate search, draft/PII/fork-mirror batch approval table, and `--write` execution
 - [ ] Example profile (`profiles/gsd-core.example.json`) and verified dry-run against `~/.config/agents/gsd-manual-fix-incidents.md` detecting existing `denniyahh/gsd-core` `#1`–`#10` mirrors
 
@@ -54,6 +53,7 @@ Turn noisy, append-only incident logs into verified, deduplicated, PII-free upst
 | JSON profiles instead of YAML | Stdlib-native parsing without adding a PyYAML runtime dependency | — Pending |
 | Optional `fork_repo` with idempotent mirror check | Supports both personal-fork dogfooding workflows (`denniyahh/gsd-core`) and direct upstream repos without creating duplicate mirrors | — Pending |
 | Non-GitHub forges, direct APIs, and unattended modes deferred (not permanently excluded) | Operator wants v1 focused on `docs/SPEC.md` scope while keeping architecture open to future expansion | — Pending |
+| Unindented headings, thematic breaks, and block quotes end incident-log fields | These Markdown blocks start separately even without a blank line | Approved and verified in Phase 2 (D-19) |
 
 ## Evolution
 
@@ -73,4 +73,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-12-04 after initialization*
+*Last updated: 2026-12-09 after Phase 2*

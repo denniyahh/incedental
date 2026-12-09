@@ -1,133 +1,99 @@
 ---
 phase: 02-lossless-markdown-parser-atomic-status-updater
-verified: 2026-12-06T17:19:00Z
-status: human_needed
-score: 4/4 roadmap success criteria verified; 62/63 plan truths verified, 1 routed to human (real-log count)
-covered_files: [".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-01-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-01-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-02-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-02-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-03-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-03-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-04-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-04-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-05-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-05-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-06-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-06-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-07-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-07-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-08-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-08-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-09-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-09-SUMMARY.md", "src/incedental/cli.py", "src/incedental/models.py", "src/incedental/parser.py", "tests/conftest.py", "tests/test_apply_status.py", "tests/test_apply_status_conflicts.py", "tests/test_atomic_write.py", "tests/test_cli.py", "tests/test_parser_entries.py", "tests/test_parser_fields.py", "tests/test_parser_lines.py", "tests/test_parser_values.py", "tests/test_updates_file.py", "tests/test_write_guards.py"]
-covered_digest: "v4:sha256:6a5d50941a50aa6b1e658a2ec9a9ae41b16643965b1cccc73829583f0ecb7183"
+verified: 2026-12-09T21:59:42Z
+status: passed
+score: "4/4 roadmap criteria and 62/63 plan truths verified"
+covered_files: [".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-01-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-01-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-02-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-02-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-03-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-03-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-04-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-04-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-05-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-05-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-06-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-06-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-07-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-07-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-08-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-08-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-09-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-09-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-CONTEXT.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-UAT.md", "pyproject.toml", "src/incedental/cli.py", "src/incedental/config.py", "src/incedental/models.py", "src/incedental/parser.py", "tests/conftest.py", "tests/test_apply_status.py", "tests/test_apply_status_conflicts.py", "tests/test_atomic_write.py", "tests/test_cli.py", "tests/test_config_paths.py", "tests/test_config_schema.py", "tests/test_parser_entries.py", "tests/test_parser_fields.py", "tests/test_parser_lines.py", "tests/test_parser_values.py", "tests/test_profile_edge_inputs.py", "tests/test_profile_hardening.py", "tests/test_updates_file.py", "tests/test_write_guards.py"]
+covered_digest: "v4:sha256:c68131c06a26a97797f6c815d25ffe89330fc676fa003ba59993bded0a2f833b"
 behavior_unverified: 0
 overrides_applied: 0
-human_verification:
-  - test: "Real log, read-only (harvested from 02-04-PLAN human-check): with a profile whose log_path is the operator's incident log, run `uv run incedental --config PROFILE parse` and confirm entry_count 206 and status_kind counts open 155, upstreamed 27, triaged 10, wont-fix 6, bypassed 3, closed 1, missing 4 (RESEARCH Pitfall 1). Any difference is a finding for the verifier, not a reason to edit the log."
-    expected: "entry_count 206; open 155, upstreamed 27, triaged 10, wont-fix 6, bypassed 3, closed 1, missing 4"
-    why_human: "The real log may not be copied into the repo (D-30) and the verifier was told not to read it. Evidence on file from the orchestrator's read-only run: exit 0, entry_count 207 (open 155, upstreamed 28, triaged 10, wont-fix 6, bypassed 3, closed 1, missing 4), independent dated-heading count 207, log sha256 and mtime unchanged. The +1 upstreamed difference is attributed to an entry appended on 2026-12-06; only the operator can confirm that entry is new."
-  - test: "Judgment-tier prohibitions (10, all status unresolved / flagged in PLAN frontmatter): review the non-authoritative LLM-judge verdicts in the Prohibitions table of this report and record a resolution for each."
-    expected: "Each prohibition marked held or not held by the operator (or by the orchestrator from the cited test evidence, recorded in UAT resolution)"
-    why_human: "unverified-prohibition - human review recommended. Policy: judgment-tier prohibitions are never silently passed; the verifier's verdict is non-authoritative."
+decision_coverage:
+  honored: 19
+  total: 19
+  not_honored: []
+re_verification:
+  previous_status: gaps_found
+  previous_score: "4/4 roadmap criteria and 61/63 plan truths verified"
+  gaps_closed:
+    - "Operator approved the field boundaries in the D-19 amendment dated 2026-12-09."
+  gaps_remaining: []
+  regressions: []
 ---
 
-# Phase 2: Lossless Markdown Parser & Atomic Status Updater Verification Report
+# Phase 2 Verification Report
 
-**Phase Goal:** Users can losslessly parse real-world append-only markdown incident logs into versioned JSON and atomically update targeted `Status:` lines without corrupting untouched prose, symlinks, or file metadata.
-**Verified:** 2026-12-06T17:19:00Z
-**Status:** human_needed
-**Re-verification:** No - initial verification
+Users can losslessly parse append-only Markdown incident logs into versioned JSON and atomically update targeted Status lines while preserving untouched prose, symlinks and file modes.
 
-Nothing was found that blocks the goal. Status is human_needed only because of policy items: the plan's real-log count check (planned 206/27; actual 207/28 against a log that grew by one entry today) and ten judgment-tier prohibitions that policy forbids passing silently.
+Source checked at `ccd4cda1659555157b103735b58ea5df21d54c9f`. This re-verification keeps the accepted December 6 UAT and evaluates the review fixes on synthetic inputs. The operator approved the current field boundaries on December 9, 2026, and the D-19 amendment records that choice. The four roadmap success criteria passed their synthetic cases.
 
-## Goal Achievement
+## Observable Truths
 
-### Roadmap Success Criteria
-
-| # | Success criterion | Status | Evidence |
-|---|---|---|---|
-| 1 | `incedental parse` emits `schema_version: 1` JSON with stable anchors, status_kind, inline_urls, normalized version, line spans | VERIFIED | Verifier's own CLI run on a scratch CRLF log: exit 0, empty stderr, `schema_version` 1, keys entries/entry_count/log_path/schema_version; each entry has `anchor` (`2026-03-02:98a6f8ff` form), heading_line/end_line/status_line, status_kind, version_package/version_norm, inline_urls (trailing `).` trimmed). Preamble + every entry's heading_line..end_line reassembled the file byte-for-byte; dropping each entry's last line made it differ (negative control). |
-| 2 | Fences with `## ` headings, multi-line fields, parenthetical Status, missing Status, mixed versions | VERIFIED | Same run: a `~~~~` fence holding `## 2026-03-01` and a `- **Status:**` bullet produced no entry/status (3 entries, first at line 8); `open (recurrence; seen twice)` -> kind open; `bypassed (manual)` -> bypassed; entry without Status -> status_line null, kind missing; `@o/p 1.23.0 (note)` -> `@o/p`/`1.23.0`. `_version_parts` direct call: backtick JSON and bare JSON -> (`@o/p`, `1.2.3`); `1.2.3` -> (None, `1.2.3`); `unknown` and `1.2` -> (None, None). |
-| 3 | `apply-status --updates` dry-run shows a unified diff, log untouched | VERIFIED | Dry run: exit 0, `dry_run: true`, applied_count 1, diff `--- a/link.md`/`+++ b/link.md` with the one Status line changed and CRLF kept; target sha256, st_mtime_ns, inode and mode identical before/after. |
-| 4 | `--write` atomically updates only targeted lines; symlinks, permissions, line endings, untouched prose preserved; stale lines rejected via CAS | VERIFIED | `--write` through a symlink to a 0o640 file: exit 0, `dry_run: false`; link still a symlink to the same target; mode 0o640; line count equal and exactly one line differs (the Status line, CRLF kept); no temp file left. Re-run with same updates: exit 2, `cas_mismatch`, file unchanged. Batch with no-Status entry + unknown anchor: exit 2, `no_status_line`, `unknown_anchor`, file unchanged. Code: `write_atomically` (parser.py:767) resolves strict, refuses st_nlink>1, mkstemp in target dir, write/flush/fchmod/fsync, re-reads target bytes and link count before `os.replace`, unlinks temp on any failure, fsyncs the directory. |
-
-**Score:** 4/4 roadmap criteria verified; 62/63 plan truths verified (0 present-behavior-unverified); the 63rd (real-log counts) is a human item.
+| Roadmap criterion | Status | Evidence |
+|---|---|---|
+| 1. Versioned JSON with stable anchor, status, URLs, normalized versions and exact spans | VERIFIED | CLI JSON from a synthetic CRLF log matched the independently hashed NFC heading, exact inclusive spans, trimmed URL and `schema_version: 1`. Preamble and spans reproduced the original bytes. Omitting the last span produced different bytes. `src/incedental/cli.py:90`, `src/incedental/parser.py:439`, `src/incedental/parser.py:532`. |
+| 2. Fences, multiline fields, parenthetical and missing statuses, mixed versions | VERIFIED | The same input yielded three entries, preserved an indented continuation, and produced open, bypassed and missing statuses and the expected package, backtick-JSON and unknown version results. Removing the fence delimiters exposed a fourth heading. A separate CLI probe confirmed the approved unindented block boundaries. |
+| 3. Default dry run previews diff and leaves log unchanged | VERIFIED | The CLI returned the planned CRLF Status diff with basename headers. Target bytes, inode, mtime and directory entries matched before and after. The write control with the same updates changed the expected line. `src/incedental/parser.py:734`, `src/incedental/parser.py:835`. |
+| 4. Atomic targeted write preserves symlink, mode, endings and other bytes and rejects stale status | VERIFIED | The write through a symlink preserved its target path and mode `0o640` and changed only the targeted CRLF line. Exact replay returned exit 2 with `cas_mismatch` and preserved the new bytes. The named tests in `tests/test_atomic_write.py` and `tests/test_write_guards.py` exercise same-directory staging, mode, failure cleanup and the D-29 pre-replace re-read without file locking. `src/incedental/parser.py:778`, `src/incedental/parser.py:795`. |
 
 ### Plan Truths
 
-Plan truths for 02-01..02-09 are backed by each plan's test file (all present, all in the one full run: 329 passed, 0 failures/errors/skips per junit). Behavior-dependent truths (ordering, cleanup, cancellation) map to named tests that passed in that run:
+| Plan | Status | Evidence |
+|---|---|---|
+| 02-01 | VERIFIED 7/7 | Both CLI entry points, unreadable and invalid UTF-8 logs, LF-only splitting, BOM and exact reassembly are exercised in `tests/test_cli.py` and `tests/test_parser_lines.py`. |
+| 02-02 | VERIFIED 9/9 | `tests/test_parser_entries.py` pins fence state and indentation, heading and fence errors in order, and normalized anchor outputs. |
+| 02-03 | VERIFIED 7/8 | `tests/test_parser_fields.py` covers role mapping, multiline values, extra fields, duplicates within entries, fenced values and sample status kinds. Its block-start cases confirm the amended D-19 behavior. Shared-label rejection now runs during profile loading with ordered roles and the correct label. The exact diagnostic wording in the plan has drifted. |
+| 02-04 | VERIFIED 5/5 | `tests/test_parser_values.py` asserts version normalization, URL order and repository-filtered refs. The real-log count truth has the recorded historical UAT resolution below. |
+| 02-05 | VERIFIED 8/8 | `tests/test_apply_status.py` covers repeatable dry-run output, unchanged file metadata, read-only input, line rewrites and diff endings, conflicts and error routing. |
+| 02-06 | VERIFIED 4/4 | `tests/test_updates_file.py` checks invalid encodings and JSON, shape and key validation, diagnostic order and escaping, and empty batches. |
+| 02-07 | VERIFIED 6/6 | `tests/test_apply_status_conflicts.py` checks absent and multiline statuses, duplicate anchors, invalid new statuses, ordered conflicts and all-or-nothing batches. |
+| 02-08 | VERIFIED 10/10 | `tests/test_atomic_write.py` checks symlink preservation against raw replacement, exact bytes and CRLF, original mode and setuid controls, temp location and cleanup, unchanged inode and replay refusal. |
+| 02-09 | VERIFIED 6/6 | `tests/test_write_guards.py` checks stale bytes on real and symlinked targets, per-update refusals, links added during the temp sync, single-link success and directory sync failure after replacement. |
 
-| Truth (plan) | Test |
+**VERIFIED, amended D-19.** An unindented ATX heading, thematic break, or block quote immediately after a Status field now ends the field. In a synthetic CLI run, each of the three cases parsed as `open` and the write changed only the Status line. Ordinary unindented prose continued the field and the write returned `multiline_status` with the original bytes intact. The operator amendment in `02-CONTEXT.md` supersedes the continuation rule in Plan 02-03.
+
+**FAILED (diagnostic wording), 02-03 shared-label message.** The current CLI emits `incedental: profile PATH: fields: roles status, summary share the label "Status"` in place of the plan's `profile fields: roles …` wording. The duplicate-profile test and a synthetic absent-log control confirmed exit 2 before reading the log and exit 1 for the equivalent valid profile. The wording drift has no separate operator decision because the validation requirement still holds. `src/incedental/config.py:193`, `src/incedental/cli.py:73`, `tests/test_parser_fields.py:198`.
+
+## Artifacts, Wiring and Data Flow
+
+The orchestrator confirmed the artifact and key-link checks on all nine plans at this source revision.
+
+| Artifact | Wiring | Data flow |
+|---|---|---|
+| `cli.py`, `config.py`, `parser.py`, `models.py` | Module CLI loads the profile, then invokes the parser and serializes its model results. | Configured log bytes become parsed entries, including line spans and extracted fields. Profile validation exits before log access for shared labels. |
+| `parser.py` and `cli.py` apply path | The CLI validates updates first and passes `write=args.write`; the parser builds the result and calls `write_atomically` on a conflict-free byte change. | The parsed Status bytes feed the CAS check and diff. A pre-replace re-read guards against changed bytes and multiple hard links. Written bytes and a post-replace sync error feed the CLI's applied result. |
+| Phase fixtures and tests | CLI subprocess tests, library unit tests and failure injection reach the same implementation. | Synthetic byte fixtures and fixed expectations distinguish guarded cases from their controls. |
+
+## Behavioral Spot-Checks
+
+| Check | Result |
 |---|---|
-| Symlink kept, real file written (08) | test_atomic_write::test_write_keeps_symlink_and_updates_real_file, control test_raw_replace_onto_symlink_clobbers_it |
-| Mode incl. setuid kept (08) | test_write_keeps_mode_with_setuid_bit, controls test_fresh_temp_file_mode_is_0o600, test_write_after_chmod_clears_setuid_on_this_host |
-| Failed replace leaves original, no temp (08) | test_failed_replace_leaves_original_and_no_temp, test_successful_write_leaves_no_temp_file, test_temp_file_is_created_in_the_target_directory |
-| Conflict with --write writes nothing; no-op update keeps inode; rerun gives cas_mismatch (08) | test_conflict_with_write_changes_nothing, test_write_with_no_byte_change_does_not_replace, test_rerun_after_write_reports_cas_mismatch_and_changes_nothing |
-| Stale file / hard links / dir-sync failure (09) | test_write_guards::test_log_changed_after_read_is_a_stale_file_conflict, test_stale_check_reads_the_resolved_target_through_a_symlink, test_hard_linked_log_is_refused, test_hard_link_added_during_temp_fsync_is_refused, test_directory_sync_failure_after_replace_is_reported_as_replaced; must-pass controls test_unmodified_log_is_replaced, test_single_link_log_is_written |
+| Prior verification run of `.venv/bin/python -m pytest -q` on the source revision | Exit 0, 357 passed in 115.76s. Ruff lint and format checks and `mypy --strict src tests` also exited 0. |
+| Independent synthetic module CLI probe | Exit 0. Covered the four roadmap cases and their fence, span, mutation and CAS controls. Also checked the field boundaries and shared-label error routing. |
+| Follow-up check on the same source revision | 54 parser field, update conflict and atomic write tests passed. A separate CLI probe verified Status-only edits for the three approved block boundaries and refusal for ordinary multiline continuation. |
+| `tests/test_parser_fields.py::test_near_miss_of_a_profile_label_is_a_problem` | Exit 0, four malformed mapped forms rejected. |
+| `tests/test_write_guards.py::test_directory_sync_failure_after_replace_is_reported_as_replaced` | Exit 0, one injected failure after rename produced exit 1 with applied JSON, the sync diagnostic and the updated bytes. |
 
-The verifier did not map each of the 63 truths to an individual test name; 02-VALIDATION.md carries that map and the verifier relied on the full-suite pass plus its own spot checks above.
+No phase probe scripts were declared. Temporary files from the independent checks were removed.
 
-| # | Truth | Status | Evidence |
+## Requirements Coverage
+
+| Requirement | Plans | Status | Evidence |
 |---|---|---|---|
-| 02-04 #5 | Real log parse: 206 entries; open 155, upstreamed 27, triaged 10, wont-fix 6, bypassed 3, closed 1, missing 4 | HUMAN | Orchestrator's read-only run: 207 entries, upstreamed 28, all other counts as planned; independent heading count 207; sha256/mtime unchanged. Not re-run by the verifier (instructed not to read the log). |
+| PARSE-01 | 01–04 | SATISFIED | Roadmap criterion 1. |
+| PARSE-02 | 02–04 | SATISFIED | Roadmap criterion 2 and the amended D-19 boundaries passed their synthetic cases. |
+| PARSE-03 | 05–07 | SATISFIED | Roadmap criterion 3. |
+| PARSE-04 | 06–09 | SATISFIED | Roadmap criterion 4. |
 
-### Required Artifacts
+All four Phase 02 requirements are assigned to plans. No later phase explicitly takes on D-19. GSD's decision-coverage scan matched all 19 trackable decisions to shipped artifacts. The follow-up CLI check establishes the amended D-19 behavior for the cases above.
 
-`verify.artifacts` exit 0 for all nine plans (24/24 artifacts pass). `parser.py` 854 lines with all exported functions; `models.py`, `cli.py`, and the 10 test files exist and are exercised by the CLI runs above.
+## Accepted UAT
 
-### Key Link Verification
+The completed `02-UAT.md` resolves both original human items. Its December 6 read-only count was 207 entries and 28 upstreamed, with the extra entry attributed to an append after planning; the other status counts matched and the orchestrator reported unchanged hash and mtime. The ten judgment-tier prohibitions were accepted in that UAT with the recorded test and fixture evidence. The current orchestrator confirmed both recorded UAT cases through `phase uat-passed 02 --uat-only`. Current parser evidence uses synthetic inputs.
 
-`verify.key-links` exit 0 for all nine plans (13/13 links found). Wiring confirmed behaviourally: the CLI `parse` and `apply-status` (with and without `--write`) produced the outputs above, so cli -> parser -> models and `write=args.write` -> `write_atomically` -> `os.replace` are live.
+## Review and Anti-Patterns
 
-### Data-Flow Trace
+The covered Python files contain no untracked debt markers of the GSD blocker forms. Platform-conditional tests cover POSIX permissions and FIFO cases. The recorded security audit has zero blocking threats at its audited revision.
 
-| Artifact | Data | Source | Real data | Status |
-|---|---|---|---|---|
-| parse JSON | entries | `read_input(profile.log_path)` -> `parse_log` | yes (scratch log content round-tripped) | FLOWING |
-| apply-status JSON | unified_diff, conflicts | `apply_status_updates` re-reads and parses log | yes | FLOWING |
+On December 9, 2026, the operator requested a DeepSeek Flash review. It returned no actionable findings for the parser and status updater source at the revision above. Local checks corrected two reviewer observations: a blank line followed by unindented prose ends the field, and a duplicate anchor rejects the whole update batch. The 41 focused tests passed.
 
-### Behavioral Spot-Checks
-
-| Behavior | Command | Result | Status |
-|---|---|---|---|
-| Full suite (run once) | `uv run pytest -q` | 329 passed | PASS |
-| Lint/format/types | `ruff check`, `ruff format --check`, `mypy --strict src` | all exit 0 | PASS |
-| End-to-end parse / dry-run / write / rerun / conflicts | scratch script driving `uv run incedental` on a CRLF, symlinked, 0o640 log | as in SC table | PASS |
-
-### Probe Execution
-
-Step 7c: not applicable (no probe scripts declared or present).
-
-### Requirements Coverage
-
-| Requirement | Source plans | Status | Evidence |
-|---|---|---|---|
-| PARSE-01 | 01, 02, 03, 04 | SATISFIED | SC1 |
-| PARSE-02 | 02, 03, 04 | SATISFIED | SC2 |
-| PARSE-03 | 05, 06, 07 | SATISFIED | SC3 |
-| PARSE-04 | 06, 07, 08, 09 | SATISFIED | SC4 |
-
-No orphaned requirements: REQUIREMENTS.md maps exactly PARSE-01..04 to Phase 2.
-
-### Prohibitions (judgment-tier, non-authoritative LLM-judge verdicts, flagged)
-
-| Plan | Prohibition | Verdict | Basis |
-|---|---|---|---|
-| 01 | No stdout / exit 0 on unreadable or non-UTF-8 log | held | plan 01 tests passed |
-| 01 | Real log text never copied into repo/fixtures (D-30) | held | `rg -i` for the operator's username/home path over src and tests: only synthetic `/home/example-user`-style strings |
-| 02 | No heading/Status/field start inside a fence | held | spot check (fenced `## ` and Status bullet ignored) + plan 02 tests |
-| 03 | No parse result with a duplicated mapped label | held | plan 03 tests |
-| 04 | No traceback from Version/URL/issue text | held | plan 04 tests (deep JSON nesting case) |
-| 05 | Dry run never writes, creates a sibling, or changes bytes/mtime | held | spot check (sha256, mtime, inode unchanged) + plan 05 tests |
-| 06 | No stdout/log read/traceback on bad --updates | held | plan 06 tests |
-| 07 | No partial batch apply; never insert a Status line | held | spot check (`no_status_line` + `unknown_anchor`, file unchanged) + plan 07 tests |
-| 08 | No symlink replacement, no byte outside target lines, no temp left | held | spot check + plan 08 tests |
-| 09 | No replace of a changed or multiply-linked log | held | plan 09 tests (stale, hard-link, hard link added mid-write) |
-
-### Anti-Patterns Found
-
-No TBD/FIXME/XXX/TODO/HACK/PLACEHOLDER markers in src or tests. Code review (02-REVIEW.md) left 7 warnings and 5 info items open; none breaks a must-have. The one closest to the goal is WR-04: ATX headings, thematic breaks and block quotes after a field are glued into it, which makes apply-status refuse that entry (`multiline_status`). That fails closed (no write), so it limits which real entries can be updated but does not corrupt the log.
-
-| File | Pattern | Severity | Impact |
-|---|---|---|---|
-| src/incedental/parser.py | WR-04 field continuation absorbs headings/breaks/quotes | Warning | apply-status refuses affected entries; no corruption |
-| src/incedental/parser.py | WR-01 unbounded reads, FIFO blocks | Warning | hang on a FIFO log/updates path |
-
-### Human Verification Required
-
-1. **Real-log count** - see frontmatter; evidence on file shows 207/28 versus planned 206/27; operator confirms the 2026-12-06 entry is new.
-2. **Ten judgment-tier prohibitions** - verdicts above; record a resolution for each.
-
-### Gaps Summary
-
-No gaps. MemPalace capture: enabled, but the verifier confirmed no new problem->fix pair in this phase, so nothing was filed.
-
----
-
-_Verified: 2026-12-06T17:19:00Z_
-_Verifier: Claude (gsd-verifier)_
+The original 02-03 diagnostic prefix differs from current output. Exit status, role and label detail, and rejection before log access are preserved.

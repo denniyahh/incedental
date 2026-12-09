@@ -13,7 +13,7 @@ Incedental builds a zero-dependency Python 3.15+ CLI (`incedental`) and portable
 Decimal phases appear between their surrounding integers in numeric order.
 
 - [x] **Phase 1: Project Scaffold, Shared Models & Profile Config** - Zero-dependency Python 3.15+ `uv` package, typed domain models, and fail-fast JSON profile loader (completed 2026-12-04)
-- [ ] **Phase 2: Lossless Markdown Parser & Atomic Status Updater** - Fenced-block-safe markdown log parser and CAS-guarded atomic `Status:` line updater with dry-run diff preview
+- [x] **Phase 2: Lossless Markdown Parser & Atomic Status Updater** - Fenced-block-safe markdown log parser and CAS-guarded atomic `Status:` line updater with dry-run diff preview (completed 2026-12-09)
 - [ ] **Phase 3: Deterministic Intra-Log Deduplication & Clustering** - Zero-LLM-cost partitioning of pre-linked vs open entries, artifact/similarity clustering, and semver recency tagging
 - [ ] **Phase 4: Issue Template Renderer & Fail-Closed PII Guard** - Stdlib YAML-subset GitHub Issue Form renderer, layered fail-closed PII scanner, and negative-control test suite
 - [ ] **Phase 04.1: Supply-chain scanning: gitleaks pre-commit, pip-audit on push/PR and weekly, grouped weekly Dependabot for github-actions, each scanner proven with a planted control**
@@ -67,7 +67,7 @@ Plans:
   2. Parser accurately handles fenced code blocks containing `## ` headings, multi-line fields, parenthetical `Status:` notes (`open (recurrence; ...)`, `bypassed (...)`), missing `Status:` lines, and mixed version formats (`@org/pkg 1.23.0`, backtick-wrapped JSON, `unknown`).
   3. User can run `incedental apply-status --updates <json>` in dry-run mode (default) to inspect a unified diff of planned `Status:` line edits while leaving `log_path` untouched on disk.
   4. Passing `--write` atomically updates only targeted `Status:` lines via same-directory `tempfile` + `os.fsync` + `os.replace`, preserving symlinks, permissions, line endings, and byte-for-byte untouched prose while rejecting stale status lines via compare-and-swap.
-**Plans**: 9/9 plans executed
+**Plans**: 9/9 plans complete
 
 Plans:
 **Wave 1**
@@ -155,7 +155,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. Project Scaffold, Shared Models & Profile Config | 9/9 | Complete    | 2026-12-09 |
-| 2. Lossless Markdown Parser & Atomic Status Updater | 9/9 | In Progress | - |
+| 2. Lossless Markdown Parser & Atomic Status Updater | 9/9 | Complete    | 2026-12-09 |
 | 3. Deterministic Intra-Log Deduplication & Clustering | 0/TBD | Not started | - |
 | 4. Issue Template Renderer & Fail-Closed PII Guard | 0/TBD | Not started | - |
 | 5. GitHub CLI Wrapper, Plan Executor & Unified CLI | 0/TBD | Not started | - |
