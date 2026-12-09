@@ -9,7 +9,7 @@ findings:
     title: "argparse usage errors bypass `_escaped`, so argv can still forge diagnostic lines and send terminal escapes"
   - id: WR-02
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "`pii_patterns` that CPython flags as \"will change meaning\" are now accepted silently, so the PII gate's behaviour depends on the interpreter version"
   - id: IN-01
     severity: info
@@ -21,7 +21,7 @@ findings:
     title: "The escaping is ambiguous because the backslash itself is not escaped"
   - id: IN-03
     severity: info
-    disposition: open
+    disposition: skipped
     title: "The validation backstop discards the cause, which hides internal bugs"
   - id: IN-04
     severity: info
@@ -49,13 +49,13 @@ findings:
     title: "A failed profile stream opens a descriptor that stays live"
   - id: CR-01
     severity: critical
-    disposition: open
+    disposition: fixed
     title: "Deeply nested or oversized-integer JSON crashes the loader with a traceback (exit 1, not 2)"
   - id: CR-02
     severity: critical
-    disposition: open
+    disposition: fixed
     title: "A `pii_patterns` entry with about 500 or more nested groups crashes the loader with a traceback"
-open: 10
+open: 6
 total: 13
 recorded: 2026-12-09T19:58:30.985Z
 ---
@@ -65,18 +65,18 @@ recorded: 2026-12-09T19:58:30.985Z
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
 | WR-01 | warning | fixed | 01-REVIEW-FIX.md |
-| WR-02 | warning | open | - |
+| WR-02 | warning | fixed | `aa033a8`, regex cache and warning-filter regression tests |
 | IN-01 | info | open | - |
 | IN-02 | info | open | - |
-| IN-03 | info | open | - |
+| IN-03 | info | skipped | The operator selected the exact generic backstop diagnostic in 01-08-PLAN.md. The backstop and TypeError control tests pass. |
 | IN-04 | info | open | - |
 | IN-05 | info | open | - |
 | CR-03 | critical | fixed | 01-09-SUMMARY.md |
 | WR-03 | warning | fixed | 01-09-SUMMARY.md |
 | WR-04 | warning | open | - |
 | WR-05 | warning | open | - |
-| CR-01 | critical | open | - (not in the current review) |
-| CR-02 | critical | open | - (not in the current review) |
+| CR-01 | critical | fixed | `fe9b557`, oversized-integer and nested-profile CLI tests |
+| CR-02 | critical | fixed | `fe9b557`, deeply nested pattern CLI test |
 
 Dispositions: `open` (recorded, not yet triaged), `fixed`, `skipped`, `deferred`.
 Set `deferred` by hand and put the reason in the Source cell; both are preserved. A `|` in the reason is kept as prose and escaped on the next run.
