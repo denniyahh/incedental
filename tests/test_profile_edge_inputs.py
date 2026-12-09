@@ -1,16 +1,18 @@
 """Profile inputs at the edges of the path, JSON and regex rules."""
 
+import errno
 import os
 import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import FrozenInstanceError
 from pathlib import Path
+from typing import NoReturn
 
 import pytest
 
 from incedental.cli import main
-from incedental.config import ProfileError, load_profile
+from incedental.config import ProfileError, ProfileReadError, load_profile
 
 CHILD_TIMEOUT_SECONDS = 30
 VALIDATION_EXIT = 2
@@ -39,6 +41,29 @@ def _run_cli(config: Path, env: dict[str, str]) -> subprocess.CompletedProcess[s
         timeout=CHILD_TIMEOUT_SECONDS,
         env=env,
     )
+
+
+def test_failed_profile_stream_creation_closes_descriptor(
+    valid_profile_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    descriptors: list[int] = []
+
+    def fail_fdopen(descriptor: int, *_args: object, **_kwargs: object) -> NoReturn:
+        descriptors.append(descriptor)
+        raise OSError(errno.EIO, "stream creation failed")
+
+    monkeypatch.setattr(os, "fdopen", fail_fdopen)
+    with pytest.raises(ProfileReadError) as profile_error:
+        load_profile(valid_profile_path)
+    assert profile_error.value.reason == "stream creation failed"
+    (descriptor,) = descriptors
+    try:
+        os.fstat(descriptor)
+    except OSError as error:
+        assert error.errno == errno.EBADF
+    else:
+        os.close(descriptor)
+        pytest.fail("stream creation failure leaked the descriptor")
 
 
 def test_over_long_repeat_count_keeps_other_problems(

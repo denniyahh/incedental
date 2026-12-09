@@ -382,10 +382,13 @@ def _reject_constant(name: str) -> NoReturn:
 def _read_capped(path: Path, cap: int) -> bytes:
     """Read at most ``cap + 1`` bytes; a named pipe with no writer reads empty."""
     descriptor = os.open(path, os.O_RDONLY | NONBLOCKING_OPEN)
-    with os.fdopen(descriptor, "rb") as handle:
-        if NONBLOCKING_OPEN:
-            os.set_blocking(descriptor, True)
-        return handle.read(cap + 1)
+    try:
+        with os.fdopen(descriptor, "rb", closefd=False) as handle:
+            if NONBLOCKING_OPEN:
+                os.set_blocking(descriptor, True)
+            return handle.read(cap + 1)
+    finally:
+        os.close(descriptor)
 
 
 def load_profile(path: Path) -> Profile:
