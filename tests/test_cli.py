@@ -10,7 +10,7 @@ import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import NoReturn
+from typing import IO, NoReturn
 
 import pytest
 
@@ -353,22 +353,32 @@ def test_cluster_opens_only_configured_inputs_and_starts_no_external_work(
     low_open, buffered_open = os.open, io.open
 
     def guard_os_open(path: Path, flags: int, *args: object, **kwargs: object) -> int:
-        assert path in allowed, "os.open blocked unconfigured path"
-        assert flags in (os.O_RDONLY, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)), (
-            "os.open blocked write"
-        )
+        if path not in allowed:
+            raise AssertionError("os.open blocked unconfigured path")
+        if flags not in (os.O_RDONLY, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)):
+            raise AssertionError("os.open blocked write")
         assert not args and not kwargs
         descriptor = low_open(path, flags)
         descriptors.add(descriptor)
         opened.add(path)
         return descriptor
 
-    def guard_io_open(file: Path | int, mode: str = "r", *, closefd: bool = True) -> io.IOBase:
-        assert mode in {"r", "rb"}, "io.open blocked write"
-        assert file in allowed or file in descriptors, "io.open blocked unconfigured path"
+    def guard_io_open(
+        file: Path | int,
+        mode: str = "r",
+        buffering: int = -1,
+        encoding: str | None = None,
+        errors: str | None = None,
+        newline: str | None = None,
+        closefd: bool = True,
+    ) -> IO[str] | IO[bytes]:
+        if mode not in {"r", "rb"}:
+            raise AssertionError("io.open blocked write")
+        if file not in allowed and file not in descriptors:
+            raise AssertionError("io.open blocked unconfigured path")
         if mode == "rb":
-            return buffered_open(file, "rb", closefd=closefd)
-        return buffered_open(file, "r", closefd=closefd)
+            return buffered_open(file, "rb", buffering, closefd=closefd)
+        return buffered_open(file, "r", buffering, encoding, errors, newline, closefd)
 
     def guard_subprocess(*args: object, **kwargs: object) -> NoReturn:
         raise AssertionError("subprocess blocked launch")
@@ -393,6 +403,8 @@ def test_cluster_opens_only_configured_inputs_and_starts_no_external_work(
             pass
         with pytest.raises(AssertionError, match=r"^os\.open blocked unconfigured path$"):
             os.close(os.open(scratch, os.O_RDONLY))
+        with pytest.raises(AssertionError, match=r"^os\.open blocked write$"):
+            os.close(os.open(log_path, os.O_WRONLY))
         with pytest.raises(AssertionError, match=r"^subprocess blocked launch$"):
             _run([sys.executable, "--version"])
         with pytest.raises(AssertionError, match=r"^socket blocked creation$"):
@@ -463,7 +475,6 @@ def test_missing_profile_exits_1_in_real_process(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "name",
     [
-        "cluster",
         "render-template",
         "pii-check",
         "check-fork-mirrors",

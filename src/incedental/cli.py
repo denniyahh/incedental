@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import NoReturn
 
+from incedental.cluster import cluster_output
 from incedental.config import Profile, ProfileError, ProfileReadError, load_profile
 from incedental.models import ExitCode
 from incedental.parser import (
@@ -87,12 +88,13 @@ def _report_input_failure(kind: str, path: str, error: InputError | InputReadErr
     return ExitCode.VALIDATION
 
 
-def _run_parse(profile: Profile) -> int:
+def _run_parse(profile: Profile, *, cluster: bool = False) -> int:
     try:
         result = parse_log(read_input(profile.log_path, MAX_LOG_BYTES), profile)
     except (InputError, InputReadError) as error:
         return _report_input_failure("log", str(profile.log_path), error)
-    sys.stdout.write(json.dumps(parse_output(profile.log_path, result)) + "\n")
+    output = cluster_output(result.entries) if cluster else parse_output(profile.log_path, result)
+    sys.stdout.write(json.dumps(output, ensure_ascii=True) + "\n")
     return ExitCode.OK
 
 
@@ -124,8 +126,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         profile = load_profile(Path(args.config))
     except (ProfileError, ProfileReadError) as error:
         return _report_profile_failure(args.config, error)
-    if args.command == "parse":
-        return _run_parse(profile)
+    if args.command in {"parse", "cluster"}:
+        return _run_parse(profile, cluster=args.command == "cluster")
     if args.command == "apply-status":
         return _run_apply_status(profile, args.updates, write=args.write)
     sys.stderr.write(f"incedental: {args.command}: not implemented yet\n")
