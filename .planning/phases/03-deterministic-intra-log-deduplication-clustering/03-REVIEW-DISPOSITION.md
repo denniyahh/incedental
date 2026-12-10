@@ -5,33 +5,33 @@ titles: json
 findings:
   - id: CR-01
     severity: critical
-    disposition: open
+    disposition: fixed
     title: "Worktree suffix removal truncates artifact names containing “in”"
   - id: CR-02
     severity: critical
-    disposition: open
-    title: "Artifact mention masking changes recurrence evidence at quote boundaries"
+    disposition: fixed
+    title: "Quoted relative checkout paths supply false recurrence evidence"
   - id: CR-03
     severity: critical
-    disposition: open
+    disposition: fixed
     title: "Markdown code spans break equivalent Artifact fields"
   - id: WR-01
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "The configured-input test misses reads through builtins.open"
-open: 4
+open: 0
 total: 4
-recorded: 2026-12-09T23:45:47.794Z
+recorded: 2026-12-10T00:17:13.568Z
 ---
 
 # Phase 03: Code Review Disposition
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
-| CR-01 | critical | open | - |
-| CR-02 | critical | open | - |
-| CR-03 | critical | open | - |
-| WR-01 | warning | open | - |
+| CR-01 | critical | fixed | 03-REVIEW-FIX.md (not in the current review) |
+| CR-02 | critical | fixed | 03-REVIEW-FIX.md (not in the current review) |
+| CR-03 | critical | fixed | 03-REVIEW-FIX.md (not in the current review) |
+| WR-01 | warning | fixed | 03-REVIEW-FIX.md (not in the current review) |
 
 Dispositions: `open` (recorded, not yet triaged), `fixed`, `skipped`, `deferred`.
 Set `deferred` by hand and put the reason in the Source cell; both are preserved. A `|` in the reason is kept as prose and escaped on the next run.

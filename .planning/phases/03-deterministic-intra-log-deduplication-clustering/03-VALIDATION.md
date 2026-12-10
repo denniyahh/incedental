@@ -1,9 +1,9 @@
 ---
 phase: "03"
 slug: "deterministic-intra-log-deduplication-clustering"
-status: draft
+status: validated
 nyquist_compliant: false
-wave_0_complete: false
+wave_0_complete: true
 created: "2026-12-09"
 ---
 
@@ -22,9 +22,9 @@ Run the matching targeted cases after each task and the full suite after each wa
 
 | Task ID | Plan | Wave | Requirement | Threat Ref | Secure Behavior | Test Type | Automated Command | File Exists | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 03-01-01 | 01 | 1 | CLUST-01 | T-03-01, T-03-02, T-03-03, T-03-04, T-03-05 | Reconcile upstream/status partitions, exercise empty and invalid logs, and use local-only sentinels that trip on deliberate calls | CLI and integration | `uv run --locked pytest tests/test_cli.py -q -k test_cluster_` | Existing file, new cases in task RED | Pending |
-| 03-02-01 | 02 | 2 | CLUST-02 | T-03-06, T-03-07 | Match normalized recurrences, separate unrelated and alias-only incidents, verify the cutoff and bridge removal, and preserve stable IDs | Unit and CLI | `uv run --locked pytest -q tests/test_cluster.py tests/test_cli.py -k 'test_clustering_ or test_cluster_output_repeats_across_hash_seeds'` | New test file and CLI cases in task RED | Pending |
-| 03-03-01 | 03 | 3 | CLUST-03 | T-03-08 | Compute hint from newest date and position using strict numeric precedence, with absent/unknown inputs untagged | Unit and CLI | `uv run --locked pytest -q tests/test_cluster.py tests/test_cli.py -k 'test_cluster_version_'` | Files available after 03-02-01, new cases in task RED | Pending |
+| 03-01-01 | 01 | 1 | CLUST-01 | T-03-01, T-03-02, T-03-03, T-03-04, T-03-05 | Reconcile upstream/status partitions, exercise empty and invalid logs, and use local-only sentinels that trip on deliberate calls | CLI and integration | `uv run --locked pytest tests/test_cli.py -q -k test_cluster_` | Existing file, new cases in task RED | Passed (15 cases) |
+| 03-02-01 | 02 | 2 | CLUST-02 | T-03-06, T-03-07 | Match normalized recurrences, separate unrelated and alias-only incidents, verify the cutoff and bridge removal, and preserve stable IDs | Unit and CLI | `uv run --locked pytest -q tests/test_cluster.py tests/test_cli.py -k 'test_clustering_ or test_cluster_output_repeats_across_hash_seeds'` | New test file and CLI cases in task RED | Passed (62 cases) |
+| 03-03-01 | 03 | 3 | CLUST-03 | T-03-08 | Compute hint from newest date and position using strict numeric precedence, with absent/unknown inputs untagged | Unit and CLI | `uv run --locked pytest -q tests/test_cluster.py tests/test_cli.py -k 'test_cluster_version_'` | Files available after 03-02-01, new cases in task RED | Passed (10 cases) |
 
 ## Wave 0 Requirements
 
@@ -51,7 +51,9 @@ The three phase requirements have planned automated verification on synthetic in
 
 ## Validation Sign-Off
 
-Sign-off is pending execution evidence. Record each exit code, intended RED assertion, passing control and GREEN result. Keep `wave_0_complete` and `nyquist_compliant` false until execution and validation establish them.
+The three task selectors exited 0 at `63e1d14`, with 15 CLI partition/input cases, 62 grouping/determinism cases, and 10 version-priority cases. The locked project environment also passed 440 tests, Ruff lint and formatting, and strict mypy. Each plan summary records its intended RED assertion, accepted classifier result, passing control, and signed RED and GREEN commits. The tests use synthetic logs.
+
+Goal verification then reproduced a CLUST-02 gap. A quote immediately after a label let a path-only incident pair merge. Add a regression for that case and its standalone-quote control before Nyquist sign-off. See `03-VERIFICATION.md`.
 
 ## Source Coverage Audit
 
@@ -71,3 +73,19 @@ Sign-off is pending execution evidence. Record each exit code, intended RED asse
 | CONTEXT | D-39 | Versioned JSON, zero result, current CLI syntax and local review material | 03-01 through 03-03 |
 | CONTEXT | D-40 | Digest of sorted anchors and deterministic evidence and ordering | 03-01-01 and 03-02-01 |
 | CONTEXT | D-41 | Date/position selection, strict numeric threshold and untagged unknowns | 03-03-01 |
+
+## Validation Audit 2026-12-10
+
+| Metric | Count |
+|---|---|
+| Gaps found | 0 |
+| Resolved | 0 |
+| Escalated | 0 |
+
+## Validation Audit 2026-12-10
+
+| Metric | Count |
+|---|---|
+| Gaps found | 1 |
+| Resolved | 0 |
+| Escalated | 1 |
