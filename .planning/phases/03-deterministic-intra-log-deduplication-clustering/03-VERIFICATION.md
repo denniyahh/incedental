@@ -1,10 +1,10 @@
 ---
 phase: 03-deterministic-intra-log-deduplication-clustering
-verified: 2026-12-10T01:18:48Z
+verified: 2026-12-10T22:06:44Z
 status: passed
 score: 12/12 must-haves verified
 covered_files: [".planning/phases/03-deterministic-intra-log-deduplication-clustering/03-01-PLAN.md", ".planning/phases/03-deterministic-intra-log-deduplication-clustering/03-01-SUMMARY.md", ".planning/phases/03-deterministic-intra-log-deduplication-clustering/03-02-PLAN.md", ".planning/phases/03-deterministic-intra-log-deduplication-clustering/03-02-SUMMARY.md", ".planning/phases/03-deterministic-intra-log-deduplication-clustering/03-03-PLAN.md", ".planning/phases/03-deterministic-intra-log-deduplication-clustering/03-03-SUMMARY.md", "pyproject.toml", "src/incedental/__main__.py", "src/incedental/cli.py", "src/incedental/cluster.py", "src/incedental/config.py", "src/incedental/models.py", "src/incedental/parser.py", "tests/conftest.py", "tests/test_cli.py", "tests/test_cluster.py"]
-covered_digest: "v4:sha256:949525ee1f757d6e62155d1d9f75f5f61da23a3f75283992fdb4685b525ff978"
+covered_digest: "v4:sha256:c129333e5a25adceb0757bd95b7eb6d282fbd6b342ab2c8b11c636e9f2861b38"
 behavior_unverified: 0
 overrides_applied: 0
 decision_coverage:
@@ -23,6 +23,12 @@ re_verification:
 ---
 
 # Phase 03 Verification Report
+
+## Re-verification before Phase 05
+
+Verified tracked inputs at `5722dd6e0b80e3492a69c161af0143581dd8216d`. Clustering and CLI tests rechecked upstream-link partitioning, normalized keys, deterministic ordering, and paired alias-only and genuine-recurrence cases. The shared CLI still dispatches clustering through the parse path.
+
+The project suite passed 591 tests with the real Gitleaks controls enabled. Two tests that query the live dependency advisory service were skipped. Ruff lint and format, strict mypy, and the phase's GSD TDD checkpoint passed. Prior acceptance and the original verification evidence are retained below.
 
 **Phase goal**
 

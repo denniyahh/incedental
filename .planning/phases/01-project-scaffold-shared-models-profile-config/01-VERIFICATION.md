@@ -1,6 +1,6 @@
 ---
 phase: 01-project-scaffold-shared-models-profile-config
-verified: 2026-12-10T00:45:11Z
+verified: 2026-12-10T22:06:44Z
 status: passed
 score: 12/12 grouped must-haves verified
 covered_files:
@@ -42,7 +42,7 @@ covered_files:
   - tests/test_profile_edge_inputs.py
   - tests/test_profile_hardening.py
   - uv.lock
-covered_digest: "v4:sha256:00ef9339f2130dbc57463eb43338dc072d3e1c061bc01edfd2c9c129c7cc37f3"
+covered_digest: "v4:sha256:ab47baa1ac943f1aaede75ec08d2514221e33886391c855fa747aada639213ee"
 behavior_unverified: 0
 overrides_applied: 0
 re_verification:
@@ -56,6 +56,12 @@ re_verification:
 ---
 
 # Phase 01 verification
+
+## Re-verification before Phase 05
+
+Verified tracked inputs at `5722dd6e0b80e3492a69c161af0143581dd8216d`. Profile and CLI tests rechecked validation ordering, path handling, bounded reads, and exit codes. The shared reader's regular-file check is opt-in and applies to the PII command. The profile loader continues to use the existing default.
+
+The project suite passed 591 tests with the real Gitleaks controls enabled. Two tests that query the live dependency advisory service were skipped. Ruff lint and format, strict mypy, and the phase's GSD TDD checkpoint passed. Prior acceptance and the original verification evidence are retained below.
 
 **Goal:** Establish the zero-dependency Python 3.15+ package, shared models, and validated JSON profile loader.
 

@@ -1,10 +1,10 @@
 ---
 phase: 02-lossless-markdown-parser-atomic-status-updater
-verified: 2026-12-10T00:45:11Z
+verified: 2026-12-10T22:06:44Z
 status: passed
 score: "4/4 roadmap criteria and 62/63 plan truths verified"
 covered_files: [".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-01-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-01-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-02-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-02-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-03-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-03-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-04-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-04-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-05-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-05-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-06-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-06-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-07-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-07-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-08-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-08-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-09-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-09-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-CONTEXT.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-UAT.md", "pyproject.toml", "src/incedental/cli.py", "src/incedental/config.py", "src/incedental/models.py", "src/incedental/parser.py", "tests/conftest.py", "tests/test_apply_status.py", "tests/test_apply_status_conflicts.py", "tests/test_atomic_write.py", "tests/test_cli.py", "tests/test_config_paths.py", "tests/test_config_schema.py", "tests/test_parser_entries.py", "tests/test_parser_fields.py", "tests/test_parser_lines.py", "tests/test_parser_values.py", "tests/test_profile_edge_inputs.py", "tests/test_profile_hardening.py", "tests/test_updates_file.py", "tests/test_write_guards.py"]
-covered_digest: "v4:sha256:c1382e478bfe6f840bae50829cda7f142249c85109239787bcae7170397cd248"
+covered_digest: "v4:sha256:7ecfaff2d35b14cbbdc836a3b831a0a5eaca84a14b63337c7b01d017ea635937"
 behavior_unverified: 0
 overrides_applied: 0
 decision_coverage:
@@ -21,6 +21,12 @@ re_verification:
 ---
 
 # Phase 2 Verification Report
+
+## Re-verification before Phase 05
+
+Verified tracked inputs at `5722dd6e0b80e3492a69c161af0143581dd8216d`. Parser and status-update tests rechecked byte-preserving round trips, field boundaries, anchor handling, dry runs, conflicts, and atomic replacement. Parse and status-update callers continue to use the existing bounded-read default.
+
+The project suite passed 591 tests with the real Gitleaks controls enabled. Two tests that query the live dependency advisory service were skipped. Ruff lint and format, strict mypy, and the phase's GSD TDD checkpoint passed. Prior acceptance and the original verification evidence are retained below.
 
 Users can losslessly parse append-only Markdown incident logs into versioned JSON and atomically update targeted Status lines while preserving untouched prose, symlinks and file modes.
 

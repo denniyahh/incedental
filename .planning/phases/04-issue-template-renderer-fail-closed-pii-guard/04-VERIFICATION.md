@@ -1,6 +1,6 @@
 ---
 phase: 04-issue-template-renderer-fail-closed-pii-guard
-verified: 2026-12-10T16:30:56Z
+verified: 2026-12-10T22:06:44Z
 status: passed
 score: 11/11 must-haves verified
 covered_files:
@@ -16,6 +16,8 @@ covered_files:
   - .planning/phases/04-issue-template-renderer-fail-closed-pii-guard/04-REVIEW-DISPOSITION.md
   - .planning/phases/04-issue-template-renderer-fail-closed-pii-guard/04-REVIEW.md
   - src/incedental/cli.py
+  - src/incedental/config.py
+  - src/incedental/parser.py
   - src/incedental/pii.py
   - src/incedental/template.py
   - tests/test_atomic_write.py
@@ -24,7 +26,7 @@ covered_files:
   - tests/test_pii.py
   - tests/test_template.py
   - tests/test_write_guards.py
-covered_digest: "v4:sha256:80df0b8bda25dbbec7ab3e9da0b16be47b4ff4310882b6d18cc979b51cf3dc66"
+covered_digest: "v4:sha256:5afc950e3c6e72490eeae972cb85e64c7ed1a92ae9a63bf36202ea3d22c8a909"
 behavior_unverified: 0
 overrides_applied: 0
 re_verification:
@@ -41,6 +43,12 @@ decision_coverage:
 ---
 
 # Phase 4: Issue Template Renderer & Fail-Closed PII Guard Verification Report
+
+## Re-verification before Phase 05
+
+Verified tracked inputs at `5722dd6e0b80e3492a69c161af0143581dd8216d`. Renderer and scanner tests rechecked contained templates, whole-form fallback, decoded JSON surfaces, regular-file enforcement, redaction, and fail-closed handling. Paired controls exercise scanning Markdown prose with nonfinite tokens and rejecting complete JSON-shaped input containing those constants.
+
+The project suite passed 591 tests with the real Gitleaks controls enabled. Two tests that query the live dependency advisory service were skipped. Ruff lint and format, strict mypy, and the phase's GSD TDD checkpoint passed. Prior acceptance and the original verification evidence are retained below.
 
 **Phase Goal:** Users can render upstream-compliant issue drafts from GitHub Issue Form YAML templates and block any outbound PII or private-path leak with negative-control-verified fail-closed scanning.
 **Verified:** 2026-12-10T16:30:56Z
