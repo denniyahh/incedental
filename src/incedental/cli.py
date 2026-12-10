@@ -26,7 +26,7 @@ from incedental.parser import (
     read_input,
 )
 from incedental.pii import MAX_PII_BYTES, ScanError, pii_output, scan_input
-from incedental.template import TemplateError, render_template, template_output
+from incedental.template import TemplateReadError, render_template, template_output
 
 SUBCOMMANDS: tuple[str, ...] = (
     "parse",
@@ -130,7 +130,7 @@ def _run_apply_status(profile: Profile, updates_path: str, *, write: bool) -> in
 def _run_render_template(profile: Profile) -> int:
     try:
         result = render_template(profile)
-    except TemplateError as error:
+    except TemplateReadError as error:
         sys.stderr.write(f"incedental: template: {_escaped(str(error))}\n")
         return ExitCode.RUNTIME
     if result.fallback_used and result.template_source is not None:

@@ -58,7 +58,7 @@ class TemplateResult:
     markdown_scaffold: str
 
 
-class TemplateError(Exception):
+class TemplateReadError(Exception):
     """A template could not be read or scaffolded safely."""
 
 
@@ -372,20 +372,20 @@ def _template_path(checkout: Path, template: Path) -> tuple[Path | None, str]:
     try:
         root = checkout.resolve(strict=True)
         if not stat.S_ISDIR(root.stat().st_mode):
-            raise TemplateError("expected a checkout directory")
+            raise TemplateReadError("expected a checkout directory")
         try:
             target = template.resolve(strict=True)
         except FileNotFoundError:
             if not template.resolve().is_relative_to(root):
-                raise TemplateError("template escapes the checkout") from None
+                raise TemplateReadError("template escapes the checkout") from None
             return None, template.relative_to(checkout).as_posix()
         if target == root or not target.is_relative_to(root):
-            raise TemplateError("template escapes the checkout")
+            raise TemplateReadError("template escapes the checkout")
         if not stat.S_ISREG(target.stat().st_mode):
-            raise TemplateError("expected a regular template file in the checkout")
+            raise TemplateReadError("expected a regular template file in the checkout")
         return target, target.relative_to(root).as_posix()
     except OSError as exc:
-        raise TemplateError("cannot resolve the template") from exc
+        raise TemplateReadError("cannot resolve the template") from exc
 
 
 def _standard_fallback(source: str | None, reason: str) -> TemplateResult:
@@ -406,7 +406,7 @@ def render_template(profile: Profile) -> TemplateResult:
     try:
         text = read_input(target, MAX_TEMPLATE_BYTES).decode("utf-8")
     except (InputError, InputReadError, UnicodeError) as exc:
-        raise TemplateError("cannot read the template as bounded UTF-8") from exc
+        raise TemplateReadError("cannot read the template as bounded UTF-8") from exc
     try:
         labels, sections, scaffold = _form(text)
     except RecursionError, ValueError:
