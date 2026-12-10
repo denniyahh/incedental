@@ -28,6 +28,7 @@ _TEXT_SPAN = re.compile(
 )
 _MARKDOWN_SPAN = re.compile(r"(?P<mark>\*\*|__|~~|\*|_)(?P<path>.+)(?P=mark)")
 _IN_CHECKOUT = re.compile(r"\s+in\s+", re.IGNORECASE)
+_PROSE_PATH_BOUNDARY = re.compile(r"\s+(?:at\s+\S|[a-z]:$|\.\.?$)", re.IGNORECASE)
 _TOKEN = re.compile(r"[^\W_]+")
 
 type _Group = tuple[list[IncidentEntry], tuple[str | None, str | None]]
@@ -89,9 +90,12 @@ def _mask_artifact_mentions(text: str, artifact_key: str, *, scan_delimited: boo
         matches_path = ("/" in path or "\\" in path) and _artifact_key(path) == artifact_key
         if scan_delimited and (delimited := span["code"] or span["quoted"]) is not None:
             first_segment = delimited.replace("\\", "/").partition("/")[0]
-            # An ordinary quote may start with prose before a relative or drive path.
-            ambiguous_quote = span["quoted"] is not None and len(first_segment.split()) > 1
-            if not matches_path or ambiguous_quote:
+            # Spaces alone can belong to the directory. Look inside a matching quote
+            # only at an explicit separator such as " at " or a drive prefix.
+            prose_boundary = span["quoted"] is not None and _PROSE_PATH_BOUNDARY.search(
+                first_segment
+            )
+            if not matches_path or prose_boundary:
                 masked = _mask_artifact_mentions(delimited, artifact_key, scan_delimited=False)
                 if masked != delimited:
                     group = "code" if span["code"] is not None else "quoted"

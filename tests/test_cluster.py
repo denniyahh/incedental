@@ -290,6 +290,7 @@ def test_clustering_uses_heading_without_summary(loaded_profile: Profile) -> Non
         f"(`{THIRD_CHECKOUT}`),",
         f"artifact:`{THIRD_CHECKOUT}`",
         "`sample work directory/.worktrees/release-review/src/runner.py`",
+        '"temporary scratch directory/.worktrees/release-review/src/runner.py"',
         '"/sample directory/.worktrees/release review/src/runner.py".',
         "'src/runner.py' in /sample/.worktrees/release-review.",
         "src/runner.py in /sample/.worktrees/release-review.",
