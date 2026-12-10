@@ -15,7 +15,7 @@ root=$(git rev-parse --show-toplevel) || exit 1
 # Synthetic shape only, assembled at runtime so this source contains no token.
 FAKE = "ghp" + "_" + "7wSX9vyZ3aBC8DqE2JgFN0Mm5TrU4YkHP6si"
 
-pytestmark = pytest.mark.skipif(
+REAL_SCANNER = pytest.mark.skipif(
     os.environ.get("INCEDENTAL_TEST_GITLEAKS") != "1",
     reason="set INCEDENTAL_TEST_GITLEAKS=1 to run real scanner controls",
 )
@@ -23,7 +23,6 @@ pytestmark = pytest.mark.skipif(
 
 @pytest.fixture
 def repository(tmp_path: Path) -> tuple[Path, dict[str, str]]:
-    assert shutil.which("gitleaks"), "Gitleaks is required for the opt-in hook tests"
     repo = tmp_path / "repo"
     repo.mkdir()
     env = {
@@ -69,7 +68,9 @@ def install_hook(repo: Path, path: Path, before: str = "") -> None:
     path.chmod(0o755)
 
 
+@REAL_SCANNER
 def test_default_hooks_scan_only_staged_content(repository: tuple[Path, dict[str, str]]) -> None:
+    assert shutil.which("gitleaks"), "Gitleaks is required for the opt-in hook tests"
     repo, env = repository
     hooks = repo / ".git" / "hooks"
     install_hook(repo, hooks / "pre-commit")
@@ -91,9 +92,11 @@ def test_default_hooks_scan_only_staged_content(repository: tuple[Path, dict[str
     assert git(repo, env, "show", "HEAD:data.txt").stdout == "clean staged text\n"
 
 
+@REAL_SCANNER
 def test_custom_hook_preserves_checks_and_propagates_verdict(
     repository: tuple[Path, dict[str, str]],
 ) -> None:
+    assert shutil.which("gitleaks"), "Gitleaks is required for the opt-in hook tests"
     repo, env = repository
     custom = repo / "custom-hooks"
     custom.mkdir()
@@ -125,3 +128,36 @@ def test_unavailable_scanner_blocks_commit(
     blocked = git(repo, {**env, "PATH": str(bin_dir)}, "commit", "-qm", "scanner missing")
     assert blocked.returncode == 1
     assert "Gitleaks is required to scan staged changes." in blocked.stderr
+
+
+@pytest.mark.parametrize(
+    ("scanner_exit", "expected"),
+    [
+        (0, ""),
+        (42, "Gitleaks found a possible secret in staged changes."),
+        (1, "Gitleaks could not complete the staged scan."),
+    ],
+)
+def test_git_commit_handles_scanner_status(
+    repository: tuple[Path, dict[str, str]], tmp_path: Path, scanner_exit: int, expected: str
+) -> None:
+    repo, env = repository
+    install_hook(repo, repo / ".git" / "hooks" / "pre-commit")
+    stage(repo, env, "clean staged text")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    scanner = bin_dir / "gitleaks"
+    scanner.write_text(
+        f"#!/bin/sh\nprintf '%s\\n' 'internal scanner output' >&2\nexit {scanner_exit}\n",
+        encoding="utf-8",
+    )
+    scanner.chmod(0o755)
+
+    result = git(
+        repo, {**env, "PATH": f"{bin_dir}{os.pathsep}{env['PATH']}"}, "commit", "-qm", "scan"
+    )
+    assert result.returncode == int(scanner_exit != 0)
+    assert result.stderr.strip() == expected
+    assert "internal scanner output" not in result.stdout
+    head = git(repo, env, "rev-parse", "--verify", "HEAD")
+    assert (head.returncode == 0) == (scanner_exit == 0)

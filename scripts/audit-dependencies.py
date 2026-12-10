@@ -1,6 +1,7 @@
 """Audit every pinned package exported from the committed uv lockfile."""
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -119,6 +120,23 @@ def parse_report(
     return findings
 
 
+def write_job_summary(scanned: str, outcome: str, findings: list[str]) -> None:
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not summary_path:
+        return
+
+    markdown = f"\n## Dependency audit\n\n{scanned}\n\n{outcome}\n"
+    if findings:
+        markdown += "\n" + "".join(f"- `{finding}`\n" for finding in findings)
+    try:
+        with Path(summary_path).open("a", encoding="utf-8") as summary:
+            summary.write(markdown)
+    except OSError:
+        print(
+            "Dependency audit completed, but the job summary could not be written.", file=sys.stderr
+        )
+
+
 def main() -> int:
     try:
         with tempfile.TemporaryDirectory(prefix="incedental-audit-") as scratch:
@@ -147,18 +165,18 @@ def main() -> int:
                 ],
                 timeout=100,
             )
-            findings = parse_report(audit, expected)
+            findings = sorted(parse_report(audit, expected))
     except (AuditError, OSError, UnicodeError) as error:
         print(f"Dependency audit failed: {error}", file=sys.stderr)
         return 1
 
-    print(f"Scanned {len(expected)} locked package versions.")
-    if findings:
-        print("Dependency advisories:")
-        for finding in sorted(findings):
-            print(f"  {finding}")
-    else:
-        print("No known vulnerabilities found.")
+    scanned = f"Scanned {len(expected)} locked package versions."
+    outcome = "Dependency advisories" if findings else "No known vulnerabilities found."
+    print(scanned)
+    print(f"{outcome}:" if findings else outcome)
+    for finding in findings:
+        print(f"  {finding}")
+    write_job_summary(scanned, outcome, findings)
     return 0
 
 
