@@ -1,9 +1,9 @@
 ---
 phase: "04"
 slug: issue-template-renderer-fail-closed-pii-guard
-status: draft
-nyquist_compliant: false
-wave_0_complete: false
+status: validated
+nyquist_compliant: true
+wave_0_complete: true
 created: "2026-12-10"
 ---
 
@@ -29,9 +29,9 @@ The planner assigns task and threat IDs once plans have been drafted.
 
 | Requirement | Secure behavior | Automated command | Status |
 | --- | --- | --- | --- |
-| SAFE-01 | Complete scaffold for supported inputs, complete fallback for unsupported inputs, error on escaping path | `uv run --locked pytest -q tests/test_template.py tests/test_cli.py` | Pending |
-| SAFE-02 | Detect decoded outbound strings and stop on scanner errors without printing planted text | `uv run --locked pytest -q tests/test_pii.py tests/test_cli.py` | Pending |
-| SAFE-03 | Verify synthetic must-trip and must-pass controls alongside parser and atomic-write regressions | `uv run --locked pytest -q tests/test_pii.py tests/test_parser_entries.py tests/test_atomic_write.py tests/test_write_guards.py` | Pending |
+| SAFE-01 | Complete scaffold for supported inputs, complete fallback for unsupported inputs, error on escaping path | `uv run --locked pytest -q tests/test_template.py tests/test_cli.py` | Passed on `8f81490` |
+| SAFE-02 | Detect decoded outbound strings and stop on scanner errors without printing planted text | `uv run --locked pytest -q tests/test_pii.py tests/test_cli.py` | Passed on `8f81490` |
+| SAFE-03 | Verify synthetic must-trip and must-pass controls alongside parser and atomic-write regressions | `uv run --locked pytest -q tests/test_pii.py tests/test_parser_entries.py tests/test_atomic_write.py tests/test_write_guards.py` | Passed on `8f81490` |
 
 ## Wave 0 Requirements
 
@@ -43,9 +43,17 @@ The planned phase behaviors have automated checks. The repository has no `script
 
 ## Validation Sign-Off
 
-- [ ] Each task has an automated check.
-- [ ] Each detector and guard has a matched must-trip and must-pass case.
-- [ ] Parser and atomic-write controls pass with the complete suite.
-- [ ] Nyquist compliance verified.
+- [x] Each task has an automated check.
+- [x] Each detector and guard has a matched must-trip and must-pass case.
+- [x] Parser and atomic-write controls pass with the complete suite.
+- [x] Nyquist compliance verified.
 
-**Approval** Pending
+**Approval** The operator approved the locked local gate. The complete suite passed all 564 tests, Ruff and strict mypy on `8f81490`.
+
+## Validation Audit 2026-12-10
+
+| Metric | Count |
+|---|---|
+| Gaps found | 0 |
+| Resolved | 0 |
+| Escalated | 0 |

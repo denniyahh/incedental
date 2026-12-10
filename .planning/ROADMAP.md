@@ -15,7 +15,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 1: Project Scaffold, Shared Models & Profile Config** - Zero-dependency Python 3.15+ `uv` package, typed domain models, and fail-fast JSON profile loader (completed 2026-12-04)
 - [x] **Phase 2: Lossless Markdown Parser & Atomic Status Updater** - Fenced-block-safe markdown log parser and CAS-guarded atomic `Status:` line updater with dry-run diff preview (completed 2026-12-09)
 - [x] **Phase 3: Deterministic Intra-Log Deduplication & Clustering** - Zero-LLM-cost partitioning of pre-linked vs open entries, artifact/similarity clustering, and semver recency tagging (completed 2026-12-09)
-- [ ] **Phase 4: Issue Template Renderer & Fail-Closed PII Guard** - Stdlib YAML-subset GitHub Issue Form renderer, layered fail-closed PII scanner, and negative-control test suite
+- [x] **Phase 4: Issue Template Renderer & Fail-Closed PII Guard** - Stdlib YAML-subset GitHub Issue Form renderer, layered fail-closed PII scanner, and negative-control test suite (completed 2026-12-10)
 - [ ] **Phase 04.1: Supply-chain scanning: gitleaks pre-commit, pip-audit on push/PR and weekly, grouped weekly Dependabot for github-actions, each scanner proven with a planted control**
 - [ ] **Phase 5: GitHub CLI Wrapper, Plan Executor & Unified CLI** - Idempotent fork-mirror detection, dry-run/write plan execution with dual-gate PII checks, and per-cluster checkpointing
 - [ ] **Phase 6: Portable 5-Stage Agent Skill & First Target Validation** - Portable `SKILL.md` workflow, PII-free `gsd-core` example profile, and read-only dry-run validation against the real incident log
@@ -123,7 +123,7 @@ Plans:
   1. User can run `incedental render-template` to parse `.github/ISSUE_TEMPLATE/*.yml` (`input`, `textarea` with `render:` code fences, `dropdown`, `checkboxes`, skipping `markdown` banners) via stdlib Python, falling back cleanly to standard Markdown when no template exists or YAML features are unsupported.
   2. User can run `incedental pii-check <file>` to scan titles, upstream bodies, comments, and fork bodies against profile `pii_patterns` plus built-in path/secret regexes (Unix/macOS/Windows home paths, dash-encoded session paths, URL-encoded paths), failing closed with a non-zero exit code on any hit or scanner error.
   3. Automated test suite includes must-trip and must-pass negative-control tests for PII scanning, parser edge cases, and atomic writes, proving each safety guard catches real failure modes without false passes.
-**Plans**: 4/4 plans executed
+**Plans**: 4/4 plans complete
 - [x] 04-01-PLAN.md
 - [x] 04-02-PLAN.md
 - [x] 04-03-PLAN.md
@@ -169,6 +169,6 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6
 | 1. Project Scaffold, Shared Models & Profile Config | 9/9 | Complete    | 2026-12-09 |
 | 2. Lossless Markdown Parser & Atomic Status Updater | 9/9 | Complete    | 2026-12-09 |
 | 3. Deterministic Intra-Log Deduplication & Clustering | 3/3 | Complete    | 2026-12-09 |
-| 4. Issue Template Renderer & Fail-Closed PII Guard | 4/4 | In Progress | - |
+| 4. Issue Template Renderer & Fail-Closed PII Guard | 4/4 | Complete    | 2026-12-10 |
 | 5. GitHub CLI Wrapper, Plan Executor & Unified CLI | 0/TBD | Not started | - |
 | 6. Portable 5-Stage Agent Skill & First Target Validation | 0/TBD | Not started | - |
