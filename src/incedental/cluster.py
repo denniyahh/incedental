@@ -12,8 +12,10 @@ from incedental.models import FieldRole, IncidentEntry, StatusKind
 SCHEMA_VERSION = 1
 _CHECKOUT = r"\.worktrees/ ?[^/\s][^/]*"
 _WORKTREE_PREFIX = re.compile(rf"^(?:.*?/)?{_CHECKOUT}/")
-_WORKTREE_SUFFIX = re.compile(rf" in (?:.*?/)?{_CHECKOUT}$")
-_CHECKOUT_PATH = re.compile(rf"(?:.*?/)?{_CHECKOUT}")
+_CHECKOUT_PATH = re.compile(rf"(?:/|[^/\s][^/]*?(?<!\s)/)*{_CHECKOUT}")
+_WORKTREE_SUFFIX = re.compile(
+    rf"^(?:(?P<rooted>.+) in (?:/|[a-z]:/|\.\.?/)|(?P<relative>.+) in ){_CHECKOUT_PATH.pattern}$"
+)
 _PHASE_PLAN = re.compile(
     r"^\.planning/phases/(?P<phase>[0-9]+(?:\.[0-9]+)*)-(?P<slug>[^/]+)/"
     r"(?P=phase)-(?P<slot>[0-9]+)-plan\.md$"
@@ -41,7 +43,9 @@ def _artifact_key(value: str | None) -> str | None:
     key = _normalize_key(value)
     if key is None:
         return None
-    key = _WORKTREE_SUFFIX.sub("", key)
+    if suffix := _WORKTREE_SUFFIX.fullmatch(key):
+        # Prefer an explicit checkout root, then the last separator before a relative checkout.
+        key = suffix["rooted"] or suffix["relative"]
     key = _WORKTREE_PREFIX.sub("", key).removeprefix("./")
     return (
         _PHASE_PLAN.sub(r".planning/phases/{phase}-\g<slug>/{phase}-\g<slot>-plan.md", key) or None

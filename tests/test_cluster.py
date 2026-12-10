@@ -163,6 +163,16 @@ def test_clustering_requires_both_score_thresholds(
         ("./src/runner.py", r"SRC\Runner.py", "src/runner.py"),
         ("src/runner.py in /sample/.worktrees/first", "src/runner.py", "src/runner.py"),
         (
+            "src/check in tests/runner.py in /sample/.worktrees/review",
+            "src/check in tests/runner.py",
+            "src/check in tests/runner.py",
+        ),
+        (
+            "src/runner.py in /sample in use/.worktrees/review in progress",
+            "src/runner.py",
+            "src/runner.py",
+        ),
+        (
             ".planning/phases/03-writer/03-02-PLAN.md",
             ".planning/phases/20.1-writer/20.1-02-PLAN.md",
             ".planning/phases/{phase}-writer/{phase}-02-plan.md",
@@ -196,11 +206,23 @@ def test_clustering_normalizes_unicode_component_and_lexical_text(loaded_profile
         ("src/runner.py", "runner.py"),
         ("src/runner.py", "/sample/shadow.worktrees/checkout/src/runner.py"),
         ("src/runner.py", "/sample/.worktrees//src/runner.py"),
+        ("src/check", "src/check in tests/runner.py in /sample/.worktrees/review"),
+        ("src/runner.py", "src/runner.py in /sample/.worktrees/review/elsewhere"),
         (".planning/phases/03-writer/03-02-PLAN.md", ".planning/phases/03-reader/03-02-PLAN.md"),
         (".planning/phases/03-writer/03-02-PLAN.md", ".planning/phases/03-writer/03-03-PLAN.md"),
         (".planning/phases/03-writer/03-02-PLAN.md", ".planning/phases/03-writer/04-02-PLAN.md"),
     ],
-    ids=["directory", "basename", "worktree-segment", "missing-checkout", "slug", "slot", "phase"],
+    ids=[
+        "directory",
+        "basename",
+        "worktree-segment",
+        "missing-checkout",
+        "truncated-path",
+        "checkout-descendant",
+        "slug",
+        "slot",
+        "phase",
+    ],
 )
 def test_clustering_keeps_distinct_artifacts_separate(
     loaded_profile: Profile, left: str, right: str
