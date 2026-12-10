@@ -20,9 +20,9 @@ _PHASE_PLAN = re.compile(
     r"^\.planning/phases/(?P<phase>[0-9]+(?:\.[0-9]+)*)-(?P<slug>[^/]+)/"
     r"(?P=phase)-(?P<slot>[0-9]+)-plan\.md$"
 )
-_CODE_SPAN = r"(?<!`)(?P<ticks>(?>`+))(?P<code>[^\n]+?)(?<!`)(?P=ticks)(?!`)"
+_CODE_SPAN = re.compile(r"(?<!`)(?P<ticks>(?>`+))(?P<code>[^\n]+?)(?<!`)(?P=ticks)(?!`)")
 _TEXT_SPAN = re.compile(
-    rf"[([{{<*_~]*(?:{_CODE_SPAN}|"
+    rf"[([{{<*_~]*(?:{_CODE_SPAN.pattern}|"
     r"""(?P<quote>["'])(?P<quoted>[^\n]+?)(?P=quote)(?=$|[\s)\]}>*_~.,;:!?]))"""
     r"|(?P<bare>[^\s`]+|`+)"
 )
@@ -52,6 +52,16 @@ def _artifact_key(value: str | None) -> str | None:
     return (
         _PHASE_PLAN.sub(r".planning/phases/{phase}-\g<slug>/{phase}-\g<slot>-plan.md", key) or None
     )
+
+
+def _artifact_field_key(value: str | None) -> str | None:
+    text = (value or "").strip()
+    if not text.startswith("`"):
+        return _artifact_key(text)
+    if (code := _CODE_SPAN.match(text)) and code.end() == len(text):
+        return _artifact_key(code["code"])
+    # Preserve delimiters in partial or composite spans.
+    return _normalize_key(text)
 
 
 def _span_text(span: re.Match[str]) -> str:
@@ -190,7 +200,7 @@ def cluster_output(
         elif entry.status_kind == StatusKind.OPEN:
             open_unlinked += 1
             component = _normalize_key(entry.fields[FieldRole.COMPONENT])
-            artifact = _artifact_key(entry.fields[FieldRole.ARTIFACT])
+            artifact = _artifact_field_key(entry.fields[FieldRole.ARTIFACT])
             if component is None or artifact is None:
                 groups.append(([entry], (component, artifact)))
             else:
