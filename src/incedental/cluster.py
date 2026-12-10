@@ -63,10 +63,11 @@ def _artifact_key(path: str | None) -> str | None:
 
 def _artifact_field_path(value: str | None) -> str | None:
     text = (value or "").strip()
-    if not text.startswith("`"):
+    if not text.startswith(("`", '"', "'")):
         return _artifact_path(text)
-    if (code := _CODE_SPAN.match(text)) and code.end() == len(text):
-        return _artifact_path(code["code"])
+    span = _TEXT_SPAN.match(text)
+    if span and span.end() == len(text) and (content := span["code"] or span["quoted"]) is not None:
+        return _artifact_path(content)
     # Preserve delimiters in partial or composite spans.
     return _normalize_key(text)
 
