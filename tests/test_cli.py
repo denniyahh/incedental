@@ -572,10 +572,64 @@ def test_missing_profile_exits_1_in_real_process(tmp_path: Path) -> None:
     )
 
 
+def test_render_template_from_main_and_module(
+    valid_profile_dict: dict[str, object],
+    write_profile: Callable[[object], Path],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    checkout = tmp_path / "checkout"
+    source = ".github/ISSUE_TEMPLATE/bug_report.yml"
+    template = checkout / source
+    template.parent.mkdir(parents=True)
+    template.write_text(
+        "name: Bug report\nlabels: [bug]\nbody:\n"
+        "  - type: input\n    id: version\n    attributes:\n"
+        "      label: Version\n      placeholder: e.g. 1.2.3\n"
+        "    validations:\n      required: true\n",
+        encoding="utf-8",
+    )
+    profile = write_profile(valid_profile_dict)
+    args = ["--config", str(profile), "render-template"]
+    module = _run([sys.executable, "-m", "incedental", *args])
+    assert module.returncode == 0, module.stderr
+    assert main(args) == 0
+    captured = capsys.readouterr()
+    expected = {
+        "schema_version": 1,
+        "template_source": source,
+        "fallback_used": False,
+        "fallback_reason": None,
+        "default_labels": ["bug"],
+        "sections": [
+            {
+                "id": "version",
+                "type": "input",
+                "label": "Version",
+                "required": True,
+                "options": [],
+                "required_options": [],
+                "placeholder": "e.g. 1.2.3",
+            },
+        ],
+        "markdown_scaffold": "### Version\n\n<!-- required -->\n",
+    }
+    assert module.stdout == captured.out == json.dumps(expected) + "\n"
+    assert module.stderr == captured.err == ""
+
+
+def test_render_template_help_does_not_read_profile(tmp_path: Path) -> None:
+    result = _run(
+        [sys.executable, "-m", "incedental", "--config", str(tmp_path), "render-template", "--help"]
+    )
+    assert result.returncode == 0
+    assert "usage:" in result.stdout
+    assert result.stderr == ""
+
+
 @pytest.mark.parametrize(
     "name",
     [
-        "render-template",
         "pii-check",
         "check-fork-mirrors",
         "execute",
