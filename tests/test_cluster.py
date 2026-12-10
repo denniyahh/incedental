@@ -329,6 +329,7 @@ def test_clustering_uses_heading_without_summary(loaded_profile: Profile) -> Non
         *DELIMITED_CHECKOUT_MENTIONS,
         '"work at home/.worktrees/release-review/src/runner.py"',
         '"/sample directory/.worktrees/release review/src/runner.py".',
+        "(`src/runner.py`) in /sample/.worktrees/release-review.",
         "'src/runner.py' in /sample/.worktrees/release-review.",
         "src/runner.py in /sample/.worktrees/release-review.",
     ],

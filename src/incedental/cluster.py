@@ -29,7 +29,7 @@ _TEXT_SPAN = re.compile(
     r"""|(?P<bare>[^\s`]+?(?=$|[\s`]|(?<=[([{<*_~:=])["'])|`+)"""
 )
 _MARKDOWN_SPAN = re.compile(r"(?P<mark>\*\*|__|~~|\*|_)(?P<path>.+)(?P=mark)")
-_IN_CHECKOUT = re.compile(r"\s+in\s+", re.IGNORECASE)
+_IN_CHECKOUT = re.compile(r"[)\]}>*_~]*\s+in\s+", re.IGNORECASE)
 _LINE_POSITION = re.compile(r"(?::[0-9]+|#l[0-9]+)$")
 _PROSE_PATH_BOUNDARY = re.compile(rf"\s+(?:at\s+|(?={_PATH_ROOT}))", re.IGNORECASE)
 _TOKEN = re.compile(r"[^\W_]+")
