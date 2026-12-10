@@ -1,10 +1,10 @@
 ---
 phase: 03-deterministic-intra-log-deduplication-clustering
-verified: 2026-12-10T00:37:49Z
+verified: 2026-12-10T01:18:48Z
 status: passed
 score: 12/12 must-haves verified
 covered_files: [".planning/phases/03-deterministic-intra-log-deduplication-clustering/03-01-PLAN.md", ".planning/phases/03-deterministic-intra-log-deduplication-clustering/03-01-SUMMARY.md", ".planning/phases/03-deterministic-intra-log-deduplication-clustering/03-02-PLAN.md", ".planning/phases/03-deterministic-intra-log-deduplication-clustering/03-02-SUMMARY.md", ".planning/phases/03-deterministic-intra-log-deduplication-clustering/03-03-PLAN.md", ".planning/phases/03-deterministic-intra-log-deduplication-clustering/03-03-SUMMARY.md", "pyproject.toml", "src/incedental/__main__.py", "src/incedental/cli.py", "src/incedental/cluster.py", "src/incedental/config.py", "src/incedental/models.py", "src/incedental/parser.py", "tests/conftest.py", "tests/test_cli.py", "tests/test_cluster.py"]
-covered_digest: "v4:sha256:732f53b97fc79f3b0fa2a4c265fa799fe66c69137714dab4c7c6caa263bd6280"
+covered_digest: "v4:sha256:949525ee1f757d6e62155d1d9f75f5f61da23a3f75283992fdb4685b525ff978"
 behavior_unverified: 0
 overrides_applied: 0
 decision_coverage:
@@ -28,26 +28,28 @@ re_verification:
 
 Users can deterministically separate already-linked entries from un-triaged `open` incidents and cluster recurrences by artifact and text similarity at zero LLM cost.
 
-**Source** `4269fd3b3c0249677ff3c8f6f7f9a4f2e206b7f9` · **Status** `passed` · **Verification refresh** 2026-12-10T00:37:49Z
+**Source** `df3f471bcb5142febb542cd832d124ef8c7af795` · **Status** `passed` · **Verification refresh** 2026-12-10T01:18:48Z
 
-At `63e1d14`, a quoted alias immediately after `artifact:` falsely joined two open incidents and failed roadmap criterion 2 and two Plan 03-02 truths. The CLI re-verification at `1be2be78` confirmed two singletons for that input in either field and one two-member cluster when genuine recurrence text was present. The signed closeout at `4827741` and current source differ only in the regression matrix in `tests/test_cluster.py`.
+At `63e1d14`, a quoted alias immediately after `artifact:` falsely joined two open incidents and failed roadmap criterion 2 and two Plan 03-02 truths. The CLI re-verification at `1be2be78` confirmed two singletons for that input in either field and one two-member cluster when genuine recurrence text was present. The refresh at `4269fd3` verified the expanded regression matrix after the signed closeout at `4827741`.
+
+The source and test diff from the externally reviewed revision `5c0d5f7` changes only `src/incedental/cluster.py` and `tests/test_cluster.py`. Partitioning, Union-Find, ID generation and age priority retain their wiring. The current check exercises the five approved artifact-handling fixes. [External review evidence](../../reviews/03-external-review.md)
 
 ## Observable truths
 
 | Source | Truth | Status | Evidence |
 | --- | --- | --- | --- |
 | Roadmap 1 | Separate upstream-linked incidents from unlinked open candidates through the local CLI, without LLM or network calls. | VERIFIED | Parsed URL and shorthand scope, status precedence and exact anchor/count reconciliation in [CLI tests](../../../tests/test_cli.py#L206). The guarded run allows only the configured input reads. |
-| Roadmap 2 | Group candidates by normalized component/artifact and stdlib lexical Union-Find into stable IDs while keeping unrelated hot-file incidents separate. | VERIFIED | The current source passes the hot-file, bridge and ID fixtures. The real CLI returns two singletons for the prior shared-alias reproducer in both fields. |
-| Roadmap 3 | Explicitly tag clusters whose newest version falls below the profile threshold using numeric ordering. | VERIFIED | The CLI tags `1.9.0` under `1.22.0`. Equal, greater, unknown, and omitted-threshold controls emit no tag. [CLI threshold fixture](../../../tests/test_cli.py#L277), [parsed-entry controls](../../../tests/test_cluster.py#L52) |
+| Roadmap 2 | Group candidates by normalized component/artifact and stdlib lexical Union-Find into stable IDs while keeping unrelated hot-file incidents separate. | VERIFIED | Prior hot-file and bridge checks carry forward. Current paired probes verify that checkout names, artifact aliases and line suffixes preserve the expected separation and recurrence grouping. |
+| Roadmap 3 | Explicitly tag clusters whose newest version falls below the profile threshold using numeric ordering. | VERIFIED | The CLI tags `1.9.0` under `1.22.0`. Equal, greater, unknown, and omitted-threshold controls emit no tag. [CLI threshold fixture](../../../tests/test_cli.py#L277), [parsed-entry controls](../../../tests/test_cluster.py#L59) |
 | 03-01 | Emit schema 1, reconcile reference-first partitions and return a zero result on empty input. | VERIFIED | Both entry points and the exact partition and empty-payload cases passed. [CLI assertions](../../../tests/test_cli.py#L158) |
 | 03-01 | Both entry points use the configured log, and failures return escaped diagnostics with empty stdout and the corresponding exit code. | VERIFIED | Missing, directory, invalid UTF-8 and above-cap inputs match parse routing. At-cap input succeeds and malformed profile validation precedes dispatch. [Diagnostic controls](../../../tests/test_cli.py#L350) |
 | 03-01 | Missing checkout succeeds, log bytes/mode/inode/size/mtime are preserved, and evidence controls round-trip through escaped JSON. | VERIFIED | The subprocess test exercises both escape characters and an absent checkout. Its isolated append changes the bytes and trips the equality contrast. [Read-only check](../../../tests/test_cli.py#L400) |
 | 03-02 | Keep incomplete keys or unusable text as singletons, and join complete buckets only on lexical recurrence evidence. | VERIFIED | The focused re-run covers incomplete keys, unusable text, the hot-file pair and the bridge with and without its middle member. The CLI independently confirms both alias-only variants stay separate. |
-| 03-02 | Sorted member anchors determine IDs, hash seeds preserve stdout, and unrelated appends preserve existing IDs. | VERIFIED | Golden digest and unrelated-append controls pass, changed membership changes the ID, and two real CLI processes produce equal raw output with different hash seeds. [Membership controls](../../../tests/test_cluster.py#L376), [hash-seed check](../../../tests/test_cli.py#L244) |
-| 03-02 | Third checkout aliases alone preserve singletons, while genuine recurrence text can join the pair. | VERIFIED | The scanner preserves the opening quote after the label. All 16 parsed-entry matrix cases pass across both fields, both delimiters, both positions and both membership expectations. The earlier CLI probe confirms the contrast through normal dispatch. [Scanner](../../../src/incedental/cluster.py#L24), [alias-only cases](../../../tests/test_cluster.py#L304), [real recurrence cases](../../../tests/test_cluster.py#L342) |
-| 03-03 | The newest dated member, with later source position breaking a tie, drives the strictly-below-threshold hint. | VERIFIED | The newest date is deliberately earlier in file order in the numeric controls. The two same-date cases assert `1.9.0` from the later source line. [Version tests](../../../tests/test_cluster.py#L52) |
+| 03-02 | Sorted member anchors determine IDs, hash seeds preserve stdout, and unrelated appends preserve existing IDs. | VERIFIED | Golden digest and unrelated-append controls pass, changed membership changes the ID, and two real CLI processes produce equal raw output with different hash seeds. [Membership controls](../../../tests/test_cluster.py#L441), [hash-seed check](../../../tests/test_cli.py#L244) |
+| 03-02 | Third checkout aliases alone preserve singletons, while genuine recurrence text can join the pair. | VERIFIED | The original 16-case matrix passes within the current focused selection. Independent heading and summary probes cover line suffixes, spaced checkout paths with explicit prose and closing wrappers. [Scanner](../../../src/incedental/cluster.py#L112), [alias-only cases](../../../tests/test_cluster.py#L345), [real recurrence cases](../../../tests/test_cluster.py#L386) |
+| 03-03 | The newest dated member, with later source position breaking a tie, drives the strictly-below-threshold hint. | VERIFIED | The newest date is deliberately earlier in file order in the numeric controls. The two same-date cases assert `1.9.0` from the later source line. [Version tests](../../../tests/test_cluster.py#L59) |
 | 03-03 | Threshold changes preserve membership, IDs and deterministic display order. | VERIFIED | Configured versus omitted threshold CLI inputs preserve the ordered membership/ID sequences and original log bytes. [Threshold toggle](../../../tests/test_cli.py#L303) |
-| 03-03 | Unknown newest version or absent threshold yields `false` and `null`. | VERIFIED | An unknown newest member suppresses the hint despite an older known member. Unit and CLI omitted-threshold cases pass. [Version fixtures](../../../tests/test_cluster.py#L52) |
+| 03-03 | Unknown newest version or absent threshold yields `false` and `null`. | VERIFIED | The current probe with an older member at `1.1.0` suppresses the hint when the newest version is unknown. Setting only the newest version to `1.9.0` emits the hint under `1.22.0`. Unit and CLI omitted-threshold cases pass. [Version fixtures](../../../tests/test_cluster.py#L59) |
 
 ## Required artifacts
 
@@ -67,12 +69,22 @@ The initial GSD queries passed 3/3, 3/3 and 4/4 artifact rows and 3/3, 2/2 and 2
 | Console and module entry points | CLI | The package script and module both call `main`. It dispatches `cluster` to `_run_parse`. [Script](../../../pyproject.toml#L9), [module](../../../src/incedental/__main__.py#L3), [dispatch](../../../src/incedental/cli.py#L126) | WIRED |
 | CLI | Config loader and parser | The configured profile loads first. `read_input(profile.log_path, MAX_LOG_BYTES)` supplies the bytes for `parse_log`. [CLI](../../../src/incedental/cli.py#L91), [config](../../../src/incedental/config.py#L401) | FLOWING |
 | CLI | Cluster output | `ParseResult.entries` and the validated optional numeric threshold flow into the clusterer. The returned dictionary flows into stdout JSON. [CLI](../../../src/incedental/cli.py#L96) | FLOWING |
-| Parser/models | Partition and grouping | Parsed upstream refs, status, role fields and anchor feed the partition and normalized buckets. [Parser](../../../src/incedental/parser.py#L417), [clustering](../../../src/incedental/cluster.py#L192) | FLOWING |
-| Parsed members | Cluster output values | Sorted anchors feed SHA-256 and order. Parsed dates and heading lines select the newest member. Its version, summary and member evidence feed the rendered fields. [Rendering](../../../src/incedental/cluster.py#L154) | FLOWING |
+| Parser/models | Partition and grouping | Parsed upstream refs, status, role fields and anchor feed the partition and normalized buckets. [Parser](../../../src/incedental/parser.py#L417), [clustering](../../../src/incedental/cluster.py#L223) | FLOWING |
+| Parsed members | Cluster output values | Sorted anchors feed SHA-256 and order. Parsed dates and heading lines select the newest member. Its version, summary and member evidence feed the rendered fields. [Rendering](../../../src/incedental/cluster.py#L185) | FLOWING |
 
 ## Behavioral checks
 
-The refresh verifier reran all 16 approved regression cases at `4269fd3`. Two separate in-memory mutation controls run by the orchestrator each produced eight intended assertion failures. The orchestrator's full gate at the same source exited 0 after 451 pytest cases, Ruff lint and formatting checks, and strict mypy. The refresh verifier removed its scratch directory.
+At `df3f471`, 94 focused pytest cases passed. The direct synthetic parser-to-cluster probes below assert exact membership size and reconcile the emitted anchors with both input entries. Text variants ran in headings and summaries. The orchestrator's full gate exited 0 after 481 pytest cases, Ruff lint and formatting checks, and strict mypy. The verifier removed its pytest scratch directory.
+
+| Reviewed behavior | Observed paired results |
+| --- | --- |
+| Symptom words overlap a checkout name | Repeated `cursor rollback failed` grouped as `[2]`. The same artifact with different symptoms yielded `[1, 1]`. |
+| Checkout path ends in `:42` or `#L42` | Alias-only checkout and repository-relative forms each yielded `[1, 1]`. Prepending repeated symptom text to each checkout form yielded `[2]`. |
+| Explicit prose before a spaced checkout path inside plain quotes or inline code | Matching symptoms yielded `[2]`. Distinct symptoms yielded `[1, 1]` for both delimiters. |
+| Closing wrapper before `in <checkout>` | The wrapped inline-code and unwrapped quoted alias-only inputs both yielded `[1, 1]`. Recurrence text beside the wrapped form yielded `[2]`. |
+| Ordinary quotes in the Artifact field | Equivalent complete double-quoted, single-quoted and bare paths yielded `[2]` in the tested pairings. An unmatched opening quote kept the entries separate with `[1, 1]`. |
+
+The earlier verifier reran all 16 approved regression cases at `4269fd3`. Two separate in-memory mutation controls run by the orchestrator each produced eight intended assertion failures. The orchestrator's full gate at that source exited 0 after 451 pytest cases, Ruff lint and formatting checks, and strict mypy. The earlier verifier removed its scratch directory.
 
 The initial verifier ran 89 focused pytest cases across CLI and grouping contracts. Gap closure at `1be2be78` re-exercised 39 cases for alias handling, surrounding prose, hot-file separation, transitive links, singleton behavior and membership IDs.
 
@@ -108,13 +120,13 @@ All roadmap-mapped requirements have plans. GSD found artifacts for all seven tr
 | Plan statement | Disposition | Evidence |
 | --- | --- | --- |
 | CLUST-01 · Keep incident content local to the cluster command | VERIFIED by the verifier for the shipped command | The configured-input fixture asserts reads of only the profile and log and deliberately trips blocked socket, subprocess, disallowed path and write sentinels. The builtins-open case independently trips the guarded disallowed read. The live branch traces parsed content into local stdout and has no external-service call. [Sentinels](../../../tests/test_cli.py#L428), [CLI branch](../../../src/incedental/cli.py#L91) |
-| CLUST-03 · Keep the age hint as priority and preserve status | VERIFIED by the verifier for the shipped command | The comparison sets a boolean and the exact priority hint. The command only serializes the result. The threshold toggle preserves the log bytes, and the separate write controls trip on deliberate writes. [Rendering](../../../src/incedental/cluster.py#L164), [CLI threshold fixture](../../../tests/test_cli.py#L277) |
+| CLUST-03 · Keep the age hint as priority and preserve status | VERIFIED by the verifier for the shipped command | The comparison sets a boolean and the exact priority hint. The command only serializes the result. The threshold toggle preserves the log bytes, and the separate write controls trip on deliberate writes. [Rendering](../../../src/incedental/cluster.py#L195), [CLI threshold fixture](../../../tests/test_cli.py#L277) |
 
 ## Anti-pattern and test-quality checks
 
 | Location | Finding | Disposition |
 | --- | --- | --- |
-| `src/incedental/cluster.py:24–29,78–110` | The prior bare span consumed the opening quote after `artifact:`. At the current source the quoted branch receives the complete path, and the reproduced false edge is gone. | CLOSED. |
+| `src/incedental/cluster.py:25–30,112–142` | The prior bare span consumed the opening quote after `artifact:`. The quoted branch now receives the complete path, and the reproduced false edge is gone. | CLOSED. |
 | `src/incedental/cli.py:137` | Stub fallback is reachable through commands scoped to later phases. The earlier cluster dispatch returns before it. | INFO. |
 
 The inspected requirement tests assert exact payloads, memberships, hints, IDs, or diagnostic text. The grouping fixture removes the bridge to prove the opposite result. The ID test uses a golden expected value alongside behavior contrasts. No requirement-linked tests were disabled, and no unresolved debt markers appeared in the four changed Python files.
