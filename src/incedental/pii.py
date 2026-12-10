@@ -1,20 +1,92 @@
 """Check local drafts for sensitive paths and credentials."""
 
 import hashlib
+import json
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import asdict, dataclass
+from itertools import chain
+from typing import NoReturn
 
 MAX_PII_BYTES = 16 * 1024 * 1024
 MAX_FINDINGS = 1000
 REDACTED = "<REDACTED>"
 
+_ENCODED_SEP = r"%(?:2f|5c)"
+_URL_SEP = rf"(?:{_ENCODED_SEP}|[/\\])"
+_PRIVATE_SEGMENT = r"""(?!REDACTED(?=$|[/\\\s])|~(?=$|[/\\\s]))[^\s/\\<>"']+"""
+_URL_SEGMENT = (
+    rf"(?!%3c|(?:REDACTED|~)(?=$|{_URL_SEP}|\s))"
+    r"""(?:%(?!2f|5c|20|3c|3e)[0-9a-f]{2}|[^%\s/\\<>"'])+"""
+)
+_URL_ROOT = rf"(?:(?:var{_URL_SEP})?home|users|root)"
+_URL_PATH = (
+    rf"(?:{_ENCODED_SEP}{_URL_ROOT}{_URL_SEP}|[/\\]{_URL_ROOT}{_ENCODED_SEP}"
+    rf"|[/\\]var{_ENCODED_SEP}home{_URL_SEP}){_URL_SEGMENT}"
+)
+
 _BUILTIN_RULES = (
     (
         "builtin:unix-home",
-        re.compile(r"/(?:var/)?home/(?!REDACTED(?:/|$))[^\s/<>\x22']+", re.IGNORECASE),
+        re.compile(
+            rf"(?<![A-Za-z]:)/(?:var/home|home|users|root)/{_PRIVATE_SEGMENT}", re.IGNORECASE
+        ),
     ),
+    (
+        "builtin:windows-home",
+        re.compile(rf"[A-Za-z]:[/\\]users[/\\]{_PRIVATE_SEGMENT}", re.IGNORECASE),
+    ),
+    (
+        "builtin:dash-home",
+        re.compile(
+            r"(?<![\w-])-(?:(?:var-)?home-|users-|root-)(?!redacted(?:-|\b))[\w.-]+",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "builtin:url-home",
+        re.compile(_URL_PATH, re.IGNORECASE),
+    ),
+    ("builtin:github-token", re.compile(r"\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{20,}\b")),
+    ("builtin:api-token", re.compile(r"\bsk-[A-Za-z0-9_-]{20,}(?![\w-])")),
+    ("builtin:aws-access-key", re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b")),
+    ("builtin:bearer-token", re.compile(r"\bBearer[ \t]+[A-Za-z0-9._~+/=-]{16,}", re.IGNORECASE)),
+    ("builtin:private-key", re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----")),
 )
+
+
+class _Pairs(list[tuple[str, object]]):
+    """JSON object members that preserve duplicate names and encounter order."""
+
+
+def _reject_constant(_constant: str) -> NoReturn:
+    raise ValueError
+
+
+def _json_subjects(text: str) -> Iterator[ScanSubject]:
+    try:
+        document: object = json.loads(
+            text, object_pairs_hook=_Pairs, parse_constant=_reject_constant
+        )
+    except (ValueError, RecursionError) as error:
+        raise ScanError("input is not valid JSON", invalid_input=True) from error
+    stack: list[Iterator[object]] = [iter((document,))]
+    ordinal = 0
+    while stack:
+        try:
+            value = next(stack[-1])
+        except StopIteration:
+            stack.pop()
+            continue
+        if isinstance(value, _Pairs):
+            stack.append(chain.from_iterable(value))
+        elif isinstance(value, list):
+            stack.append(iter(value))
+        elif isinstance(value, str):
+            if re.search(r"[\ud800-\udfff]", value):
+                raise ScanError("input contains an invalid Unicode scalar", invalid_input=True)
+            ordinal += 1
+            yield ScanSubject(f"json:{ordinal}", value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,7 +187,10 @@ def scan_input(raw: bytes, suffix: str, profile_patterns: Sequence[str]) -> PiiR
         text = raw.decode("utf-8")
     except UnicodeDecodeError as error:
         raise ScanError("input is not valid UTF-8", invalid_input=True) from error
-    findings = scan_strings((ScanSubject("text", text),), profile_patterns)
+    subjects = (
+        _json_subjects(text) if suffix.lower() == ".json" else iter((ScanSubject("text", text),))
+    )
+    findings = scan_strings(subjects, profile_patterns)
     return PiiResult(f"sha256:{hashlib.sha256(raw).hexdigest()}", findings)
 
 
