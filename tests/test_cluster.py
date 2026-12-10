@@ -10,6 +10,7 @@ from incedental.parser import parse_log
 
 RECURRENCE = "cursor rollback drops checkpoint"
 THIRD_CHECKOUT = "/sample/.worktrees/release-review/src/runner.py"
+SPACED_THIRD_CHECKOUT = "temporary scratch directory/.worktrees/release-review/src/runner.py"
 
 
 def _incident(
@@ -290,7 +291,8 @@ def test_clustering_uses_heading_without_summary(loaded_profile: Profile) -> Non
         f"(`{THIRD_CHECKOUT}`),",
         f"artifact:`{THIRD_CHECKOUT}`",
         "`sample work directory/.worktrees/release-review/src/runner.py`",
-        '"temporary scratch directory/.worktrees/release-review/src/runner.py"',
+        f'"{SPACED_THIRD_CHECKOUT}"',
+        f'artifact:"{SPACED_THIRD_CHECKOUT}"',
         '"/sample directory/.worktrees/release review/src/runner.py".',
         "'src/runner.py' in /sample/.worktrees/release-review.",
         "src/runner.py in /sample/.worktrees/release-review.",
@@ -318,6 +320,7 @@ def test_clustering_shared_third_checkout_alias_is_not_similarity(
         pytest.param(f'"{RECURRENCE} at {THIRD_CHECKOUT}"', id="quoted-prose"),
         pytest.param(f'"{RECURRENCE} at C:{THIRD_CHECKOUT}"', id="quoted-drive-path"),
         pytest.param(f'"{RECURRENCE} at {THIRD_CHECKOUT.lstrip("/")}"', id="quoted-relative-path"),
+        pytest.param(f"'can't retry {THIRD_CHECKOUT}'", id="contraction-in-quoted-prose"),
     ],
 )
 def test_clustering_keeps_words_beside_same_artifact_alias(
@@ -327,6 +330,21 @@ def test_clustering_keeps_words_beside_same_artifact_alias(
         loaded_profile,
         _incident(1, summary, artifact="/sample/.worktrees/first/src/runner.py"),
         _incident(2, summary, artifact="/sample/.worktrees/second/src/runner.py"),
+    )
+    assert _members(groups) == [anchors]
+
+
+@pytest.mark.parametrize("field", ["heading", "summary"])
+def test_clustering_keeps_recurrence_before_a_labelled_quoted_path(
+    loaded_profile: Profile, field: str
+) -> None:
+    text = f'{RECURRENCE} artifact:"{SPACED_THIRD_CHECKOUT}"'
+    summary = text if field == "summary" else None
+    heading = text if field == "heading" else ""
+    anchors, groups = _clusters(
+        loaded_profile,
+        _incident(1, summary, heading=heading, artifact="/sample/.worktrees/first/src/runner.py"),
+        _incident(2, summary, heading=heading, artifact="/sample/.worktrees/second/src/runner.py"),
     )
     assert _members(groups) == [anchors]
 

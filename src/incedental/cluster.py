@@ -24,7 +24,8 @@ _CODE_SPAN = re.compile(r"(?<!`)(?P<ticks>(?>`+))(?P<code>[^\n]+?)(?<!`)(?P=tick
 _TEXT_SPAN = re.compile(
     rf"[([{{<*_~]*(?:{_CODE_SPAN.pattern}|"
     r"""(?P<quote>["'])(?P<quoted>[^\n]+?)(?P=quote)(?=$|[\s)\]}>*_~.,;:!?]))"""
-    r"|(?P<bare>[^\s`]+|`+)"
+    # Leave a quote after label punctuation or a Markdown opener for the quoted branch.
+    r"""|(?P<bare>[^\s`]+?(?=$|[\s`]|(?<=[([{<*_~:=])["'])|`+)"""
 )
 _MARKDOWN_SPAN = re.compile(r"(?P<mark>\*\*|__|~~|\*|_)(?P<path>.+)(?P=mark)")
 _IN_CHECKOUT = re.compile(r"\s+in\s+", re.IGNORECASE)
