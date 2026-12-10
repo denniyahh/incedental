@@ -29,17 +29,29 @@
       "name": "Full locked push gate with both real scanner lanes",
       "status": "done",
       "commit": "c5b91ea"
+    },
+    {
+      "id": 4,
+      "name": "Validate opened PII input and complete independent re-review",
+      "status": "done",
+      "commit": "30b08f3"
+    },
+    {
+      "id": 7,
+      "name": "Publish approved product-only integration PR 24",
+      "status": "done",
+      "commit": "9fd4904"
     }
   ],
   "remaining_tasks": [
     {
-      "id": 4,
-      "name": "Publish the approved planning-free integration scope through a PR to develop",
+      "id": 8,
+      "name": "Merge PR 24 after explicit approval and confirm develop audit",
       "status": "not_started"
     },
     {
       "id": 5,
-      "name": "Refresh stale Phase 01\u201303 verification before starting Phase 5",
+      "name": "Refresh stale Phase 01\u201304 verification before Phase 5",
       "status": "not_started"
     },
     {
@@ -50,20 +62,20 @@
   ],
   "blockers": [
     {
-      "description": "Develop requires a pull request. It lacks Phases 02\u201304 and the requested integration scope is awaiting confirmation.",
+      "description": "The automatic approval review requires explicit confirmation before merging PR 24 into protected develop.",
       "type": "human_action"
     },
     {
-      "description": "GSD reports stale verification for Phases 01\u201303 after later shared source changes.",
+      "description": "GSD reports stale verification for Phases 01\u201304 after shared CLI and input reader edits.",
       "type": "technical",
-      "workaround": "Use execute-phase's verification-only resume route for 01, 02, and 03."
+      "workaround": "Use the verification-only resume route for 01, 02, 03, and 04."
     }
   ],
   "async_jobs": [],
   "human_actions_pending": [
     {
-      "action": "Confirm integration scope for the PR to develop",
-      "context": "Phase 04.1 only or all outstanding Phase 02\u201304.1 product changes",
+      "action": "Approve merging PR 24 into develop",
+      "context": "The product scope was approved and both hosted audits passed",
       "blocking": true
     }
   ],
@@ -85,6 +97,6 @@
     "?? .planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-LEARNINGS.md",
     "?? .planning/phases/03-deterministic-intra-log-deduplication-clustering/MEMORY-RECALL.md"
   ],
-  "next_action": "Resolve integration scope, then reconcile stale prerequisite verification and run $gsd-discuss-phase 05.",
-  "context_notes": "Phase 05 is unplanned. See ROADMAP for GHUB-01\u201303 and write safety. Hosted audit and Dependabot scheduling are pending landing."
+  "next_action": "Resolve the PR 24 merge approval, reconcile stale prerequisite verification, then run $gsd-discuss-phase 05.",
+  "context_notes": "PR 24 head 9fd4904. The full locked suite passed 584 tests and both hosted dependency-audit events passed. Phase 05 remains unplanned."
 }
