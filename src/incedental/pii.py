@@ -6,7 +6,6 @@ import re
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import asdict, dataclass
 from itertools import chain
-from typing import NoReturn
 
 MAX_PII_BYTES = 16 * 1024 * 1024
 MAX_FINDINGS = 1000
@@ -62,14 +61,17 @@ class _Pairs(list[tuple[str, object]]):
     """JSON object members that preserve duplicate names and encounter order."""
 
 
-def _reject_constant(_constant: str) -> NoReturn:
-    raise ValueError
-
-
 def _json_subjects(text: str, *, strict: bool = True) -> Iterator[ScanSubject]:
+    has_nonfinite_constant = False
+
+    def mark_nonfinite_constant(_constant: str) -> None:
+        # Let the parser decide whether the input is a complete document or prose.
+        nonlocal has_nonfinite_constant
+        has_nonfinite_constant = True
+
     try:
         document: object = json.loads(
-            text, object_pairs_hook=_Pairs, parse_constant=_reject_constant
+            text, object_pairs_hook=_Pairs, parse_constant=mark_nonfinite_constant
         )
     except json.JSONDecodeError as error:
         if strict:
@@ -78,6 +80,8 @@ def _json_subjects(text: str, *, strict: bool = True) -> Iterator[ScanSubject]:
         return
     except (ValueError, RecursionError) as error:
         raise ScanError("input is not valid JSON", invalid_input=True) from error
+    if has_nonfinite_constant:
+        raise ScanError("input is not valid JSON", invalid_input=True)
     stack: list[Iterator[object]] = [iter((document,))]
     ordinal = 0
     while stack:
