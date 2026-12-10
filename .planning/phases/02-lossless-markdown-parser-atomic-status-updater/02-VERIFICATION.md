@@ -1,10 +1,10 @@
 ---
 phase: 02-lossless-markdown-parser-atomic-status-updater
-verified: 2026-12-09T21:59:42Z
+verified: 2026-12-10T00:45:11Z
 status: passed
 score: "4/4 roadmap criteria and 62/63 plan truths verified"
 covered_files: [".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-01-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-01-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-02-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-02-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-03-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-03-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-04-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-04-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-05-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-05-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-06-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-06-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-07-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-07-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-08-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-08-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-09-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-09-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-CONTEXT.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-UAT.md", "pyproject.toml", "src/incedental/cli.py", "src/incedental/config.py", "src/incedental/models.py", "src/incedental/parser.py", "tests/conftest.py", "tests/test_apply_status.py", "tests/test_apply_status_conflicts.py", "tests/test_atomic_write.py", "tests/test_cli.py", "tests/test_config_paths.py", "tests/test_config_schema.py", "tests/test_parser_entries.py", "tests/test_parser_fields.py", "tests/test_parser_lines.py", "tests/test_parser_values.py", "tests/test_profile_edge_inputs.py", "tests/test_profile_hardening.py", "tests/test_updates_file.py", "tests/test_write_guards.py"]
-covered_digest: "v4:sha256:c68131c06a26a97797f6c815d25ffe89330fc676fa003ba59993bded0a2f833b"
+covered_digest: "v4:sha256:c1382e478bfe6f840bae50829cda7f142249c85109239787bcae7170397cd248"
 behavior_unverified: 0
 overrides_applied: 0
 decision_coverage:
@@ -24,7 +24,13 @@ re_verification:
 
 Users can losslessly parse append-only Markdown incident logs into versioned JSON and atomically update targeted Status lines while preserving untouched prose, symlinks and file modes.
 
-Source checked at `ccd4cda1659555157b103735b58ea5df21d54c9f`. This re-verification keeps the accepted December 6 UAT and evaluates the review fixes on synthetic inputs. The operator approved the current field boundaries on December 9, 2026, and the D-19 amendment records that choice. The four roadmap success criteria passed their synthetic cases.
+The prior source check at `ccd4cda1659555157b103735b58ea5df21d54c9f` kept the accepted December 6 UAT and evaluated the review fixes on synthetic inputs. The operator approved the current field boundaries on December 9, 2026, and the D-19 amendment records that choice. The four roadmap success criteria passed their synthetic cases.
+
+## Verification refresh
+
+Passed at `94643369deb138e9f4d89fc444118a645360fe50`. The covered source and test delta from `ccd4cda` is the shared CLI and its tests. The source change adds the cluster branch. `parse` still calls the same bounded reader, parser and JSON renderer, and `apply-status` dispatch and implementation match the audited revision. The only context change records the D-19 amendment already addressed in the prior verification. The completed UAT is unchanged.
+
+Five focused CLI routing tests and four focused update tests passed. An independent module run preserved the exact shared-label diagnostic below, then reached the missing-log error when the profile labels were corrected. With a valid synthetic CRLF log, it parsed a versioned payload, previewed a Status diff without changing the log bytes, inode or mtime, wrote the targeted line through a symlink while preserving mode and CRLF, and rejected replay with `cas_mismatch`. The orchestrator's full gate at `9464336` exited 0 after 451 tests, Ruff lint and format checks, and strict mypy. Verification scratch directories were removed.
 
 ## Observable Truths
 

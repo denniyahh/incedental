@@ -1,6 +1,6 @@
 ---
 phase: 01-project-scaffold-shared-models-profile-config
-verified: 2026-12-09T21:09:31Z
+verified: 2026-12-10T00:45:11Z
 status: passed
 score: 12/12 grouped must-haves verified
 covered_files:
@@ -42,7 +42,7 @@ covered_files:
   - tests/test_profile_edge_inputs.py
   - tests/test_profile_hardening.py
   - uv.lock
-covered_digest: "v4:sha256:3b5962684c309a6a798208ea3dd567ac3700819e3363e1a23f4140421b33c5d5"
+covered_digest: "v4:sha256:00ef9339f2130dbc57463eb43338dc072d3e1c061bc01edfd2c9c129c7cc37f3"
 behavior_unverified: 0
 overrides_applied: 0
 re_verification:
@@ -59,7 +59,13 @@ re_verification:
 
 **Goal:** Establish the zero-dependency Python 3.15+ package, shared models, and validated JSON profile loader.
 
-**Status:** Passed on the Phase 02 code at `0603108`. Ruff lint and format, strict mypy, and all 357 tests passed on Python 3.15.2.
+**Status** Passed at `94643369deb138e9f4d89fc444118a645360fe50`. The prior pass at `0603108` recorded 357 tests, Ruff lint and format, and strict mypy on Python 3.15.2.
+
+## Verification refresh
+
+GSD identified `src/incedental/cli.py` and `tests/test_cli.py` as changed since the prior pass. The CLI diff imports the clusterer and routes `cluster` through the bounded parser. Both entry points still load and validate the profile before dispatch. The covered profile loader, shared models, package metadata and dedicated profile and packaging tests match `0603108`. The requirements update changes only Phase 03 completion markers.
+
+Five focused CLI routing tests passed, covering both entry points, malformed profiles, invalid UTF-8 logs and a shared-label validation error. An independent module run against an absent synthetic log produced exit 2 with the exact profile diagnostic for duplicate labels and exit 1 with the log-read diagnostic after correcting only the labels. The orchestrator's full gate at `9464336` exited 0 after 451 tests, Ruff lint and format checks, and strict mypy. Verification scratch directories were removed.
 
 ## Observable truths
 
