@@ -140,6 +140,7 @@ None yet.
 | 261204-row | Fix phase-1 external review defects in config.py and cli.py | 2026-12-04 | 0e1f4aa | [261204-row-fix-phase-1-external-review-defects-in-c](./quick/261204-row-fix-phase-1-external-review-defects-in-c/) |
 | 261210-l23 | Address scanner review findings | 2026-12-10 | 99d55b0 | [261210-l23-address-scanner-review-findings](./quick/261210-l23-address-scanner-review-findings/) |
 | 261210-lx5 | Require regular PII input at open | 2026-12-10 | 30b08f3 | [261210-lx5-require-regular-pii-input-at-open](./quick/261210-lx5-require-regular-pii-input-at-open/) |
+| 261210-n2e | Scan Markdown prose containing nonfinite tokens | 2026-12-10 | 073d257 | [261210-n2e-scan-markdown-prose-containing-nonfinite](./quick/261210-n2e-scan-markdown-prose-containing-nonfinite/) |
 
 ### Roadmap Evolution
 
