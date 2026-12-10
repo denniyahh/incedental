@@ -164,6 +164,32 @@ def test_clustering_requires_both_score_thresholds(
     assert _members(groups) == ([anchors] if joins else [[anchors[0]], [anchors[1]]])
 
 
+@pytest.mark.parametrize("checkout", ["neutral", "cursor-rollback"])
+def test_clustering_keeps_symptom_words_shared_with_checkout_name(
+    loaded_profile: Profile, checkout: str
+) -> None:
+    summary = "cursor rollback failed"
+    anchors, groups = _clusters(
+        loaded_profile,
+        _incident(1, summary, artifact=f"/sample/.worktrees/{checkout}/src/runner.py"),
+        _incident(2, summary),
+    )
+    assert _members(groups) == [anchors]
+
+
+@pytest.mark.parametrize(("summary", "joins"), [("phase deadlock", True), ("20 1", False)])
+def test_clustering_uses_the_literal_phase_artifact_tokens(
+    loaded_profile: Profile, summary: str, joins: bool
+) -> None:
+    artifact = ".planning/phases/20.1-writer/20.1-02-PLAN.md"
+    anchors, groups = _clusters(
+        loaded_profile,
+        _incident(1, summary, artifact=artifact),
+        _incident(2, summary, artifact=artifact),
+    )
+    assert _members(groups) == ([anchors] if joins else [[anchors[0]], [anchors[1]]])
+
+
 @pytest.mark.parametrize(
     ("left", "right", "key"),
     [

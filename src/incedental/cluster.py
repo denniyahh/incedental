@@ -43,25 +43,28 @@ def _normalize_key(value: str | None) -> str | None:
     return " ".join(_fold(value or "").replace("\\", "/").split()) or None
 
 
-def _artifact_key(value: str | None) -> str | None:
+def _artifact_path(value: str | None) -> str | None:
     key = _normalize_key(value)
     if key is None:
         return None
     if suffix := _WORKTREE_SUFFIX.fullmatch(key):
         # Prefer an explicit checkout root, then the last separator before a relative checkout.
         key = suffix["rooted"] or suffix["relative"]
-    key = _WORKTREE_PREFIX.sub("", key).removeprefix("./")
-    return (
-        _PHASE_PLAN.sub(r".planning/phases/{phase}-\g<slug>/{phase}-\g<slot>-plan.md", key) or None
-    )
+    return _WORKTREE_PREFIX.sub("", key).removeprefix("./") or None
 
 
-def _artifact_field_key(value: str | None) -> str | None:
+def _artifact_key(path: str | None) -> str | None:
+    if path is None:
+        return None
+    return _PHASE_PLAN.sub(r".planning/phases/{phase}-\g<slug>/{phase}-\g<slot>-plan.md", path)
+
+
+def _artifact_field_path(value: str | None) -> str | None:
     text = (value or "").strip()
     if not text.startswith("`"):
-        return _artifact_key(text)
+        return _artifact_path(text)
     if (code := _CODE_SPAN.match(text)) and code.end() == len(text):
-        return _artifact_key(code["code"])
+        return _artifact_path(code["code"])
     # Preserve delimiters in partial or composite spans.
     return _normalize_key(text)
 
@@ -88,7 +91,9 @@ def _mask_artifact_mentions(text: str, artifact_key: str, *, scan_delimited: boo
             if suffix and _CHECKOUT_PATH.fullmatch(_normalize_key(_span_text(suffix)) or ""):
                 path = f"{path} in {_span_text(suffix)}"
                 end = suffix.end()
-        matches_path = ("/" in path or "\\" in path) and _artifact_key(path) == artifact_key
+        matches_path = ("/" in path or "\\" in path) and _artifact_key(
+            _artifact_path(path)
+        ) == artifact_key
         if scan_delimited and (delimited := span["code"] or span["quoted"]) is not None:
             first_segment = delimited.replace("\\", "/").partition("/")[0]
             # Spaces alone can belong to the directory. Look inside a matching quote
@@ -114,10 +119,9 @@ def _incident_tokens(entry: IncidentEntry, artifact_key: str) -> set[str]:
     heading = entry.heading.removeprefix(entry.date)
     summary = entry.fields[FieldRole.SUMMARY] or ""
     text = " ".join(_mask_artifact_mentions(part, artifact_key) for part in (heading, summary))
-    key_text = " ".join(
-        entry.fields[role] or "" for role in (FieldRole.COMPONENT, FieldRole.ARTIFACT)
-    )
-    return set(_TOKEN.findall(_fold(text))) - set(_TOKEN.findall(_fold(key_text)))
+    component = _normalize_key(entry.fields[FieldRole.COMPONENT]) or ""
+    path = _artifact_field_path(entry.fields[FieldRole.ARTIFACT]) or ""
+    return set(_TOKEN.findall(_fold(text))) - set(_TOKEN.findall(f"{component} {path}"))
 
 
 def _connected_groups(entries: list[IncidentEntry], artifact_key: str) -> list[list[IncidentEntry]]:
@@ -210,7 +214,7 @@ def cluster_output(
         elif entry.status_kind == StatusKind.OPEN:
             open_unlinked += 1
             component = _normalize_key(entry.fields[FieldRole.COMPONENT])
-            artifact = _artifact_field_key(entry.fields[FieldRole.ARTIFACT])
+            artifact = _artifact_key(_artifact_field_path(entry.fields[FieldRole.ARTIFACT]))
             if component is None or artifact is None:
                 groups.append(([entry], (component, artifact)))
             else:
