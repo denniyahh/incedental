@@ -7,6 +7,7 @@ import io
 import json
 import os
 import socket
+import stat
 import subprocess
 import sys
 from collections.abc import Callable
@@ -698,6 +699,36 @@ def test_pii_check_cannot_read_path(
     result = capsys.readouterr()
     assert result.out == ""
     assert result.err == "incedental: pii-check: cannot read a regular input file\n"
+
+
+@pytest.mark.parametrize("mode", [stat.S_IFREG, stat.S_IFIFO])
+def test_pii_check_validates_opened_descriptor(
+    valid_profile_path: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    mode: int,
+) -> None:
+    target = tmp_path / "draft.md"
+    target.write_text("clean draft", encoding="utf-8")
+    fstat = os.fstat
+
+    def descriptor_status(descriptor: int) -> os.stat_result:
+        return os.stat_result((mode, *fstat(descriptor)[1:]))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fstat", descriptor_status)
+        status = main(["--config", str(valid_profile_path), "pii-check", str(target)])
+
+    result = capsys.readouterr()
+    if mode == stat.S_IFREG:
+        assert status == 0
+        assert json.loads(result.out)["passed"] is True
+        assert result.err == ""
+    else:
+        assert status == 1
+        assert result.out == ""
+        assert result.err == "incedental: pii-check: cannot read a regular input file\n"
 
 
 def test_pii_check_rejects_non_utf8(
