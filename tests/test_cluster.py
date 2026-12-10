@@ -11,6 +11,12 @@ from incedental.parser import parse_log
 RECURRENCE = "cursor rollback drops checkpoint"
 THIRD_CHECKOUT = "/sample/.worktrees/release-review/src/runner.py"
 SPACED_THIRD_CHECKOUT = "temporary scratch directory/.worktrees/release-review/src/runner.py"
+DELIMITED_CHECKOUT_MENTIONS = (
+    pytest.param(f'"{SPACED_THIRD_CHECKOUT}"', id="quote-standalone"),
+    pytest.param(f'artifact:"{SPACED_THIRD_CHECKOUT}"', id="quote-after-label"),
+    pytest.param(f"`{SPACED_THIRD_CHECKOUT}`", id="code-standalone"),
+    pytest.param(f"artifact:`{SPACED_THIRD_CHECKOUT}`", id="code-after-label"),
+)
 
 
 def _incident(
@@ -289,10 +295,7 @@ def test_clustering_uses_heading_without_summary(loaded_profile: Profile) -> Non
     [
         THIRD_CHECKOUT,
         f"(`{THIRD_CHECKOUT}`),",
-        f"artifact:`{THIRD_CHECKOUT}`",
-        "`sample work directory/.worktrees/release-review/src/runner.py`",
-        f'"{SPACED_THIRD_CHECKOUT}"',
-        f'artifact:"{SPACED_THIRD_CHECKOUT}"',
+        *DELIMITED_CHECKOUT_MENTIONS,
         '"/sample directory/.worktrees/release review/src/runner.py".',
         "'src/runner.py' in /sample/.worktrees/release-review.",
         "src/runner.py in /sample/.worktrees/release-review.",
@@ -335,10 +338,11 @@ def test_clustering_keeps_words_beside_same_artifact_alias(
 
 
 @pytest.mark.parametrize("field", ["heading", "summary"])
-def test_clustering_keeps_recurrence_before_a_labelled_quoted_path(
-    loaded_profile: Profile, field: str
+@pytest.mark.parametrize("mention", DELIMITED_CHECKOUT_MENTIONS)
+def test_clustering_keeps_recurrence_beside_a_delimited_path(
+    loaded_profile: Profile, field: str, mention: str
 ) -> None:
-    text = f'{RECURRENCE} artifact:"{SPACED_THIRD_CHECKOUT}"'
+    text = f"{RECURRENCE} {mention}"
     summary = text if field == "summary" else None
     heading = text if field == "heading" else ""
     anchors, groups = _clusters(
@@ -346,7 +350,7 @@ def test_clustering_keeps_recurrence_before_a_labelled_quoted_path(
         _incident(1, summary, heading=heading, artifact="/sample/.worktrees/first/src/runner.py"),
         _incident(2, summary, heading=heading, artifact="/sample/.worktrees/second/src/runner.py"),
     )
-    assert _members(groups) == [anchors]
+    assert _members(groups) == [anchors], "genuine recurrence beside an alias must group"
 
 
 @pytest.mark.parametrize("quote", ['"{} {}"', '"{}" {}'], ids=["quoted-prose", "quoted-path"])
