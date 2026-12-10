@@ -289,6 +289,7 @@ def test_clustering_uses_heading_without_summary(loaded_profile: Profile) -> Non
         THIRD_CHECKOUT,
         f"(`{THIRD_CHECKOUT}`),",
         f"artifact:`{THIRD_CHECKOUT}`",
+        "`sample work directory/.worktrees/release-review/src/runner.py`",
         '"/sample directory/.worktrees/release review/src/runner.py".',
         "'src/runner.py' in /sample/.worktrees/release-review.",
         "src/runner.py in /sample/.worktrees/release-review.",
@@ -311,8 +312,12 @@ def test_clustering_shared_third_checkout_alias_is_not_similarity(
 
 @pytest.mark.parametrize(
     "summary",
-    [f"{RECURRENCE} `{THIRD_CHECKOUT}`", f'"{RECURRENCE} at {THIRD_CHECKOUT}"'],
-    ids=["quoted-path", "quoted-prose"],
+    [
+        pytest.param(f"{RECURRENCE} `{THIRD_CHECKOUT}`", id="quoted-path"),
+        pytest.param(f'"{RECURRENCE} at {THIRD_CHECKOUT}"', id="quoted-prose"),
+        pytest.param(f'"{RECURRENCE} at C:{THIRD_CHECKOUT}"', id="quoted-drive-path"),
+        pytest.param(f'"{RECURRENCE} at {THIRD_CHECKOUT.lstrip("/")}"', id="quoted-relative-path"),
+    ],
 )
 def test_clustering_keeps_words_beside_same_artifact_alias(
     loaded_profile: Profile, summary: str

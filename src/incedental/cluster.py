@@ -86,16 +86,21 @@ def _mask_artifact_mentions(text: str, artifact_key: str, *, scan_delimited: boo
             if suffix and _CHECKOUT_PATH.fullmatch(_normalize_key(_span_text(suffix)) or ""):
                 path = f"{path} in {_span_text(suffix)}"
                 end = suffix.end()
-        if ("/" in path or "\\" in path) and _artifact_key(path) == artifact_key:
+        matches_path = ("/" in path or "\\" in path) and _artifact_key(path) == artifact_key
+        if scan_delimited and (delimited := span["code"] or span["quoted"]) is not None:
+            first_segment = delimited.replace("\\", "/").partition("/")[0]
+            # An ordinary quote may start with prose before a relative or drive path.
+            ambiguous_quote = span["quoted"] is not None and len(first_segment.split()) > 1
+            if not matches_path or ambiguous_quote:
+                masked = _mask_artifact_mentions(delimited, artifact_key, scan_delimited=False)
+                if masked != delimited:
+                    group = "code" if span["code"] is not None else "quoted"
+                    parts.extend((text[copied_until : span.start(group)], masked))
+                    copied_until = span.end(group)
+                    continue
+        if matches_path:
             parts.append(text[copied_until : span.start()])
             copied_until = end
-        elif scan_delimited and (delimited := span["code"] or span["quoted"]) is not None:
-            # A delimited phrase can contain a path alongside recurrence text.
-            masked = _mask_artifact_mentions(delimited, artifact_key, scan_delimited=False)
-            if masked != delimited:
-                group = "code" if span["code"] is not None else "quoted"
-                parts.extend((text[copied_until : span.start(group)], masked))
-                copied_until = span.end(group)
     parts.append(text[copied_until:])
     return " ".join(parts)
 
