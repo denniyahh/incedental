@@ -1,5 +1,6 @@
 """CLI contract: entry points, subcommand stubs, exit codes and stderr format."""
 
+import builtins
 import errno
 import hashlib
 import io
@@ -424,12 +425,14 @@ def test_cluster_reads_locally_and_preserves_log(
     assert log_path.read_bytes() != data
 
 
+@pytest.mark.parametrize("probe_builtin", [False, True], ids=["configured-inputs", "builtin-open"])
 def test_cluster_opens_only_configured_inputs_and_starts_no_external_work(
     write_log: Callable[[bytes], Path],
     valid_profile_path: Path,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
+    probe_builtin: bool,
 ) -> None:
     scratch = tmp_path / "artifact.txt"
     scratch.write_bytes(b"synthetic artifact")
@@ -451,7 +454,7 @@ def test_cluster_opens_only_configured_inputs_and_starts_no_external_work(
         opened.add(path)
         return descriptor
 
-    def guard_io_open(
+    def guard_file_open(
         file: Path | int,
         mode: str = "r",
         buffering: int = -1,
@@ -461,9 +464,9 @@ def test_cluster_opens_only_configured_inputs_and_starts_no_external_work(
         closefd: bool = True,
     ) -> IO[str] | IO[bytes]:
         if mode not in {"r", "rb"}:
-            raise AssertionError("io.open blocked write")
+            raise AssertionError("file open blocked write")
         if file not in allowed and file not in descriptors:
-            raise AssertionError("io.open blocked unconfigured path")
+            raise AssertionError("file open blocked unconfigured path")
         if mode == "rb":
             return buffered_open(file, "rb", buffering, closefd=closefd)
         return buffered_open(file, "r", buffering, encoding, errors, newline, closefd)
@@ -476,16 +479,25 @@ def test_cluster_opens_only_configured_inputs_and_starts_no_external_work(
 
     with monkeypatch.context() as guards:
         guards.setattr(os, "open", guard_os_open)
-        guards.setattr(io, "open", guard_io_open)
+        guards.setattr(io, "open", guard_file_open)
+        guards.setattr(builtins, "open", guard_file_open)
         guards.setattr(subprocess, "Popen", guard_subprocess)
         guards.setattr(socket, "socket", guard_socket)
+        if probe_builtin:
+            guarded_builtin_open = builtins.open
+            with (
+                pytest.raises(AssertionError, match=r"^file open blocked unconfigured path$"),
+                guarded_builtin_open(scratch, "rb"),
+            ):
+                pass
+            return
         assert main(["--config", str(valid_profile_path), "cluster"]) == 0
         assert opened == allowed
-        with pytest.raises(AssertionError, match=r"^io\.open blocked write$"), log_path.open("a"):
+        with pytest.raises(AssertionError, match=r"^file open blocked write$"), log_path.open("a"):
             pass
         guarded_io_open = io.open
         with (
-            pytest.raises(AssertionError, match=r"^io\.open blocked unconfigured path$"),
+            pytest.raises(AssertionError, match=r"^file open blocked unconfigured path$"),
             guarded_io_open(scratch),
         ):
             pass
