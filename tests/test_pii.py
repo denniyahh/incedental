@@ -30,6 +30,20 @@ def test_pii_decodes_escaped_fork_body() -> None:
     assert [finding.rule_id for finding in result.findings] == ["builtin:unix-home"]
 
 
+def test_pii_complete_json_verdict_is_filename_independent() -> None:
+    payload = rb'{"title":"\u002fhome\u002fexample-user\u002fwork"}'
+    redacted = rb'{"title":"\u002fhome\u002f<REDACTED>\u002fwork"}'
+    expected = scan_input(payload, ".json", ())
+    assert [finding.rule_id for finding in expected.findings] == ["builtin:unix-home"]
+    assert scan_input(payload, ".md", ()) == expected
+    assert not scan_input(redacted, ".md", ()).findings
+
+
+def test_pii_non_json_draft_remains_raw_text() -> None:
+    payload = b"[context] /home/example-user/work"
+    assert [finding.location for finding in scan_input(payload, ".md", ()).findings] == ["text"]
+
+
 @pytest.mark.parametrize("text", ["~/project", "/var/home/<REDACTED>/project", ""])
 def test_pii_plain_redacted_draft_passes(text: str) -> None:
     assert scan_strings((ScanSubject("text", text),), ()) == ()
@@ -57,8 +71,13 @@ def test_pii_empty_matching_profile_rule_is_rejected() -> None:
         ("unix-home", "/var/home/private-user/project", "/var/home/<REDACTED>/project"),
         ("unix-home", "/Users/private-user/project", "/Users/<REDACTED>/project"),
         ("unix-home", "/root/private-project", "/root/<REDACTED>"),
+        ("unix-home", "file:/home/example-user/work", "file:/home/<REDACTED>/work"),
+        ("unix-home", "host:/root/example-project", "host:/root/<REDACTED>"),
+        ("unix-home", "path:/Users/example-user/work", "path:/Users/<REDACTED>/work"),
         ("windows-home", r"C:\Users\private-user\work", r"C:\Users\<REDACTED>\work"),
         ("windows-home", "C:/Users/private-user/work", "C:/Users/<REDACTED>/work"),
+        ("windows-home", r"C:\\Users\\example-user\\work", r"C:\\Users\\<REDACTED>\\work"),
+        ("windows-home", r"note-C:\Users\example-user\work", r"note-C:\Users\<REDACTED>\work"),
         ("dash-home", "-var-home-private-user-work", "-var-home-REDACTED-work"),
         ("dash-home", "-Users-private-user-work", "-Users-REDACTED-work"),
         ("url-home", "%2fvar%2Fhome%2fprivate-user%2Fwork", "%2Fhome%2F%3CREDACTED%3E%2Fwork"),

@@ -24,17 +24,20 @@ _URL_PATH = (
     rf"(?:{_ENCODED_SEP}{_URL_ROOT}{_URL_SEP}|[/\\]{_URL_ROOT}{_ENCODED_SEP}"
     rf"|[/\\]var{_ENCODED_SEP}home{_URL_SEP}){_URL_SEGMENT}"
 )
+_WINDOWS_SEP = r"(?:/|\\+)"
+_UNIX_ROOT = r"(?:/(?:var/home|home|root)/|(?:(?<![A-Za-z]:)|(?<=\w[A-Za-z]:))/users/)"
 
 _BUILTIN_RULES = (
     (
         "builtin:unix-home",
-        re.compile(
-            rf"(?<![A-Za-z]:)/(?:var/home|home|users|root)/{_PRIVATE_SEGMENT}", re.IGNORECASE
-        ),
+        re.compile(rf"{_UNIX_ROOT}{_PRIVATE_SEGMENT}", re.IGNORECASE),
     ),
     (
         "builtin:windows-home",
-        re.compile(rf"[A-Za-z]:[/\\]users[/\\]{_PRIVATE_SEGMENT}", re.IGNORECASE),
+        re.compile(
+            rf"(?<!\w)[A-Za-z]:{_WINDOWS_SEP}users{_WINDOWS_SEP}{_PRIVATE_SEGMENT}",
+            re.IGNORECASE,
+        ),
     ),
     (
         "builtin:dash-home",
@@ -63,11 +66,16 @@ def _reject_constant(_constant: str) -> NoReturn:
     raise ValueError
 
 
-def _json_subjects(text: str) -> Iterator[ScanSubject]:
+def _json_subjects(text: str, *, strict: bool = True) -> Iterator[ScanSubject]:
     try:
         document: object = json.loads(
             text, object_pairs_hook=_Pairs, parse_constant=_reject_constant
         )
+    except json.JSONDecodeError as error:
+        if strict:
+            raise ScanError("input is not valid JSON", invalid_input=True) from error
+        yield ScanSubject("text", text)
+        return
     except (ValueError, RecursionError) as error:
         raise ScanError("input is not valid JSON", invalid_input=True) from error
     stack: list[Iterator[object]] = [iter((document,))]
@@ -187,9 +195,12 @@ def scan_input(raw: bytes, suffix: str, profile_patterns: Sequence[str]) -> PiiR
         text = raw.decode("utf-8")
     except UnicodeDecodeError as error:
         raise ScanError("input is not valid UTF-8", invalid_input=True) from error
-    subjects = (
-        _json_subjects(text) if suffix.lower() == ".json" else iter((ScanSubject("text", text),))
-    )
+    if suffix.lower() == ".json":
+        subjects = _json_subjects(text)
+    elif text.lstrip().startswith(("{", "[", '"')):
+        subjects = _json_subjects(text, strict=False)
+    else:
+        subjects = iter((ScanSubject("text", text),))
     findings = scan_strings(subjects, profile_patterns)
     return PiiResult(f"sha256:{hashlib.sha256(raw).hexdigest()}", findings)
 
