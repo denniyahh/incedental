@@ -158,7 +158,15 @@ Plans:
   1. User can run `incedental check-fork-mirrors --upstream-numbers <csv>` to query `fork_repo` via `gh` across all states with pagination/high-limit and digit-bounded `#NNN` matching to detect existing mirrors idempotently, or cleanly skip when `fork_repo` is omitted.
   2. User can run `incedental execute --plan <approved-plan.json>` in dry-run mode (default) to run pre-flight `pii-check` across all outbound fields and preview planned `CREATE_NEW`, `ADD_EVIDENCE`, `LINK_ONLY`, fork-mirror, and `apply-status` actions with zero GitHub or file mutations.
   3. Passing `--write` to `execute` unconditionally re-runs pre-flight `pii-check`, passes bodies safely via `--body-file -` (`shell=False`), creates/comments upstream issues and idempotent fork mirrors with configured `fork_labels`, and checkpoints `apply-status --write` per cluster so partial failures do not duplicate issues on retry.
-**Plans**: TBD
+**Plans**: 3 plans
+**Wave 1**
+- [ ] 05-01-PLAN.md — Approved-plan preflight and recoverable LINK_ONLY checkpoints
+
+**Wave 2** *(blocked on Wave 1 completion)*
+- [ ] 05-02-PLAN.md — Recoverable upstream creates and evidence comments
+
+**Wave 3** *(blocked on Wave 2 completion)*
+- [ ] 05-03-PLAN.md — Paginated fork mirror detection, execution, and producer contract
 
 ### Phase 6: Portable 5-Stage Agent Skill & First Target Validation
 **Goal**: Users can run the complete portable 5-stage incident-triage workflow through an AI agent skill and verify end-to-end read-only safety against the real `gsd-core` incident log and fork mirrors.
@@ -182,5 +190,5 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 04.1 → 5 → 6
 | 3. Deterministic Intra-Log Deduplication & Clustering | 3/3 | Complete    | 2026-12-09 |
 | 4. Issue Template Renderer & Fail-Closed PII Guard | 4/4 | Complete    | 2026-12-10 |
 | 04.1. Supply-chain scanning | 3/3 | Complete | 2026-12-10 |
-| 5. GitHub CLI Wrapper, Plan Executor & Unified CLI | 0/TBD | Not started | - |
+| 5. GitHub CLI Wrapper, Plan Executor & Unified CLI | 0/3 | Planned | - |
 | 6. Portable 5-Stage Agent Skill & First Target Validation | 0/TBD | Not started | - |
