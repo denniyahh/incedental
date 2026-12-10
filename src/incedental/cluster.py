@@ -13,8 +13,9 @@ SCHEMA_VERSION = 1
 _CHECKOUT = r"\.worktrees/ ?[^/\s][^/]*"
 _CHECKOUT_PATH = re.compile(rf"(?:/|[^/\s][^/]*(?<!\s)/)*?{_CHECKOUT}")
 _WORKTREE_PREFIX = re.compile(rf"^{_CHECKOUT_PATH.pattern}/")
+_PATH_ROOT = r"(?:/|[a-z]:/|\.\.?/)"
 _WORKTREE_SUFFIX = re.compile(
-    rf"^(?:(?P<rooted>.+) in (?:/|[a-z]:/|\.\.?/)|(?P<relative>.+) in ){_CHECKOUT_PATH.pattern}$"
+    rf"^(?:(?P<rooted>.+) in {_PATH_ROOT}|(?P<relative>.+) in ){_CHECKOUT_PATH.pattern}$"
 )
 _PHASE_PLAN = re.compile(
     r"^\.planning/phases/(?P<phase>[0-9]+(?:\.[0-9]+)*)-(?P<slug>[^/]+)/"
@@ -30,7 +31,7 @@ _TEXT_SPAN = re.compile(
 _MARKDOWN_SPAN = re.compile(r"(?P<mark>\*\*|__|~~|\*|_)(?P<path>.+)(?P=mark)")
 _IN_CHECKOUT = re.compile(r"\s+in\s+", re.IGNORECASE)
 _LINE_POSITION = re.compile(r"(?::[0-9]+|#l[0-9]+)$")
-_PROSE_PATH_BOUNDARY = re.compile(r"\s+(?:at\s+\S|[a-z]:$|\.\.?$)", re.IGNORECASE)
+_PROSE_PATH_BOUNDARY = re.compile(rf"\s+(?:at\s+|(?={_PATH_ROOT}))", re.IGNORECASE)
 _TOKEN = re.compile(r"[^\W_]+")
 
 type _Group = tuple[list[IncidentEntry], tuple[str | None, str | None]]
@@ -90,6 +91,23 @@ def _is_artifact_mention(path: str, artifact_key: str) -> bool:
     )
 
 
+def _leading_prose(text: str, artifact_key: str, whole_path_matches: bool) -> str | None:
+    path_text = text.replace("\\", "/")
+    first_slash = path_text.find("/")
+    boundary = _PROSE_PATH_BOUNDARY.search(path_text, 0, first_slash + 1)
+    if boundary is None or not _is_artifact_mention(path_text[boundary.end() :], artifact_key):
+        return None
+    prose = text[: boundary.start()]
+    # A single word before " at " can belong to an unrooted directory, as in "work at home".
+    if (
+        whole_path_matches
+        and not re.match(_PATH_ROOT, path_text[boundary.end() :], re.IGNORECASE)
+        and len(set(_TOKEN.findall(_fold(prose)))) < 2
+    ):
+        return None
+    return prose
+
+
 def _mask_artifact_mentions(text: str, artifact_key: str, *, scan_delimited: bool = True) -> str:
     parts: list[str] = []
     copied_until = 0
@@ -105,16 +123,14 @@ def _mask_artifact_mentions(text: str, artifact_key: str, *, scan_delimited: boo
                 end = suffix.end()
         matches_path = _is_artifact_mention(path, artifact_key)
         if scan_delimited and (delimited := span["code"] or span["quoted"]) is not None:
-            first_segment = delimited.replace("\\", "/").partition("/")[0]
-            # Spaces alone can belong to the directory. Look inside a matching quote
-            # only at an explicit separator such as " at " or a drive prefix.
-            prose_boundary = span["quoted"] is not None and _PROSE_PATH_BOUNDARY.search(
-                first_segment
-            )
-            if not matches_path or prose_boundary:
+            group = "code" if span["code"] is not None else "quoted"
+            if (prose := _leading_prose(delimited, artifact_key, matches_path)) is not None:
+                parts.extend((text[copied_until : span.start(group)], prose))
+                copied_until = end
+                continue
+            if not matches_path:
                 masked = _mask_artifact_mentions(delimited, artifact_key, scan_delimited=False)
                 if masked != delimited:
-                    group = "code" if span["code"] is not None else "quoted"
                     parts.extend((text[copied_until : span.start(group)], masked))
                     copied_until = span.end(group)
                     continue

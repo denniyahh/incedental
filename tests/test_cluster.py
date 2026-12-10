@@ -327,6 +327,7 @@ def test_clustering_uses_heading_without_summary(loaded_profile: Profile) -> Non
         "src/runner.py#L42",
         f"(`{THIRD_CHECKOUT}`),",
         *DELIMITED_CHECKOUT_MENTIONS,
+        '"work at home/.worktrees/release-review/src/runner.py"',
         '"/sample directory/.worktrees/release review/src/runner.py".',
         "'src/runner.py' in /sample/.worktrees/release-review.",
         "src/runner.py in /sample/.worktrees/release-review.",
@@ -353,7 +354,9 @@ def test_clustering_shared_third_checkout_alias_is_not_similarity(
         pytest.param(f"{RECURRENCE} `{THIRD_CHECKOUT}`", id="quoted-path"),
         pytest.param(f'"{RECURRENCE} at {THIRD_CHECKOUT}"', id="quoted-prose"),
         pytest.param(f'"{RECURRENCE} at C:{THIRD_CHECKOUT}"', id="quoted-drive-path"),
+        pytest.param(f"`{RECURRENCE} at C:{THIRD_CHECKOUT}`", id="code-span-with-drive-path"),
         pytest.param(f'"{RECURRENCE} at {THIRD_CHECKOUT.lstrip("/")}"', id="quoted-relative-path"),
+        pytest.param(f'"{RECURRENCE} at {SPACED_THIRD_CHECKOUT}"', id="quoted-spaced-path"),
         pytest.param(f"'can't retry {THIRD_CHECKOUT}'", id="contraction-in-quoted-prose"),
         pytest.param(f"disk overflow {THIRD_CHECKOUT}:42", id="file-and-line-with-symptoms"),
     ],
@@ -393,6 +396,19 @@ def test_clustering_ignores_alias_beside_distinct_quoted_words(
         loaded_profile,
         _incident(1, quote.format(THIRD_CHECKOUT, "blocked")),
         _incident(2, quote.format(THIRD_CHECKOUT, "delayed")),
+    )
+    assert _members(groups) == [[anchors[0]], [anchors[1]]]
+
+
+@pytest.mark.parametrize("directory", ["directory", "temporary scratch directory"])
+def test_clustering_ignores_checkout_directory_after_distinct_prose(
+    loaded_profile: Profile, directory: str
+) -> None:
+    path = f"{directory}/.worktrees/release-review/src/runner.py"
+    anchors, groups = _clusters(
+        loaded_profile,
+        _incident(1, f'"alpha at {path}"'),
+        _incident(2, f'"beta at {path}"'),
     )
     assert _members(groups) == [[anchors[0]], [anchors[1]]]
 
