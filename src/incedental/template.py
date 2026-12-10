@@ -14,7 +14,7 @@ _TOP_LEVEL = frozenset(
     {"name", "description", "title", "labels", "assignees", "type", "projects", "body"}
 )
 _SCALAR_LIST = re.compile(r"""\s*("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^,]+?)\s*(,|$)""")
-_COMMENT = re.compile(r""""(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|(?:^|(?<=\s))\#.*$""")
+_QUOTED = re.compile(r""""(?:[^"\\]|\\.)*"|'(?:[^']|'')*'""")
 _KEY = re.compile(r"([a-zA-Z_][a-zA-Z0-9_-]*):(?:[ ](.*)|$)")
 _NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 _ID = re.compile(r"[a-zA-Z0-9_-]+")
@@ -106,9 +106,31 @@ def _scalar(text: str) -> _Value:
 
 
 def _without_comment(line: str) -> str:
-    for match in _COMMENT.finditer(line):
-        if match[0].startswith("#"):
-            return line[: match.start()].rstrip()
+    item = line.lstrip(" ").removeprefix("- ")
+    start = len(line) - len(item)
+    if (match := _KEY.fullmatch(item)) is not None and match[2] is not None:
+        start += match.start(2)
+    index = start
+    while index < len(line) and line[index] == " ":
+        index += 1
+    flow = line[index : index + 1] == "["
+    if flow:
+        index += 1
+    at_start = True
+    while index < len(line):
+        char = line[index]
+        if char == "#" and (index == start or line[index - 1].isspace()):
+            return line[:index].rstrip()
+        if char in {"'", '"'} and at_start:
+            quoted = _QUOTED.match(line, index)
+            if quoted is None:
+                raise _UnsupportedForm
+            index = quoted.end()
+            at_start = False
+            continue
+        if not char.isspace():
+            at_start = flow and char == ","
+        index += 1
     return line.rstrip()
 
 

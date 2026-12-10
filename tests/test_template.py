@@ -27,6 +27,25 @@ def test_render_template_input_section(loaded_profile: Profile) -> None:
     assert result.markdown_scaffold == "### Version\n"
 
 
+@pytest.mark.parametrize(
+    ("scalar", "label"),
+    [
+        ("It's broken # project's explanatory comment", "It's broken"),
+        ("What broke # explanatory comment", "What broke"),
+        ('"What broke # label text" # explanatory comment', "What broke # label text"),
+        ("'It''s broken # label text' # explanatory comment", "It's broken # label text"),
+    ],
+)
+def test_render_template_comments_after_label(
+    loaded_profile: Profile, scalar: str, label: str
+) -> None:
+    _write_template(loaded_profile, INPUT_FORM.replace("label: Version", f"label: {scalar}"))
+    result = render_template(loaded_profile)
+    assert not result.fallback_used
+    assert result.sections[0].label == label
+    assert result.markdown_scaffold == f"### {label}\n"
+
+
 def test_render_template_unsupported_field_uses_complete_fallback(loaded_profile: Profile) -> None:
     _write_template(
         loaded_profile,
