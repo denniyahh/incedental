@@ -3,11 +3,11 @@ gsd_state_version: "1.0"
 current_phase: "04.1"
 current_phase_name: "Supply-chain scanning: gitleaks pre-commit, pip-audit on push/PR and weekly, grouped weekly Dependabot for github-actions, each scanner proven with a planted control"
 status: planning
-stopped_at: Paused after verified Phase 04; Phase 04.1 discussion is next
-last_updated: "2026-12-10T17:41:40.672Z"
+stopped_at: Phase 04.1 context gathered
+last_updated: "2026-12-10T18:44:34.364Z"
 last_activity: 2026-12-10
 last_activity_desc: Phase 04 complete, transitioned to Phase 04.1
-state_head: 5c03ce87eff53b4315175a618b3481c0ee661ff5
+state_head: 8e9fdb2d20207bccf538fcba99d4708e556a23d3
 progress:
   total_phases: 7
   completed_phases: 4
@@ -148,6 +148,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-10T17:14:59.503Z
-Stopped at: Paused after verified Phase 04; Phase 04.1 discussion is next
-Resume file: None
+Last session: 2026-12-10T18:44:33.374Z
+Stopped at: Phase 04.1 context gathered
+Resume file: .planning/phases/04.1-supply-chain-scanning-gitleaks-pre-commit-pip-audit-on-push/04.1-CONTEXT.md
