@@ -664,6 +664,68 @@ def test_pii_check_home_path_hit_from_module(valid_profile_path: Path, tmp_path:
     assert result.stderr == ""
 
 
+def test_render_template_reports_configured_fallback(
+    valid_profile_path: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "checkout").mkdir()
+    assert main(["--config", str(valid_profile_path), "render-template"]) == 0
+    result = capsys.readouterr()
+    assert json.loads(result.out)["fallback_reason"] == "missing"
+    assert result.err == "incedental: template: using standard scaffold (missing)\n"
+
+
+@pytest.mark.parametrize("payload", [b"~/project", b"/var/home/<REDACTED>/project", b""])
+def test_pii_check_clean_draft_from_console(
+    valid_profile_path: Path, tmp_path: Path, payload: bytes
+) -> None:
+    draft = tmp_path / "draft.md"
+    draft.write_bytes(payload)
+    console = Path(sys.executable).with_name("incedental")
+    result = _run([str(console), "--config", str(valid_profile_path), "pii-check", str(draft)])
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["passed"] is True
+    assert result.stderr == ""
+
+
+@pytest.mark.parametrize("directory", [False, True])
+def test_pii_check_cannot_read_path(
+    valid_profile_path: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], directory: bool
+) -> None:
+    target = tmp_path / "private-target"
+    if directory:
+        target.mkdir()
+    assert main(["--config", str(valid_profile_path), "pii-check", str(target)]) == 1
+    result = capsys.readouterr()
+    assert result.out == ""
+    assert result.err == "incedental: pii-check: cannot read a regular input file\n"
+
+
+def test_pii_check_rejects_non_utf8(
+    valid_profile_path: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    target = tmp_path / "draft.md"
+    target.write_bytes(b"\xff")
+    assert main(["--config", str(valid_profile_path), "pii-check", str(target)]) == 2
+    result = capsys.readouterr()
+    assert result.out == ""
+    assert result.err == "incedental: pii-check: input is not valid UTF-8\n"
+
+
+def test_pii_check_help_does_not_read_profile(tmp_path: Path) -> None:
+    result = _run(
+        [sys.executable, "-m", "incedental", "--config", str(tmp_path), "pii-check", "--help"]
+    )
+    assert result.returncode == 0
+    assert "FILE" in result.stdout
+    assert result.stderr == ""
+
+
+def test_pii_check_requires_file(valid_profile_path: Path) -> None:
+    with pytest.raises(SystemExit) as error:
+        main(["--config", str(valid_profile_path), "pii-check"])
+    assert error.value.code == 1
+
+
 @pytest.mark.parametrize(
     "name",
     [
@@ -688,6 +750,8 @@ def test_stub_not_reached_when_profile_is_malformed(
     argv = ["--config", str(path), name]
     if name == "apply-status":
         argv += ["--updates", str(tmp_path / "updates.json")]
+    if name == "pii-check":
+        argv.append(str(tmp_path / "draft.md"))
     assert main(argv) == 2
     assert "not implemented yet" not in capsys.readouterr().err
 

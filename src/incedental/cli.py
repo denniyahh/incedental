@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import stat
 import sys
 import unicodedata
 from collections.abc import Sequence
@@ -24,6 +25,7 @@ from incedental.parser import (
     parse_output,
     read_input,
 )
+from incedental.pii import MAX_PII_BYTES, ScanError, pii_output, scan_input
 from incedental.template import TemplateError, render_template, template_output
 
 SUBCOMMANDS: tuple[str, ...] = (
@@ -64,6 +66,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--config", required=True, metavar="PATH")
     subparsers = parser.add_subparsers(dest="command", required=True)
     commands = {name: subparsers.add_parser(name, color=False) for name in SUBCOMMANDS}
+    commands["pii-check"].add_argument("file", metavar="FILE")
     commands["apply-status"].add_argument("--updates", required=True, metavar="PATH")
     commands["apply-status"].add_argument("--write", action="store_true")
     return parser
@@ -130,8 +133,33 @@ def _run_render_template(profile: Profile) -> int:
     except TemplateError as error:
         sys.stderr.write(f"incedental: template: {_escaped(str(error))}\n")
         return ExitCode.RUNTIME
+    if result.fallback_used and result.template_source is not None:
+        sys.stderr.write(
+            f"incedental: template: using standard scaffold ({result.fallback_reason})\n"
+        )
     sys.stdout.write(json.dumps(template_output(result), ensure_ascii=True) + "\n")
     return ExitCode.OK
+
+
+def _run_pii_check(profile: Profile, path: str) -> int:
+    target = Path(path)
+    try:
+        if not stat.S_ISREG(target.stat().st_mode):
+            raise InputReadError("expected a regular file")
+        raw = read_input(target, MAX_PII_BYTES)
+        result = scan_input(raw, target.suffix, profile.pii_patterns)
+    except OSError, InputReadError, ValueError:
+        sys.stderr.write("incedental: pii-check: cannot read a regular input file\n")
+        return ExitCode.RUNTIME
+    except InputError:
+        sys.stderr.write("incedental: pii-check: input exceeds the size limit\n")
+        return ExitCode.VALIDATION
+    except ScanError as error:
+        message = _escaped(str(error)) if error.invalid_input else "scanner could not complete"
+        sys.stderr.write(f"incedental: pii-check: {message}\n")
+        return ExitCode.VALIDATION if error.invalid_input else ExitCode.RUNTIME
+    sys.stdout.write(json.dumps(pii_output(result), ensure_ascii=True) + "\n")
+    return ExitCode.VALIDATION if result.findings else ExitCode.OK
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -140,6 +168,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         profile = load_profile(Path(args.config))
     except (ProfileError, ProfileReadError) as error:
+        if args.command == "pii-check":
+            read_failed = isinstance(error, ProfileReadError)
+            message = "cannot read profile" if read_failed else "invalid profile"
+            sys.stderr.write(f"incedental: pii-check: {message}\n")
+            return ExitCode.RUNTIME if read_failed else ExitCode.VALIDATION
         return _report_profile_failure(args.config, error)
     if args.command in {"parse", "cluster"}:
         return _run_parse(profile, cluster=args.command == "cluster")
@@ -147,5 +180,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_apply_status(profile, args.updates, write=args.write)
     if args.command == "render-template":
         return _run_render_template(profile)
+    if args.command == "pii-check":
+        return _run_pii_check(profile, args.file)
     sys.stderr.write(f"incedental: {args.command}: not implemented yet\n")
     return ExitCode.RUNTIME
