@@ -131,13 +131,24 @@ Plans:
 
 ### Phase 04.1: Supply-chain scanning: gitleaks pre-commit, pip-audit on push/PR and weekly, grouped weekly Dependabot for github-actions, each scanner proven with a planted control (INSERTED)
 
-**Goal:** [Urgent work - to be planned]
+**Goal:** Add staged secret scanning, a complete advisory audit of locked Python dependencies, and grouped GitHub Actions dependency updates.
 **Requirements**: TBD
+
+Phase decisions D-01 through D-05 define acceptance.
 **Depends on:** Phase 4
-**Plans:** 0 plans
+**Success Criteria**
+  1. The repository hook rejects a staged synthetic secret without logging it and accepts a clean control. Standard and custom hook setup preserve existing hooks.
+  2. The push, pull request and weekly audit covers the complete runtime, development and transitive lock set. A confirmed advisory is reported and an incomplete audit fails. Isolated controls verify both outcomes.
+  3. Dependabot is configured to group weekly GitHub Actions updates. Fresh GitHub API evidence confirms alerts enabled and push protection, secret scanning and automatic security-fix settings preserved.
+**Plans:** 0/3 plans complete
 
 Plans:
-- [ ] TBD (run /gsd-plan-phase 04.1 to break down)
+**Wave 1**
+- [ ] 04.1-01-PLAN.md — Staged Gitleaks hook and activation controls
+- [ ] 04.1-02-PLAN.md — Locked pip-audit workflow and failure controls
+
+**Wave 2** *(blocked on Wave 1 completion)*
+- [ ] 04.1-03-PLAN.md — Grouped GitHub Actions updates and alert settings
 
 ### Phase 5: GitHub CLI Wrapper, Plan Executor & Unified CLI
 **Goal**: Users can idempotently detect existing personal-fork mirrors, preview full triage execution plans in dry-run mode, and safely execute approved upstream and fork-mirror actions with per-cluster log checkpointing.
