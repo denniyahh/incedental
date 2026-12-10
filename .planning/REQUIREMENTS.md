@@ -22,9 +22,9 @@ Requirements for initial release. Each maps to roadmap phases.
 
 ### Deterministic Clustering
 
-- [ ] **CLUST-01**: User can run `incedental cluster` to separate entries already citing an `upstream_repo#NNN` URL from genuinely un-triaged `open` entries at zero LLM cost
-- [ ] **CLUST-02**: Clusterer deterministically groups un-triaged `open` entries by normalized `(component, artifact)` and stdlib lexical similarity (Union-Find) into stable cluster IDs
-- [ ] **CLUST-03**: Clusterer tags clusters whose newest entry predates `min_version_for_active` (using numeric semver comparison) for prioritized `fixed-on-base` verification
+- [x] **CLUST-01**: User can run `incedental cluster` to separate entries already citing an `upstream_repo#NNN` URL from genuinely un-triaged `open` entries at zero LLM cost
+- [x] **CLUST-02**: Clusterer deterministically groups un-triaged `open` entries by normalized `(component, artifact)` and stdlib lexical similarity (Union-Find) into stable cluster IDs
+- [x] **CLUST-03**: Clusterer tags clusters whose newest entry predates `min_version_for_active` (using numeric semver comparison) for prioritized `fixed-on-base` verification
 
 ### Template Rendering & PII Guard
 
@@ -88,9 +88,9 @@ Which phases cover which requirements. Updated during roadmap creation.
 | PARSE-02 | Phase 2 | Complete |
 | PARSE-03 | Phase 2 | Complete |
 | PARSE-04 | Phase 2 | Complete |
-| CLUST-01 | Phase 3 | Pending |
-| CLUST-02 | Phase 3 | Pending |
-| CLUST-03 | Phase 3 | Pending |
+| CLUST-01 | Phase 3 | Complete |
+| CLUST-02 | Phase 3 | Complete |
+| CLUST-03 | Phase 3 | Complete |
 | SAFE-01 | Phase 4 | Pending |
 | SAFE-02 | Phase 4 | Pending |
 | SAFE-03 | Phase 4 | Pending |

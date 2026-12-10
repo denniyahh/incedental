@@ -10,7 +10,7 @@ created: "2026-12-09"
 
 # Phase 03 Security
 
-The audit covers the eight numbered plan threats at source revision `63e1d14` and the shared dependency risk.
+The audit covers the eight numbered plan threats at source revision `1be2be7` and the shared dependency risk.
 
 ## Trust Boundaries
 
@@ -29,7 +29,7 @@ The audit covers the eight numbered plan threats at source revision `63e1d14` an
 | T-03-03 | High | Mitigate | Closed | The CLI tests preserve the synthetic log's bytes and metadata and exercise deliberate subprocess and socket sentinel calls. |
 | T-03-04 | Medium | Mitigate | Closed | Partitioning consumes parser-scoped `upstream_refs`. Matching and foreign references are covered in the CLI partition case. |
 | T-03-05 | Medium | Mitigate | Closed | The CLI uses ASCII-escaped JSON and preserves the parser's diagnostic routing and escaping. CLI fixtures exercise control characters in source text. |
-| T-03-06 | Medium | Mitigate | Open below threshold | Paired review fixtures passed. Goal verification found a false merge when a quoted alias immediately follows a label. |
+| T-03-06 | Medium | Mitigate | Closed | A quoted alias immediately after a label contributes no shared lexical evidence. The independent CLI review confirmed path-only separation and genuine recurrence. |
 | T-03-07 | Medium | Mitigate | Closed | Token sets are computed once per bucket member. Pair scoring iterates within complete-key buckets and unions qualifying pairs without storing an edge list. |
 | T-03-08 | Medium | Mitigate | Closed | Tests cover numeric comparison, missing inputs, and newest-entry date and position. The priority value is serialized as a local hint. |
 | T-03-SC | Low | Accept | Closed | The plans retain existing locked test tooling and stdlib-only runtime. The manifest and lockfile are unchanged from the phase base. |
@@ -40,7 +40,7 @@ T-03-SC retains the existing dependency risk documented in the phase plans. Proj
 
 ## Sign-Off
 
-Seven planned mitigations were traced to current source or passing synthetic tests. No high-severity threat remains open in the Phase 03 register. T-03-06 remains open at medium severity and blocks the Phase 03 clustering goal under `03-VERIFICATION.md`.
+All eight planned mitigations were traced to current source or passing synthetic tests. No blocking threat remains in the Phase 03 register.
 
 ## Security Audit 2026-12-10
 
@@ -57,3 +57,11 @@ Seven planned mitigations were traced to current source or passing synthetic tes
 | Threats found | 9 |
 | Closed | 8 |
 | Open | 1 |
+
+## Security Audit 2026-12-10
+
+| Metric | Count |
+|---|---|
+| Threats found | 9 |
+| Closed | 9 |
+| Open | 0 |

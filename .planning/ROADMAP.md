@@ -14,7 +14,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 
 - [x] **Phase 1: Project Scaffold, Shared Models & Profile Config** - Zero-dependency Python 3.15+ `uv` package, typed domain models, and fail-fast JSON profile loader (completed 2026-12-04)
 - [x] **Phase 2: Lossless Markdown Parser & Atomic Status Updater** - Fenced-block-safe markdown log parser and CAS-guarded atomic `Status:` line updater with dry-run diff preview (completed 2026-12-09)
-- [ ] **Phase 3: Deterministic Intra-Log Deduplication & Clustering** - Zero-LLM-cost partitioning of pre-linked vs open entries, artifact/similarity clustering, and semver recency tagging
+- [x] **Phase 3: Deterministic Intra-Log Deduplication & Clustering** - Zero-LLM-cost partitioning of pre-linked vs open entries, artifact/similarity clustering, and semver recency tagging (completed 2026-12-09)
 - [ ] **Phase 4: Issue Template Renderer & Fail-Closed PII Guard** - Stdlib YAML-subset GitHub Issue Form renderer, layered fail-closed PII scanner, and negative-control test suite
 - [ ] **Phase 04.1: Supply-chain scanning: gitleaks pre-commit, pip-audit on push/PR and weekly, grouped weekly Dependabot for github-actions, each scanner proven with a planted control**
 - [ ] **Phase 5: GitHub CLI Wrapper, Plan Executor & Unified CLI** - Idempotent fork-mirror detection, dry-run/write plan execution with dual-gate PII checks, and per-cluster checkpointing
@@ -105,7 +105,7 @@ Plans:
   1. User can run `incedental cluster` to partition entries citing an `upstream_repo#NNN` URL separately from genuinely un-triaged `open` entries without invoking any LLM or network call.
   2. Un-triaged `open` entries are deterministically grouped into stable cluster IDs by normalized `(component, artifact)` and stdlib lexical similarity (Union-Find) without collapsing unrelated bugs on hot shared files.
   3. Clusters whose newest entry predates `min_version_for_active` (using numeric semver comparison) are explicitly tagged for prioritized `fixed-on-base` verification.
-**Plans**: 3/3 plans executed
+**Plans**: 3/3 plans complete
 **Wave 1**
 - [x] 03-01-PLAN.md
 
@@ -164,7 +164,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6
 |-------|----------------|--------|-----------|
 | 1. Project Scaffold, Shared Models & Profile Config | 9/9 | Complete    | 2026-12-09 |
 | 2. Lossless Markdown Parser & Atomic Status Updater | 9/9 | Complete    | 2026-12-09 |
-| 3. Deterministic Intra-Log Deduplication & Clustering | 3/3 | In Progress | - |
+| 3. Deterministic Intra-Log Deduplication & Clustering | 3/3 | Complete    | 2026-12-09 |
 | 4. Issue Template Renderer & Fail-Closed PII Guard | 0/TBD | Not started | - |
 | 5. GitHub CLI Wrapper, Plan Executor & Unified CLI | 0/TBD | Not started | - |
 | 6. Portable 5-Stage Agent Skill & First Target Validation | 0/TBD | Not started | - |
