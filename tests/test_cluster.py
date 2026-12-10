@@ -320,6 +320,11 @@ def test_clustering_uses_heading_without_summary(loaded_profile: Profile) -> Non
     "mention",
     [
         THIRD_CHECKOUT,
+        f"{THIRD_CHECKOUT}:42",
+        f"{THIRD_CHECKOUT}#L42",
+        f"C:{THIRD_CHECKOUT}:42",
+        "src/runner.py:42",
+        "src/runner.py#L42",
         f"(`{THIRD_CHECKOUT}`),",
         *DELIMITED_CHECKOUT_MENTIONS,
         '"/sample directory/.worktrees/release review/src/runner.py".',
@@ -350,6 +355,7 @@ def test_clustering_shared_third_checkout_alias_is_not_similarity(
         pytest.param(f'"{RECURRENCE} at C:{THIRD_CHECKOUT}"', id="quoted-drive-path"),
         pytest.param(f'"{RECURRENCE} at {THIRD_CHECKOUT.lstrip("/")}"', id="quoted-relative-path"),
         pytest.param(f"'can't retry {THIRD_CHECKOUT}'", id="contraction-in-quoted-prose"),
+        pytest.param(f"disk overflow {THIRD_CHECKOUT}:42", id="file-and-line-with-symptoms"),
     ],
 )
 def test_clustering_keeps_words_beside_same_artifact_alias(
@@ -391,7 +397,15 @@ def test_clustering_ignores_alias_beside_distinct_quoted_words(
     assert _members(groups) == [[anchors[0]], [anchors[1]]]
 
 
-@pytest.mark.parametrize("mention", [f"`{THIRD_CHECKOUT}.backup`", f"{THIRD_CHECKOUT}_"])
+@pytest.mark.parametrize(
+    "mention",
+    [
+        f"`{THIRD_CHECKOUT}.backup`",
+        f"{THIRD_CHECKOUT}_",
+        f"{THIRD_CHECKOUT}.backup:42",
+        f"{THIRD_CHECKOUT}_#L42",
+    ],
+)
 def test_clustering_keeps_words_in_distinct_path_mention(
     loaded_profile: Profile, mention: str
 ) -> None:

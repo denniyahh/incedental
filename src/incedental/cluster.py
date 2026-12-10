@@ -29,6 +29,7 @@ _TEXT_SPAN = re.compile(
 )
 _MARKDOWN_SPAN = re.compile(r"(?P<mark>\*\*|__|~~|\*|_)(?P<path>.+)(?P=mark)")
 _IN_CHECKOUT = re.compile(r"\s+in\s+", re.IGNORECASE)
+_LINE_POSITION = re.compile(r"(?::[0-9]+|#l[0-9]+)$")
 _PROSE_PATH_BOUNDARY = re.compile(r"\s+(?:at\s+\S|[a-z]:$|\.\.?$)", re.IGNORECASE)
 _TOKEN = re.compile(r"[^\W_]+")
 
@@ -78,6 +79,17 @@ def _span_text(span: re.Match[str]) -> str:
     return path
 
 
+def _is_artifact_mention(path: str, artifact_key: str) -> bool:
+    if "/" not in path and "\\" not in path:
+        return False
+    if (normalized := _artifact_path(path)) is None:
+        return False
+    return _artifact_key(normalized) == artifact_key or (
+        (position := _LINE_POSITION.search(normalized)) is not None
+        and _artifact_key(normalized[: position.start()]) == artifact_key
+    )
+
+
 def _mask_artifact_mentions(text: str, artifact_key: str, *, scan_delimited: bool = True) -> str:
     parts: list[str] = []
     copied_until = 0
@@ -91,9 +103,7 @@ def _mask_artifact_mentions(text: str, artifact_key: str, *, scan_delimited: boo
             if suffix and _CHECKOUT_PATH.fullmatch(_normalize_key(_span_text(suffix)) or ""):
                 path = f"{path} in {_span_text(suffix)}"
                 end = suffix.end()
-        matches_path = ("/" in path or "\\" in path) and _artifact_key(
-            _artifact_path(path)
-        ) == artifact_key
+        matches_path = _is_artifact_mention(path, artifact_key)
         if scan_delimited and (delimited := span["code"] or span["quoted"]) is not None:
             first_segment = delimited.replace("\\", "/").partition("/")[0]
             # Spaces alone can belong to the directory. Look inside a matching quote
