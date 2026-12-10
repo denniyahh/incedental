@@ -279,6 +279,7 @@ def test_clustering_uses_heading_without_summary(loaded_profile: Profile) -> Non
     [
         THIRD_CHECKOUT,
         f"(`{THIRD_CHECKOUT}`),",
+        f"artifact:`{THIRD_CHECKOUT}`",
         '"/sample directory/.worktrees/release review/src/runner.py".',
         "'src/runner.py' in /sample/.worktrees/release-review.",
         "src/runner.py in /sample/.worktrees/release-review.",
@@ -299,19 +300,32 @@ def test_clustering_shared_third_checkout_alias_is_not_similarity(
     )
 
 
-def test_clustering_keeps_words_beside_same_artifact_alias(loaded_profile: Profile) -> None:
+@pytest.mark.parametrize(
+    "summary",
+    [f"{RECURRENCE} `{THIRD_CHECKOUT}`", f'"{RECURRENCE} at {THIRD_CHECKOUT}"'],
+    ids=["quoted-path", "quoted-prose"],
+)
+def test_clustering_keeps_words_beside_same_artifact_alias(
+    loaded_profile: Profile, summary: str
+) -> None:
     anchors, groups = _clusters(
         loaded_profile,
-        _incident(
-            1, f"{RECURRENCE} `{THIRD_CHECKOUT}`", artifact="/sample/.worktrees/first/src/runner.py"
-        ),
-        _incident(
-            2,
-            f"{RECURRENCE} `{THIRD_CHECKOUT}`",
-            artifact="/sample/.worktrees/second/src/runner.py",
-        ),
+        _incident(1, summary, artifact="/sample/.worktrees/first/src/runner.py"),
+        _incident(2, summary, artifact="/sample/.worktrees/second/src/runner.py"),
     )
     assert _members(groups) == [anchors]
+
+
+@pytest.mark.parametrize("quote", ['"{} {}"', '"{}" {}'], ids=["quoted-prose", "quoted-path"])
+def test_clustering_ignores_alias_beside_distinct_quoted_words(
+    loaded_profile: Profile, quote: str
+) -> None:
+    anchors, groups = _clusters(
+        loaded_profile,
+        _incident(1, quote.format(THIRD_CHECKOUT, "blocked")),
+        _incident(2, quote.format(THIRD_CHECKOUT, "delayed")),
+    )
+    assert _members(groups) == [[anchors[0]], [anchors[1]]]
 
 
 @pytest.mark.parametrize("mention", [f"`{THIRD_CHECKOUT}.backup`", f"{THIRD_CHECKOUT}_"])

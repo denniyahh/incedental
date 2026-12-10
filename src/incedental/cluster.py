@@ -11,8 +11,8 @@ from incedental.models import FieldRole, IncidentEntry, StatusKind
 
 SCHEMA_VERSION = 1
 _CHECKOUT = r"\.worktrees/ ?[^/\s][^/]*"
-_WORKTREE_PREFIX = re.compile(rf"^(?:.*?/)?{_CHECKOUT}/")
-_CHECKOUT_PATH = re.compile(rf"(?:/|[^/\s][^/]*?(?<!\s)/)*{_CHECKOUT}")
+_CHECKOUT_PATH = re.compile(rf"(?:/|[^/\s][^/]*(?<!\s)/)*?{_CHECKOUT}")
+_WORKTREE_PREFIX = re.compile(rf"^{_CHECKOUT_PATH.pattern}/")
 _WORKTREE_SUFFIX = re.compile(
     rf"^(?:(?P<rooted>.+) in (?:/|[a-z]:/|\.\.?/)|(?P<relative>.+) in ){_CHECKOUT_PATH.pattern}$"
 )
@@ -20,9 +20,11 @@ _PHASE_PLAN = re.compile(
     r"^\.planning/phases/(?P<phase>[0-9]+(?:\.[0-9]+)*)-(?P<slug>[^/]+)/"
     r"(?P=phase)-(?P<slot>[0-9]+)-plan\.md$"
 )
+_CODE_SPAN = r"(?<!`)(?P<ticks>(?>`+))(?P<code>[^\n]+?)(?<!`)(?P=ticks)(?!`)"
 _TEXT_SPAN = re.compile(
-    r"""[([{<*_~]*(?P<quote>(?>`+)|["'])(?P<quoted>[^\n]+?)(?P=quote)(?=$|[\s)\]}>*_~.,;:!?])"""
-    r"|(?P<bare>\S+)"
+    rf"[([{{<*_~]*(?:{_CODE_SPAN}|"
+    r"""(?P<quote>["'])(?P<quoted>[^\n]+?)(?P=quote)(?=$|[\s)\]}>*_~.,;:!?]))"""
+    r"|(?P<bare>[^\s`]+|`+)"
 )
 _MARKDOWN_SPAN = re.compile(r"(?P<mark>\*\*|__|~~|\*|_)(?P<path>.+)(?P=mark)")
 _IN_CHECKOUT = re.compile(r"\s+in\s+", re.IGNORECASE)
@@ -53,7 +55,7 @@ def _artifact_key(value: str | None) -> str | None:
 
 
 def _span_text(span: re.Match[str]) -> str:
-    if (quoted := span["quoted"]) is not None:
+    if (quoted := span["code"] or span["quoted"]) is not None:
         return quoted
     path = span["bare"].lstrip("([{<").rstrip(")]}>.,;:!?")
     if markup := _MARKDOWN_SPAN.fullmatch(path):
@@ -61,7 +63,7 @@ def _span_text(span: re.Match[str]) -> str:
     return path
 
 
-def _mask_artifact_mentions(text: str, artifact_key: str) -> str:
+def _mask_artifact_mentions(text: str, artifact_key: str, *, scan_delimited: bool = True) -> str:
     parts: list[str] = []
     copied_until = 0
     for span in _TEXT_SPAN.finditer(text):
@@ -77,6 +79,13 @@ def _mask_artifact_mentions(text: str, artifact_key: str) -> str:
         if ("/" in path or "\\" in path) and _artifact_key(path) == artifact_key:
             parts.append(text[copied_until : span.start()])
             copied_until = end
+        elif scan_delimited and (delimited := span["code"] or span["quoted"]) is not None:
+            # A delimited phrase can contain a path alongside recurrence text.
+            masked = _mask_artifact_mentions(delimited, artifact_key, scan_delimited=False)
+            if masked != delimited:
+                group = "code" if span["code"] is not None else "quoted"
+                parts.extend((text[copied_until : span.start(group)], masked))
+                copied_until = span.end(group)
     parts.append(text[copied_until:])
     return " ".join(parts)
 
