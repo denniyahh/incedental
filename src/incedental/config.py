@@ -7,7 +7,7 @@ import sys
 import warnings
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import MappingProxyType
 from typing import NoReturn
 
@@ -178,6 +178,34 @@ def _check_field_roles(value: object, path: str, problems: list[str]) -> None:
     )
 
 
+def _check_label_matchable(value: object, path: str, problems: list[str]) -> None:
+    """Reject labels that cannot appear on a UTF-8 log field line."""
+    if not isinstance(value, str):
+        return
+    if "*" in value or "\n" in value:
+        problems.append(f'{path}: label must not contain "*" or a newline')
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        problems.append(f"{path}: label must be encodable as UTF-8")
+
+
+def _check_shared_labels(value: object, path: str, problems: list[str]) -> None:
+    """Reject a label claimed by two or more roles, naming the roles in ``FieldRole`` order."""
+    if not isinstance(value, dict):
+        return
+    claims: dict[str, list[str]] = {}
+    for role in FieldRole:
+        label = value.get(role.value)
+        if isinstance(label, str) and label:
+            claims.setdefault(label, []).append(role.value)
+    problems.extend(
+        f'{path}: roles {", ".join(roles)} share the label "{label}"'
+        for label, roles in claims.items()
+        if len(roles) > 1
+    )
+
+
 def _check_repo(value: object, path: str, problems: list[str]) -> None:
     if not isinstance(value, str) or not value:
         return
@@ -240,7 +268,11 @@ _VALUE_CHECKS: dict[str, _Checker] = {
     "upstream_repo": _all_of(_check_string, _check_repo),
     "local_checkout": _check_string,
     "base_ref": _check_string,
-    "fields": _all_of(_object_checker(_check_string), _check_field_roles),
+    "fields": _all_of(
+        _object_checker(_all_of(_check_string, _check_label_matchable)),
+        _check_field_roles,
+        _check_shared_labels,
+    ),
     "fork_repo": _all_of(_check_string_or_null, _check_repo),
     "issue_template": _check_string,
     "fork_labels": _object_checker(_check_string_array),
@@ -260,24 +292,22 @@ def _unusable_in_path(value: str) -> bool:
     return False
 
 
-def _home_is_root() -> bool:
-    """Whether ~ expands to a filesystem root, as it does when HOME is set but empty."""
-    home = Path("~").expanduser()
-    return home == Path(home.anchor)
-
-
 def _absolute_path(value: str, key: str, problems: list[str]) -> Path | None:
     """Expand a leading ``~`` and normalise ``value``; it must then be absolute (D-15).
 
     The filesystem is not touched: each subcommand checks the paths it reads (D-09).
     """
     # Only a leading ~ expands: Path("./~/x") drops the "./" and would expand otherwise.
+    starts_with_tilde = value.startswith("~")
+    current_user_tilde = value == "~" or value.startswith("~/")
+    # An empty POSIX HOME expands to root. An explicit HOME="/" is valid.
+    empty_home = os.name == "posix" and current_user_tilde and os.environ.get("HOME") == ""
     try:
-        expanded = Path(value).expanduser() if value.startswith("~") else Path(value)
+        expanded = Path(value).expanduser() if starts_with_tilde else Path(value)
     # ValueError: the ~user name holds a NUL byte or a character the filesystem cannot encode.
     except RuntimeError, ValueError:
         expanded = None
-    if expanded is None or (PurePath(value).parts[0] == "~" and _home_is_root()):
+    if expanded is None or empty_home:
         problems.append(f"{key}: cannot expand ~ to a home directory")
         return None
     if not expanded.is_absolute():
@@ -298,8 +328,7 @@ def _template_escapes(value: str) -> bool:
     # A root or drive under either path flavour escapes: "\\x" and "C:x" are not absolute on
     # Windows, yet joining them replaces the checkout's root or drive.
     return (
-        value.startswith("~")
-        or bool(PurePosixPath(value).anchor or PureWindowsPath(value).anchor)
+        bool(PurePosixPath(value).anchor or PureWindowsPath(value).anchor)
         or relative in (os.curdir, os.pardir)
         or relative.startswith(os.pardir + os.sep)
     )
@@ -319,6 +348,8 @@ def _path_values(document: _ProfileObject, problems: list[str]) -> dict[str, Pat
     if isinstance(template, str) and template:
         if _unusable_in_path(template):
             problems.append(f"issue_template: {UNUSABLE_PATH_PROBLEM}")
+        elif template.startswith("~"):
+            problems.append("issue_template: must not start with ~")
         elif _template_escapes(template):
             problems.append(TEMPLATE_PROBLEM)
         elif checkout is not None:
@@ -355,13 +386,16 @@ def _reject_constant(name: str) -> NoReturn:
     raise ProfileError((f"{ROOT_PATH}: {name} is not valid JSON",))
 
 
-def _read_capped(path: Path) -> bytes:
-    """Read at most ``MAX_PROFILE_BYTES + 1`` bytes; a named pipe with no writer reads empty."""
+def _read_capped(path: Path, cap: int) -> bytes:
+    """Read at most ``cap + 1`` bytes; a named pipe with no writer reads empty."""
     descriptor = os.open(path, os.O_RDONLY | NONBLOCKING_OPEN)
-    with os.fdopen(descriptor, "rb") as handle:
-        if NONBLOCKING_OPEN:
-            os.set_blocking(descriptor, True)
-        return handle.read(MAX_PROFILE_BYTES + 1)
+    try:
+        with os.fdopen(descriptor, "rb", closefd=False) as handle:
+            if NONBLOCKING_OPEN:
+                os.set_blocking(descriptor, True)
+            return handle.read(cap + 1)
+    finally:
+        os.close(descriptor)
 
 
 def load_profile(path: Path) -> Profile:
@@ -376,7 +410,7 @@ def load_profile(path: Path) -> Profile:
     problem ``(root): could not be validated``.
     """
     try:
-        raw = _read_capped(path)
+        raw = _read_capped(path, MAX_PROFILE_BYTES)
     except OSError as exc:
         raise ProfileReadError(exc.strerror or str(exc)) from exc
     except ValueError as exc:

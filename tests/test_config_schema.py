@@ -18,6 +18,7 @@ OPTIONAL_KEYS = (
     "pii_patterns",
     "min_version_for_active",
 )
+UNMATCHABLE_LABEL_PROBLEM = 'fields.status: label must not contain "*" or a newline'
 
 WriteProfile = Callable[[object], Path]
 
@@ -41,6 +42,22 @@ def _set_at(document: dict[str, object], key_path: tuple[str, ...], value: objec
         assert isinstance(child, dict)
         target = child
     target[key_path[-1]] = value
+
+
+def test_rejects_a_field_label_that_cannot_be_encoded_as_utf8(
+    valid_profile_dict: dict[str, object], write_profile: WriteProfile
+) -> None:
+    _set_at(valid_profile_dict, ("fields", "status"), "\ud800")
+    assert _problems(write_profile(valid_profile_dict)) == (
+        "fields.status: label must be encodable as UTF-8",
+    )
+
+
+def test_accepts_a_utf8_field_label(
+    valid_profile_dict: dict[str, object], write_profile: WriteProfile
+) -> None:
+    _set_at(valid_profile_dict, ("fields", "status"), "État")
+    assert load_profile(write_profile(valid_profile_dict)).fields[FieldRole.STATUS] == "État"
 
 
 def test_accepts_full_profile_with_every_field(
@@ -222,3 +239,17 @@ def test_rejects_schema_problem_through_cli_with_exit_2(
     assert exit_code == 2
     assert stderr == f"incedental: profile {path}: fork_lables: unknown key\n"
     assert "not implemented yet" not in stderr
+
+
+def test_field_label_containing_an_asterisk_is_rejected(
+    valid_profile_dict: dict[str, object], write_profile: WriteProfile
+) -> None:
+    _set_at(valid_profile_dict, ("fields", "status"), "Sta*tus")
+    assert _problems(write_profile(valid_profile_dict)) == (UNMATCHABLE_LABEL_PROBLEM,)
+
+
+def test_field_label_containing_a_newline_is_rejected(
+    valid_profile_dict: dict[str, object], write_profile: WriteProfile
+) -> None:
+    _set_at(valid_profile_dict, ("fields", "status"), "Sta\ntus")
+    assert _problems(write_profile(valid_profile_dict)) == (UNMATCHABLE_LABEL_PROBLEM,)

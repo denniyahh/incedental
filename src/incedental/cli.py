@@ -1,14 +1,32 @@
 """Command-line entry point: argument parsing, profile loading and dispatch."""
 
 import argparse
+import json
+import stat
 import sys
 import unicodedata
 from collections.abc import Sequence
 from pathlib import Path
 from typing import NoReturn
 
-from incedental.config import ProfileError, ProfileReadError, load_profile
+from incedental.cluster import cluster_output
+from incedental.config import Profile, ProfileError, ProfileReadError, load_profile
 from incedental.models import ExitCode
+from incedental.parser import (
+    MAX_LOG_BYTES,
+    MAX_UPDATES_BYTES,
+    InputError,
+    InputReadError,
+    LogWriteError,
+    apply_output,
+    apply_status_updates,
+    load_updates,
+    parse_log,
+    parse_output,
+    read_input,
+)
+from incedental.pii import MAX_PII_BYTES, ScanError, pii_output, scan_input
+from incedental.template import TemplateReadError, render_template, template_output
 
 SUBCOMMANDS: tuple[str, ...] = (
     "parse",
@@ -19,16 +37,16 @@ SUBCOMMANDS: tuple[str, ...] = (
     "apply-status",
     "execute",
 )
-# Controls (C0, DEL, C1), line/paragraph separators and lone surrogates: any of them could end a
-# diagnostic line early or drive the terminal, so they are written as backslash escapes.
-UNSAFE_CHAR_CATEGORIES: frozenset[str] = frozenset({"Cc", "Zl", "Zp", "Cs"})
+# Escape controls, format characters, line separators and surrogates before display.
+UNSAFE_CHAR_CATEGORIES: frozenset[str] = frozenset({"Cc", "Cf", "Zl", "Zp", "Cs"})
 
 
-def _escaped(text: str) -> str:
+def _escaped(text: str, *, escape_backslashes: bool = False) -> str:
     """Return ``text`` with every unsafe character escaped repr-style, so it stays one line."""
     return "".join(
         char.encode("unicode_escape").decode("ascii")
-        if unicodedata.category(char) in UNSAFE_CHAR_CATEGORIES
+        if (escape_backslashes and char == "\\")
+        or unicodedata.category(char) in UNSAFE_CHAR_CATEGORIES
         else char
         for char in text
     )
@@ -47,8 +65,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser = _Parser(prog="incedental", color=False)
     parser.add_argument("--config", required=True, metavar="PATH")
     subparsers = parser.add_subparsers(dest="command", required=True)
-    for name in SUBCOMMANDS:
-        subparsers.add_parser(name, color=False)
+    commands = {name: subparsers.add_parser(name, color=False) for name in SUBCOMMANDS}
+    commands["pii-check"].add_argument("file", metavar="FILE")
+    commands["apply-status"].add_argument("--updates", required=True, metavar="PATH")
+    commands["apply-status"].add_argument("--write", action="store_true")
     return parser
 
 
@@ -58,16 +78,109 @@ def _report_profile_failure(config: str, error: ProfileError | ProfileReadError)
         sys.stderr.write(f"{prefix}: cannot read: {_escaped(error.reason)}\n")
         return ExitCode.RUNTIME
     for problem in error.problems:
+        sys.stderr.write(f"{prefix}: {_escaped(problem, escape_backslashes=True)}\n")
+    return ExitCode.VALIDATION
+
+
+def _report_input_failure(kind: str, path: str, error: InputError | InputReadError) -> int:
+    prefix = f"incedental: {kind} {_escaped(path)}"
+    if isinstance(error, InputReadError):
+        sys.stderr.write(f"{prefix}: cannot read: {_escaped(error.reason)}\n")
+        return ExitCode.RUNTIME
+    for problem in error.problems:
         sys.stderr.write(f"{prefix}: {_escaped(problem)}\n")
     return ExitCode.VALIDATION
+
+
+def _run_parse(profile: Profile, *, cluster: bool = False) -> int:
+    try:
+        result = parse_log(read_input(profile.log_path, MAX_LOG_BYTES), profile)
+    except (InputError, InputReadError) as error:
+        return _report_input_failure("log", str(profile.log_path), error)
+    output = (
+        cluster_output(result.entries, min_version_for_active=profile.min_version_for_active)
+        if cluster
+        else parse_output(profile.log_path, result)
+    )
+    sys.stdout.write(json.dumps(output, ensure_ascii=True) + "\n")
+    return ExitCode.OK
+
+
+def _run_apply_status(profile: Profile, updates_path: str, *, write: bool) -> int:
+    try:
+        updates = load_updates(read_input(Path(updates_path), MAX_UPDATES_BYTES))
+    except (InputError, InputReadError) as error:
+        return _report_input_failure("updates", updates_path, error)
+    try:
+        result = apply_status_updates(profile, updates, write=write)
+    except (InputError, InputReadError) as error:
+        return _report_input_failure("log", str(profile.log_path), error)
+    except LogWriteError as error:
+        prefix = f"incedental: log {_escaped(str(profile.log_path))}"
+        failure = "replaced, but syncing its directory failed" if error.replaced else "cannot write"
+        sys.stderr.write(f"{prefix}: {failure}: {_escaped(error.reason)}\n")
+        if error.result is not None:
+            # The log holds the new bytes, so the D-28 object is still printed.
+            sys.stdout.write(json.dumps(apply_output(error.result)) + "\n")
+        return ExitCode.RUNTIME
+    sys.stdout.write(json.dumps(apply_output(result)) + "\n")
+    return ExitCode.VALIDATION if result.conflicts else ExitCode.OK
+
+
+def _run_render_template(profile: Profile) -> int:
+    try:
+        result = render_template(profile)
+    except TemplateReadError as error:
+        sys.stderr.write(f"incedental: template: {_escaped(str(error))}\n")
+        return ExitCode.RUNTIME
+    if result.fallback_used and result.template_source is not None:
+        sys.stderr.write(
+            f"incedental: template: using standard scaffold ({result.fallback_reason})\n"
+        )
+    sys.stdout.write(json.dumps(template_output(result), ensure_ascii=True) + "\n")
+    return ExitCode.OK
+
+
+def _run_pii_check(profile: Profile, path: str) -> int:
+    target = Path(path)
+    try:
+        if not stat.S_ISREG(target.stat().st_mode):
+            raise InputReadError("expected a regular file")
+        raw = read_input(target, MAX_PII_BYTES)
+        result = scan_input(raw, target.suffix, profile.pii_patterns)
+    except OSError, InputReadError, ValueError:
+        sys.stderr.write("incedental: pii-check: cannot read a regular input file\n")
+        return ExitCode.RUNTIME
+    except InputError:
+        sys.stderr.write("incedental: pii-check: input exceeds the size limit\n")
+        return ExitCode.VALIDATION
+    except ScanError as error:
+        message = _escaped(str(error)) if error.invalid_input else "scanner could not complete"
+        sys.stderr.write(f"incedental: pii-check: {message}\n")
+        return ExitCode.VALIDATION if error.invalid_input else ExitCode.RUNTIME
+    sys.stdout.write(json.dumps(pii_output(result), ensure_ascii=True) + "\n")
+    return ExitCode.VALIDATION if result.findings else ExitCode.OK
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the CLI and return the process exit code."""
     args = build_parser().parse_args(argv)
     try:
-        load_profile(Path(args.config))
+        profile = load_profile(Path(args.config))
     except (ProfileError, ProfileReadError) as error:
+        if args.command == "pii-check":
+            read_failed = isinstance(error, ProfileReadError)
+            message = "cannot read profile" if read_failed else "invalid profile"
+            sys.stderr.write(f"incedental: pii-check: {message}\n")
+            return ExitCode.RUNTIME if read_failed else ExitCode.VALIDATION
         return _report_profile_failure(args.config, error)
+    if args.command in {"parse", "cluster"}:
+        return _run_parse(profile, cluster=args.command == "cluster")
+    if args.command == "apply-status":
+        return _run_apply_status(profile, args.updates, write=args.write)
+    if args.command == "render-template":
+        return _run_render_template(profile)
+    if args.command == "pii-check":
+        return _run_pii_check(profile, args.file)
     sys.stderr.write(f"incedental: {args.command}: not implemented yet\n")
     return ExitCode.RUNTIME

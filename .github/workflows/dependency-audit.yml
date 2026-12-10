@@ -1,0 +1,32 @@
+name: Dependency audit
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "23 6 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Install audit tools
+        run: |
+          uv python install 3.15.2
+          uv tool install --python /usr/bin/python3 'pip-audit==2.10.1'
+          uv tool dir --bin >> "$GITHUB_PATH"
+      - name: Audit locked dependencies
+        run: |
+          audit_python="$(uv python find --managed-python 3.15.2)"
+          "$audit_python" scripts/audit-dependencies.py
