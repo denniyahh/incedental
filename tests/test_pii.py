@@ -10,6 +10,12 @@ def test_pii_plain_home_path_is_blocked() -> None:
     assert [finding.rule_id for finding in result.findings] == ["builtin:unix-home"]
 
 
+def test_pii_decodes_escaped_fork_body() -> None:
+    raw = rb'{"fork_body":"\u002fvar\u002fhome\u002fprivate-user\u002fproject"}'
+    result = scan_input(raw, ".json", ())
+    assert [finding.rule_id for finding in result.findings] == ["builtin:unix-home"]
+
+
 @pytest.mark.parametrize("text", ["~/project", "/var/home/<REDACTED>/project", ""])
 def test_pii_plain_redacted_draft_passes(text: str) -> None:
     assert scan_strings((ScanSubject("text", text),), ()) == ()
