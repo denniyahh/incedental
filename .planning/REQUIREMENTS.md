@@ -29,8 +29,8 @@ Requirements for initial release. Each maps to roadmap phases.
 ### Template Rendering & PII Guard
 
 - [x] **SAFE-01**: User can run `incedental render-template` to parse `.github/ISSUE_TEMPLATE/*.yml` via an indentation-aware stdlib YAML-subset parser (`input`, `textarea` with `render:` fences, `dropdown`, `checkboxes`, skipping `markdown` banners) with a clean Markdown fallback when absent or unsupported
-- [ ] **SAFE-02**: User can run `incedental pii-check <file>` to scan drafts and plans (including titles, upstream bodies, and fork bodies) against profile `pii_patterns` plus built-in path/secret regexes (Unix/macOS/Windows home paths, dash-encoded session paths, URL-encoded paths), failing closed on any hit or scanner error
-- [ ] **SAFE-03**: PII guard, parser edge cases, and atomic writer include must-trip and must-pass negative-control tests proving each guard catches failures
+- [x] **SAFE-02**: User can run `incedental pii-check <file>` to scan drafts and plans (including titles, upstream bodies, and fork bodies) against profile `pii_patterns` plus built-in path/secret regexes (Unix/macOS/Windows home paths, dash-encoded session paths, URL-encoded paths), failing closed on any hit or scanner error
+- [x] **SAFE-03**: PII guard, parser edge cases, and atomic writer include must-trip and must-pass negative-control tests proving each guard catches failures
 
 ### GitHub Wrapper & Plan Execution
 
@@ -92,8 +92,8 @@ Which phases cover which requirements. Updated during roadmap creation.
 | CLUST-02 | Phase 3 | Complete |
 | CLUST-03 | Phase 3 | Complete |
 | SAFE-01 | Phase 4 | Complete |
-| SAFE-02 | Phase 4 | Pending |
-| SAFE-03 | Phase 4 | Pending |
+| SAFE-02 | Phase 4 | Complete |
+| SAFE-03 | Phase 4 | Complete |
 | GHUB-01 | Phase 5 | Pending |
 | GHUB-02 | Phase 5 | Pending |
 | GHUB-03 | Phase 5 | Pending |
