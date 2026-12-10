@@ -627,10 +627,46 @@ def test_render_template_help_does_not_read_profile(tmp_path: Path) -> None:
     assert result.stderr == ""
 
 
+def test_pii_check_home_path_hit_from_module(valid_profile_path: Path, tmp_path: Path) -> None:
+    payload = b"issue: /var/home/private-user/project"
+    draft = tmp_path / "draft.md"
+    draft.write_bytes(payload)
+    result = _run(
+        [
+            sys.executable,
+            "-m",
+            "incedental",
+            "--config",
+            str(valid_profile_path),
+            "pii-check",
+            str(draft),
+        ]
+    )
+    assert result.returncode == 2, result.stderr
+    assert json.loads(result.stdout) == {
+        "schema_version": 1,
+        "target": f"sha256:{hashlib.sha256(payload).hexdigest()}",
+        "passed": False,
+        "finding_count": 1,
+        "findings": [
+            {
+                "rule_id": "builtin:unix-home",
+                "pattern_source": "builtin",
+                "location": "text",
+                "line": 1,
+                "col": 8,
+                "redacted_snippet": "<REDACTED>",
+            },
+        ],
+    }
+    assert "private-user" not in result.stdout + result.stderr
+    assert str(draft) not in result.stdout + result.stderr
+    assert result.stderr == ""
+
+
 @pytest.mark.parametrize(
     "name",
     [
-        "pii-check",
         "check-fork-mirrors",
         "execute",
     ],
