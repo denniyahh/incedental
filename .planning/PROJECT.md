@@ -54,6 +54,9 @@ Turn noisy, append-only incident logs into verified, deduplicated, PII-free upst
 | Optional `fork_repo` with idempotent mirror check | Supports both personal-fork dogfooding workflows (`denniyahh/gsd-core`) and direct upstream repos without creating duplicate mirrors | — Pending |
 | Non-GitHub forges, direct APIs, and unattended modes deferred (not permanently excluded) | Operator wants v1 focused on `docs/SPEC.md` scope while keeping architecture open to future expansion | — Pending |
 | Unindented headings, thematic breaks, and block quotes end incident-log fields | These Markdown blocks start separately even without a blank line | Approved and verified in Phase 2 (D-19) |
+| Staged Gitleaks scanning with local opt-in chaining | Preserve existing hooks and block staged secret findings | Verified in Phase 04.1 |
+| Audit the complete uv lock with pip-audit | Treat complete findings as advisory and fail incomplete scans | Verified in Phase 04.1. Hosted runs pending. |
+| Enable Dependabot alerts and group weekly GitHub Actions updates | Reduce update PR volume while preserving existing security settings | Alerts verified in Phase 04.1. Scheduled activity pending. |
 
 ## Evolution
 
@@ -73,4 +76,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-12-09 after Phase 2*
+*Last updated: 2026-12-10 after Phase 04.1*

@@ -16,7 +16,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 2: Lossless Markdown Parser & Atomic Status Updater** - Fenced-block-safe markdown log parser and CAS-guarded atomic `Status:` line updater with dry-run diff preview (completed 2026-12-09)
 - [x] **Phase 3: Deterministic Intra-Log Deduplication & Clustering** - Zero-LLM-cost partitioning of pre-linked vs open entries, artifact/similarity clustering, and semver recency tagging (completed 2026-12-09)
 - [x] **Phase 4: Issue Template Renderer & Fail-Closed PII Guard** - Stdlib YAML-subset GitHub Issue Form renderer, layered fail-closed PII scanner, and negative-control test suite (completed 2026-12-10)
-- [ ] **Phase 04.1: Supply-chain scanning: gitleaks pre-commit, pip-audit on push/PR and weekly, grouped weekly Dependabot for github-actions, each scanner proven with a planted control**
+- [x] **Phase 04.1: Supply-chain scanning: gitleaks pre-commit, pip-audit on push/PR and weekly, grouped weekly Dependabot for github-actions, each scanner proven with a planted control** (completed 2026-12-10)
 - [ ] **Phase 5: GitHub CLI Wrapper, Plan Executor & Unified CLI** - Idempotent fork-mirror detection, dry-run/write plan execution with dual-gate PII checks, and per-cluster checkpointing
 - [ ] **Phase 6: Portable 5-Stage Agent Skill & First Target Validation** - Portable `SKILL.md` workflow, PII-free `gsd-core` example profile, and read-only dry-run validation against the real incident log
 
@@ -140,15 +140,15 @@ Phase decisions D-01 through D-05 define acceptance.
   1. The repository hook rejects a staged synthetic secret without logging it and accepts a clean control. Standard and custom hook setup preserve existing hooks.
   2. The push, pull request and weekly audit covers the complete runtime, development and transitive lock set. A confirmed advisory is reported and an incomplete audit fails. Isolated controls verify both outcomes.
   3. Dependabot is configured to group weekly GitHub Actions updates. Fresh GitHub API evidence confirms alerts enabled and push protection, secret scanning and automatic security-fix settings preserved.
-**Plans:** 0/3 plans complete
+**Plans:** 3/3 plans complete
 
 Plans:
 **Wave 1**
-- [ ] 04.1-01-PLAN.md — Staged Gitleaks hook and activation controls
-- [ ] 04.1-02-PLAN.md — Locked pip-audit workflow and failure controls
+- [x] 04.1-01-PLAN.md — Staged Gitleaks hook and activation controls
+- [x] 04.1-02-PLAN.md — Locked pip-audit workflow and failure controls
 
 **Wave 2** *(blocked on Wave 1 completion)*
-- [ ] 04.1-03-PLAN.md — Grouped GitHub Actions updates and alert settings
+- [x] 04.1-03-PLAN.md — Grouped GitHub Actions updates and alert settings
 
 ### Phase 5: GitHub CLI Wrapper, Plan Executor & Unified CLI
 **Goal**: Users can idempotently detect existing personal-fork mirrors, preview full triage execution plans in dry-run mode, and safely execute approved upstream and fork-mirror actions with per-cluster log checkpointing.
@@ -173,7 +173,7 @@ Plans:
 ## Progress
 
 **Execution Order:**
-Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6
+Phases execute in numeric order: 1 → 2 → 3 → 4 → 04.1 → 5 → 6
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
@@ -181,5 +181,6 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6
 | 2. Lossless Markdown Parser & Atomic Status Updater | 9/9 | Complete    | 2026-12-09 |
 | 3. Deterministic Intra-Log Deduplication & Clustering | 3/3 | Complete    | 2026-12-09 |
 | 4. Issue Template Renderer & Fail-Closed PII Guard | 4/4 | Complete    | 2026-12-10 |
+| 04.1. Supply-chain scanning | 3/3 | Complete | 2026-12-10 |
 | 5. GitHub CLI Wrapper, Plan Executor & Unified CLI | 0/TBD | Not started | - |
 | 6. Portable 5-Stage Agent Skill & First Target Validation | 0/TBD | Not started | - |
