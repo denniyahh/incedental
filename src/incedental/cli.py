@@ -2,7 +2,6 @@
 
 import argparse
 import json
-import stat
 import sys
 import unicodedata
 from collections.abc import Sequence
@@ -144,9 +143,7 @@ def _run_render_template(profile: Profile) -> int:
 def _run_pii_check(profile: Profile, path: str) -> int:
     target = Path(path)
     try:
-        if not stat.S_ISREG(target.stat().st_mode):
-            raise InputReadError("expected a regular file")
-        raw = read_input(target, MAX_PII_BYTES)
+        raw = read_input(target, MAX_PII_BYTES, require_regular=True)
         result = scan_input(raw, target.suffix, profile.pii_patterns)
     except OSError, InputReadError, ValueError:
         sys.stderr.write("incedental: pii-check: cannot read a regular input file\n")

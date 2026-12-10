@@ -114,14 +114,14 @@ class InputReadError(Exception):
         self.reason = reason
 
 
-def read_input(path: Path, cap: int) -> bytes:
-    """Return the bytes at ``path``; a named pipe with no writer reads empty.
+def read_input(path: Path, cap: int, *, require_regular: bool = False) -> bytes:
+    """Return the bytes at ``path``; optionally require an opened regular file.
 
     Any read failure becomes ``InputReadError``; more than ``cap`` bytes is an ``InputError``.
-    Only ``cap + 1`` bytes are ever read.
+    Only ``cap + 1`` bytes are ever read. By default, a named pipe with no writer reads empty.
     """
     try:
-        data = _read_capped(path, cap)
+        data = _read_capped(path, cap, require_regular=require_regular)
     except OSError as exc:
         raise InputReadError(exc.strerror or str(exc)) from exc
     except ValueError as exc:

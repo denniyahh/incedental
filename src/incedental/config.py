@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import stat
 import sys
 import warnings
 from collections.abc import Callable, Mapping
@@ -386,10 +387,12 @@ def _reject_constant(name: str) -> NoReturn:
     raise ProfileError((f"{ROOT_PATH}: {name} is not valid JSON",))
 
 
-def _read_capped(path: Path, cap: int) -> bytes:
+def _read_capped(path: Path, cap: int, *, require_regular: bool = False) -> bytes:
     """Read at most ``cap + 1`` bytes; a named pipe with no writer reads empty."""
     descriptor = os.open(path, os.O_RDONLY | NONBLOCKING_OPEN)
     try:
+        if require_regular and not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise OSError("expected a regular file")
         with os.fdopen(descriptor, "rb", closefd=False) as handle:
             if NONBLOCKING_OPEN:
                 os.set_blocking(descriptor, True)
