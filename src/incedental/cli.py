@@ -24,6 +24,7 @@ from incedental.parser import (
     parse_output,
     read_input,
 )
+from incedental.template import TemplateError, render_template, template_output
 
 SUBCOMMANDS: tuple[str, ...] = (
     "parse",
@@ -123,6 +124,16 @@ def _run_apply_status(profile: Profile, updates_path: str, *, write: bool) -> in
     return ExitCode.VALIDATION if result.conflicts else ExitCode.OK
 
 
+def _run_render_template(profile: Profile) -> int:
+    try:
+        result = render_template(profile)
+    except TemplateError as error:
+        sys.stderr.write(f"incedental: template: {_escaped(str(error))}\n")
+        return ExitCode.RUNTIME
+    sys.stdout.write(json.dumps(template_output(result), ensure_ascii=True) + "\n")
+    return ExitCode.OK
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the CLI and return the process exit code."""
     args = build_parser().parse_args(argv)
@@ -134,5 +145,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_parse(profile, cluster=args.command == "cluster")
     if args.command == "apply-status":
         return _run_apply_status(profile, args.updates, write=args.write)
+    if args.command == "render-template":
+        return _run_render_template(profile)
     sys.stderr.write(f"incedental: {args.command}: not implemented yet\n")
     return ExitCode.RUNTIME
