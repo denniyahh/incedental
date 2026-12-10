@@ -99,6 +99,27 @@ def test_plain_unknown_key_reports_one_readable_line(
     assert _problem_lines(_run_cli(path), 1) == [f"incedental: profile {path}: typo: unknown key"]
 
 
+def test_unknown_key_escapes_format_characters(
+    valid_profile_dict: dict[str, object], write_profile: WriteProfile
+) -> None:
+    valid_profile_dict["typo\u202e"] = 1
+    path = write_profile(valid_profile_dict)
+    assert _problem_lines(_run_cli(path), 1) == [
+        rf"incedental: profile {path}: typo\u202e: unknown key"
+    ]
+
+
+@pytest.mark.parametrize(("key", "escaped"), [("typo\n", r"typo\n"), (r"typo\n", r"typo\\n")])
+def test_unknown_key_distinguishes_control_characters_from_escape_text(
+    valid_profile_dict: dict[str, object], write_profile: WriteProfile, key: str, escaped: str
+) -> None:
+    valid_profile_dict[key] = 1
+    path = write_profile(valid_profile_dict)
+    assert _problem_lines(_run_cli(path), 1) == [
+        f"incedental: profile {path}: {escaped}: unknown key"
+    ]
+
+
 # The absolute path is only validated as text, never opened.
 @pytest.mark.parametrize("template", ["/tmp/wrong.yml", "../x.yml"])  # noqa: S108
 def test_relative_checkout_does_not_hide_template_problem(
@@ -182,10 +203,14 @@ def test_profile_over_size_cap_is_a_profile_error(
 def test_profile_at_size_cap_is_accepted(
     valid_profile_dict: dict[str, object], tmp_path: Path
 ) -> None:
+    log_path = valid_profile_dict["log_path"]
+    assert isinstance(log_path, str)
+    Path(log_path).write_bytes(b"")
     path = _padded_profile(valid_profile_dict, tmp_path, PROFILE_SIZE_CAP_BYTES)
     result = _run_cli(path)
-    assert result.returncode == STUB_EXIT
-    assert result.stderr == "incedental: parse: not implemented yet\n"
+    assert result.returncode == 0
+    assert result.stderr == ""
+    assert json.loads(result.stdout)["entry_count"] == 0
 
 
 def test_unbounded_profile_does_not_exhaust_memory() -> None:

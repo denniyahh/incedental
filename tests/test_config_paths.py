@@ -113,6 +113,21 @@ def test_expands_tilde_against_child_home(
     ]
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX HOME override")
+def test_expands_tilde_against_explicit_root_home(
+    valid_profile_dict: dict[str, object], write_profile: WriteProfile, tmp_path: Path
+) -> None:
+    valid_profile_dict["log_path"] = "~/logs/incidents.md"
+    valid_profile_dict["local_checkout"] = "~/checkouts/repo"
+    profile = write_profile(valid_profile_dict)
+    lines = _load_in_child(profile, home=Path("/"), cwd=tmp_path)
+    assert lines == [
+        "/logs/incidents.md",
+        "/checkouts/repo",
+        f"/checkouts/repo/{DEFAULT_TEMPLATE}",
+    ]
+
+
 def test_normalises_dot_segments_in_log_path(
     valid_profile_dict: dict[str, object], write_profile: WriteProfile, tmp_path: Path
 ) -> None:
@@ -154,13 +169,23 @@ def test_rejects_tilde_for_unknown_user(
 
 @pytest.mark.parametrize(
     "template",
-    ["../repo2/x.yml", "/etc/passwd", "a/../../x.yml", ".", "./", "a/..", "~/x.yml"],
+    ["../repo2/x.yml", "/etc/passwd", "a/../../x.yml", ".", "./", "a/.."],
 )
 def test_rejects_template_outside_checkout(
     valid_profile_dict: dict[str, object], write_profile: WriteProfile, template: str
 ) -> None:
     valid_profile_dict["issue_template"] = template
     assert _problems(write_profile(valid_profile_dict)) == (TEMPLATE_PROBLEM,)
+
+
+@pytest.mark.parametrize("template", ["~/x.yml", "~draft.yml"])
+def test_rejects_leading_tilde_in_template_with_specific_diagnostic(
+    valid_profile_dict: dict[str, object], write_profile: WriteProfile, template: str
+) -> None:
+    valid_profile_dict["issue_template"] = template
+    assert _problems(write_profile(valid_profile_dict)) == (
+        "issue_template: must not start with ~",
+    )
 
 
 def test_rejects_only_checkout_when_checkout_is_relative(

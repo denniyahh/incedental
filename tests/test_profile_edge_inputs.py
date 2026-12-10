@@ -1,16 +1,18 @@
 """Profile inputs at the edges of the path, JSON and regex rules."""
 
+import errno
 import os
 import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import FrozenInstanceError
 from pathlib import Path
+from typing import NoReturn
 
 import pytest
 
 from incedental.cli import main
-from incedental.config import ProfileError, load_profile
+from incedental.config import ProfileError, ProfileReadError, load_profile
 
 CHILD_TIMEOUT_SECONDS = 30
 VALIDATION_EXIT = 2
@@ -41,6 +43,29 @@ def _run_cli(config: Path, env: dict[str, str]) -> subprocess.CompletedProcess[s
     )
 
 
+def test_failed_profile_stream_creation_closes_descriptor(
+    valid_profile_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    descriptors: list[int] = []
+
+    def fail_fdopen(descriptor: int, *_args: object, **_kwargs: object) -> NoReturn:
+        descriptors.append(descriptor)
+        raise OSError(errno.EIO, "stream creation failed")
+
+    monkeypatch.setattr(os, "fdopen", fail_fdopen)
+    with pytest.raises(ProfileReadError) as profile_error:
+        load_profile(valid_profile_path)
+    assert profile_error.value.reason == "stream creation failed"
+    (descriptor,) = descriptors
+    try:
+        os.fstat(descriptor)
+    except OSError as error:
+        assert error.errno == errno.EBADF
+    else:
+        os.close(descriptor)
+        pytest.fail("stream creation failure leaked the descriptor")
+
+
 def test_over_long_repeat_count_keeps_other_problems(
     valid_profile_dict: dict[str, object], write_profile: WriteProfile
 ) -> None:
@@ -69,7 +94,10 @@ def test_set_home_expands_tilde(
     path = write_profile(valid_profile_dict)
     result = _run_cli(path, {**os.environ, "HOME": str(tmp_path)})
     assert result.returncode == RUNTIME_EXIT
-    assert result.stderr == "incedental: parse: not implemented yet\n"
+    assert result.stderr == (
+        f"incedental: log {tmp_path / 'logs' / 'incidents.md'}: cannot read: "
+        "No such file or directory\n"
+    )
 
 
 @pytest.mark.parametrize("log_path", ["./~/logs/incidents.md", "././~/x"])
@@ -78,6 +106,33 @@ def test_dot_prefixed_tilde_is_a_relative_path(
 ) -> None:
     valid_profile_dict["log_path"] = log_path
     assert _problems(write_profile(valid_profile_dict)) == (RELATIVE_LOG_PROBLEM,)
+
+
+@pytest.mark.parametrize("key", ["log_path", "local_checkout"])
+@pytest.mark.parametrize("value", [".", "././"])
+def test_dot_only_profile_path_exits_2(
+    valid_profile_dict: dict[str, object], write_profile: WriteProfile, key: str, value: str
+) -> None:
+    valid_profile_dict[key] = value
+    path = write_profile(valid_profile_dict)
+    result = _run_cli(path, dict(os.environ))
+    assert result.returncode == VALIDATION_EXIT
+    assert result.stdout == ""
+    assert (
+        result.stderr
+        == f"incedental: profile {path}: {key}: must be an absolute path or start with ~\n"
+    )
+
+
+def test_dot_prefixed_tilde_with_empty_home_stays_relative(
+    valid_profile_dict: dict[str, object], write_profile: WriteProfile
+) -> None:
+    valid_profile_dict["log_path"] = "./~/logs/incidents.md"
+    path = write_profile(valid_profile_dict)
+    result = _run_cli(path, {**os.environ, "HOME": ""})
+    assert result.returncode == VALIDATION_EXIT
+    assert result.stdout == ""
+    assert result.stderr == f"incedental: profile {path}: {RELATIVE_LOG_PROBLEM}\n"
 
 
 @pytest.mark.parametrize("template", ["\\other\\bug.yml", "C:foo.yml", "C:\\x\\bug.yml"])
