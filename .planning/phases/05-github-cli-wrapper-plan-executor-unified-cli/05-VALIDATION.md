@@ -59,3 +59,7 @@ The locked offline suite on `06373d8` exited 0 with 709 passes and four opt-in s
 | Gaps found | 0 |
 | Resolved | 0 |
 | Escalated | 0 |
+
+## Review Remediation Evidence
+
+The final integrated code at `cc9c9aa` passed 752 locked offline tests with four opt-in skips. The 46 targeted controls and static gates passed. The repair requires a digest-bound `status_label` in every approved envelope. [Review repair evidence](05-REVIEW-FIX.md)

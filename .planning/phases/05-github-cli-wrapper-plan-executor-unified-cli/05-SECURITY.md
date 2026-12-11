@@ -10,7 +10,7 @@ created: "2026-12-11"
 
 # Phase 05 — Security
 
-The planned mitigations were checked against `06373d8`. The full locked offline suite passed 709 tests. This check covers the planned trust boundaries and offline acceptance for GHUB-01 through GHUB-03. Phase 06 owns live target validation.
+The planned mitigations were checked against the integrated repair tip `cc9c9aa`. The full locked offline suite passed 752 tests. The review follow-up additionally exercised status-field binding, path aliases, mirror declarations, process and log size limits, durable recovery, and concurrent snapshots. [Review repair evidence](05-REVIEW-FIX.md) This check covers the planned trust boundaries and offline acceptance for GHUB-01 through GHUB-03. Phase 06 owns live target validation.
 
 ## Trust Boundaries
 
