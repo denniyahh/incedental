@@ -15,6 +15,9 @@ GET = ["api", "--hostname", "github.com", "--method", "GET", "--paginate", "--sl
 MAX_NUMBER = 9223372036854775807
 
 _FORK_SCRIPT = """
+import base64
+import csv
+import io
 import json
 import os
 import sys
@@ -24,20 +27,60 @@ root = Path(__file__).parent
 args = sys.argv[1:]
 fork = "example-user/example-repo"
 prefix = f"repos/{fork}/"
-if not args[-1].startswith(prefix):
+create = args[:3] == ["issue", "create", f"--repo=github.com/{fork}"]
+if not create and not args[-1].startswith(prefix):
     os.execv(root / "upstream-gh", [str(root / "upstream-gh"), *args])
 assert os.environ.get("GH_PROMPT_DISABLED") == "1"
 assert not any(key in os.environ for key in ("GH_TOKEN", "GITHUB_TOKEN"))
-assert args == ["api", "--hostname", "github.com", "--method", "GET", "--paginate",
-                "--slurp", prefix + "issues?state=all&per_page=100"]
-assert not sys.stdin.buffer.read()
+body = sys.stdin.buffer.read()
 with (root / "calls.jsonl").open("a") as calls:
-    calls.write(json.dumps([args, ""]) + "\\n")
+    calls.write(json.dumps([args, base64.b64encode(body).decode()]) + "\\n")
 settings = json.loads((root / "fork-settings.json").read_bytes())
-print(json.dumps(settings["pages"]))
-if settings.get("fail"):
-    print("raw remote secret", file=sys.stderr)
-    sys.exit(1)
+created_file = root / "fork-created.json"
+created = json.loads(created_file.read_bytes()) if created_file.exists() else []
+pages = settings["pages"]
+endpoint = args[-1]
+if create:
+    assert args[3].startswith("--title=")
+    assert args[4:6] == ["--body-file", "-"]
+    labels = []
+    if len(args) == 7:
+        assert args[6].startswith("--label=")
+        labels = next(csv.reader(io.StringIO(args[6].removeprefix("--label="), newline="")))
+    else:
+        assert len(args) == 6
+    assert all(label in settings.get("labels", []) for label in labels)
+    number = 401 + len(created)
+    item = dict(number=number, state="open", html_url=f"https://github.com/{fork}/issues/{number}",
+                title=args[3].removeprefix("--title="), body=body.decode(), labels=labels)
+    created.append(item)
+    created_file.write_text(json.dumps(created))
+    if not settings.get("lost"):
+        print(item["html_url"])
+else:
+    assert not body
+    assert args[:5] == ["api", "--hostname", "github.com", "--method", "GET"]
+    if endpoint == prefix + "issues?state=all&per_page=100":
+        assert args[5:-1] == ["--paginate", "--slurp"]
+        if created and not settings.get("hide_created"):
+            pages = [*pages, created]
+        print(json.dumps(pages))
+        if settings.get("fail"):
+            print("raw remote secret", file=sys.stderr)
+            sys.exit(1)
+    elif endpoint == prefix + "labels?per_page=100":
+        assert args[5:-1] == ["--paginate", "--slurp"]
+        print(json.dumps([[], [{"name": label} for label in settings.get("labels", [])]]))
+    elif endpoint.startswith(prefix + "issues/"):
+        assert args[5:-1] == []
+        number = int(endpoint.rsplit("/", 1)[-1])
+        rows = (row for page in [*pages, created] for row in page)
+        item = next((row for row in rows if row["number"] == number), None)
+        if item is None:
+            sys.exit(1)
+        print(json.dumps(item))
+    else:
+        raise AssertionError("unexpected fork endpoint")
 """
 
 
