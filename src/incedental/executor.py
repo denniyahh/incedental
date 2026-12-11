@@ -76,7 +76,8 @@ def _check_target(profile_path: Path, bound_path: Path) -> os.stat_result:
 
 def _load_progress(plan: ApprovedPlan) -> list[str]:
     try:
-        check_lock(plan.log_path)
+        if plan.clusters:
+            check_lock(plan.log_path)
         state = read_state(plan.log_path, plan.approval_id)
     except JournalError as error:
         raise ExecutionError("journal", str(error)) from None
@@ -272,8 +273,8 @@ def execute_plan(profile: Profile, plan: ApprovedPlan, *, write: bool) -> dict[s
     outcomes = [_Outcome("pending", "unattempted") for _ in prepared]
     pii_passed = not prepared
     try:
+        progress = _load_progress(plan)
         if prepared:
-            progress = _load_progress(plan)
             _preflight(profile, plan, prepared, progress, outcomes)
             pii_passed = True
             if not write:
