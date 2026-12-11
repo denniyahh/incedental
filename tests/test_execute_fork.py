@@ -200,7 +200,10 @@ def test_fork_preflight_blocks_earlier_post_on_later_fault(
     assert all(row["outcome"] == "completed" for row in _rows(_run(fork_approval, write=True)))
 
 
-@pytest.mark.parametrize("extra", ["Related: supporting details", "Upstream:malformed"])
+@pytest.mark.parametrize(
+    "extra",
+    ["Related: supporting details", "Upstream:malformed", "~~~text\nUpstream:malformed\n~~~"],
+)
 def test_fork_approval_allows_one_authoritative_upstream_declaration(
     fork_approval: _Approval, fork_gh: Path, extra: str
 ) -> None:

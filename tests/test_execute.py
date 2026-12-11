@@ -85,6 +85,7 @@ def approval(tmp_path: Path, valid_profile_path: Path, fake_gh: Path) -> _Approv
             "upstream_repo": UPSTREAM,
             "fork_repo": "example-user/example-repo",
             "log_path": str(log.resolve()),
+            "status_label": "Status",
             "clusters": [_cluster(42, 1)],
         },
     )

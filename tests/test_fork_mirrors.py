@@ -185,6 +185,41 @@ def test_mirror_discovery_uses_authoritative_upstream_line(
         assert report["missing"] == [24]
 
 
+@pytest.mark.parametrize("fence", ["", "````", "~~~"], ids=["prose", "backticks", "tildes"])
+def test_mirror_declaration_ignores_examples_inside_code_fences(
+    valid_profile_path: Path, fork_gh: Path, fence: str
+) -> None:
+    example = "Upstream: pending"
+    if fence:
+        example = f"{fence}markdown\n{example}\n{fence}"
+    body = f"Upstream: {_url(UPSTREAM, 12)}\n\n{example}"
+    _fork_pages(fork_gh, [_mirror(4, body=body)])
+    result = _mirror_cli(valid_profile_path, "--upstream-numbers", "12,24")
+    report = json.loads(result.stdout)
+    if fence:
+        assert result.returncode == 0, report
+        assert set(report["mirrors"]) == {"12"}
+        assert report["missing"] == [24]
+    else:
+        assert result.returncode == 1, report
+        assert report["reason"] == "invalid_mirror_reference"
+        assert report["missing"] is None
+
+
+@pytest.mark.parametrize("fenced", [False, True], ids=["prose", "fenced"])
+def test_legacy_mirror_ignores_qualified_examples_inside_code(
+    valid_profile_path: Path, fork_gh: Path, fenced: bool
+) -> None:
+    reference = f"{UPSTREAM}#24"
+    body = f"```text\n{reference}\n```" if fenced else reference
+    _fork_pages(fork_gh, [_mirror(4, title="[Upstream #12] Synthetic", body=body)])
+    result = _mirror_cli(valid_profile_path, "--upstream-numbers", "12,24")
+    assert result.returncode == 0
+    report = json.loads(result.stdout)
+    assert set(report["mirrors"]) == ({"12"} if fenced else {"24"})
+    assert report["missing"] == ([24] if fenced else [12])
+
+
 def test_mirror_discovery_orders_distinct_matches(valid_profile_path: Path, fork_gh: Path) -> None:
     legacy = _mirror(1, title="[Upstream #1] Synthetic issue")
     high = _mirror(50, body=f"({UPSTREAM.upper()}#{MAX_NUMBER})")

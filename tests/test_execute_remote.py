@@ -59,6 +59,7 @@ def remote_approval(tmp_path: Path, valid_profile_path: Path, fake_gh: Path) -> 
             "upstream_repo": UPSTREAM,
             "fork_repo": "example-user/example-repo",
             "log_path": str(log.resolve()),
+            "status_label": "Status",
             "clusters": [_create(1)],
         },
     )
@@ -144,8 +145,9 @@ def test_preflight_blocks_both_log_path_spellings(
 @pytest.mark.parametrize(
     ("bound", "current", "accepted"),
     [
-        (None, "Status", True),
+        (None, "Status", False),
         (None, "State", False),
+        ("Status", "Status", True),
         ("Status", "State", False),
         ("State", "State", True),
         ("State", "Status", False),
@@ -158,9 +160,14 @@ def test_approval_binds_status_label(
     # Put both labels in the selected entry.
     original = original.replace(_entry(2), b"- **State:** open\r\n" + _entry(2), 1)
     remote_approval.log.write_bytes(original)
+    profile = json.loads(remote_approval.profile.read_bytes())
+    profile["fields"]["status"] = bound or "State"
+    remote_approval.profile.write_text(json.dumps(profile))
     if bound is not None:
         remote_approval.save(status_label=bound)
-    profile = json.loads(remote_approval.profile.read_bytes())
+    else:
+        del remote_approval.document["status_label"]
+        remote_approval.save()
     profile["fields"]["status"] = current
     remote_approval.profile.write_text(json.dumps(profile))
     files = remote_approval.files()
@@ -352,6 +359,96 @@ def test_concurrent_completion_between_initial_progress_read_and_preflight(
     assert result == 0, receipt
     assert receipt["summary"]["completed"] == 1
     assert len(_posts(fake_gh)) == 1
+
+
+@pytest.mark.parametrize("drift", [False, True], ids=["verified-prefix", "drifted-prefix"])
+def test_retry_reports_completed_prefix_when_later_effect_is_unresolved(
+    remote_approval: _Approval, fake_gh: Path, drift: bool
+) -> None:
+    remote_approval.save(clusters=[_create(1), _create(2), _create(3)])
+    # Let the second fake post succeed, then make its reply unavailable to the executor.
+    setup = (
+        "from incedental import github\n"
+        "create_issue = github.create_issue\n"
+        "def lose_second_reply(post, repo, operation):\n"
+        "    issue = create_issue(post, repo, operation)\n"
+        f"    if operation == {f'{2:032x}'!r}:\n"
+        "        raise github.GitHubError('gh_timeout')\n"
+        "    return issue\n"
+        "github.create_issue = lose_second_reply\n"
+    )
+    assert _run(remote_approval, write=True, setup=f"exec({setup!r})").returncode == 2
+    completed, uncertain = _issues(fake_gh)
+    progress = _journal_file(remote_approval).read_bytes()
+    checkpointed = remote_approval.log.read_bytes()
+    assert checkpointed == PREFIX + _entry(1, _status(101)) + _entry(2) + _entry(3)
+    assert json.loads(progress)["checkpoints"] == ["completed", "pending"]
+    _seed_issues(fake_gh, completed)
+    log = checkpointed.replace(_status(101).encode(), b"closed", 1) if drift else checkpointed
+    remote_approval.log.write_bytes(log)
+
+    for write in (False, True):
+        retry = _run(remote_approval, write=write)
+        assert retry.returncode == 2
+        receipt = json.loads(retry.stdout)
+        first, second, third = receipt["results"]
+        assert first["effect_url"].endswith("/101")
+        assert first["outcome"] == ("partially_applied" if drift else "completed")
+        assert first.get("reason") == ("cas_mismatch" if drift else None)
+        assert second["outcome"] == "failed"
+        assert second["reason"] == "operation_not_found"
+        assert third["outcome"] == "unattempted"
+        assert receipt["summary"] == {
+            "completed": int(not drift),
+            "partially_applied": int(drift),
+            "failed": 1,
+            "unattempted": 1,
+        }
+        assert remote_approval.log.read_bytes() == log
+        assert _journal_file(remote_approval).read_bytes() == progress
+        assert len(_posts(fake_gh)) == 2
+
+    _seed_issues(fake_gh, completed, uncertain)
+    remote_approval.log.write_bytes(checkpointed)
+    assert _run(remote_approval, write=True).returncode == 0
+    assert len(_posts(fake_gh)) == 3
+
+
+@pytest.mark.parametrize("other_writer", [False, True], ids=["unchanged-closed", "already-posted"])
+def test_preliminary_evidence_check_retries_when_concurrent_writer_completes(
+    remote_approval: _Approval,
+    fake_gh: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    other_writer: bool,
+) -> None:
+    remote_approval.save(clusters=[_evidence(1)])
+    _seed_issues(fake_gh, _issue(42, state="open" if other_writer else "closed"))
+    original, files = remote_approval.log.read_bytes(), remote_approval.files()
+    verify_targets, calls = executor._verify_targets, 0
+
+    def verify_after_other_writer(*args):
+        nonlocal calls
+        calls += 1
+        if other_writer and calls == 1:
+            assert _run(remote_approval, write=True).returncode == 0
+            _seed_issues(fake_gh, _issue(42, state="closed"))
+        return verify_targets(*args)
+
+    monkeypatch.setattr(executor, "_verify_targets", verify_after_other_writer)
+    result = main(remote_approval.argv(write=True))
+    receipt = json.loads(capsys.readouterr().out)
+    if other_writer:
+        assert (result, calls, len(_posts(fake_gh))) == (0, 2, 1), receipt
+        assert receipt["results"][0]["outcome"] == "completed"
+        assert receipt["results"][0]["upstream_state"] == "closed"
+        assert _run(remote_approval, write=True).returncode == 0
+        assert len(_posts(fake_gh)) == 1
+    else:
+        assert (result, calls, len(_posts(fake_gh))) == (2, 1, 0)
+        assert receipt["results"][0]["reason"] == "issue_closed"
+        assert remote_approval.log.read_bytes() == original
+        assert remote_approval.files() == files
 
 
 @pytest.mark.parametrize("advance", [False, True], ids=["unchanged", "log-only-advance"])
