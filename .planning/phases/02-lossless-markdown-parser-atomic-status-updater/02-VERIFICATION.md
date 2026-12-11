@@ -1,10 +1,10 @@
 ---
 phase: 02-lossless-markdown-parser-atomic-status-updater
-verified: 2026-12-10T22:06:44Z
+verified: 2026-12-11T21:55:10Z
 status: passed
 score: "4/4 roadmap criteria and 62/63 plan truths verified"
 covered_files: [".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-01-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-01-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-02-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-02-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-03-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-03-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-04-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-04-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-05-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-05-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-06-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-06-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-07-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-07-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-08-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-08-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-09-PLAN.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-09-SUMMARY.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-CONTEXT.md", ".planning/phases/02-lossless-markdown-parser-atomic-status-updater/02-UAT.md", "pyproject.toml", "src/incedental/cli.py", "src/incedental/config.py", "src/incedental/models.py", "src/incedental/parser.py", "tests/conftest.py", "tests/test_apply_status.py", "tests/test_apply_status_conflicts.py", "tests/test_atomic_write.py", "tests/test_cli.py", "tests/test_config_paths.py", "tests/test_config_schema.py", "tests/test_parser_entries.py", "tests/test_parser_fields.py", "tests/test_parser_lines.py", "tests/test_parser_values.py", "tests/test_profile_edge_inputs.py", "tests/test_profile_hardening.py", "tests/test_updates_file.py", "tests/test_write_guards.py"]
-covered_digest: "v4:sha256:7ecfaff2d35b14cbbdc836a3b831a0a5eaca84a14b63337c7b01d017ea635937"
+covered_digest: "v4:sha256:fa61ce546219b27552af78408fb4cc018f516e101cdb0284a941b9ebd0a713fc"
 behavior_unverified: 0
 overrides_applied: 0
 decision_coverage:
@@ -12,15 +12,58 @@ decision_coverage:
   total: 19
   not_honored: []
 re_verification:
-  previous_status: gaps_found
-  previous_score: "4/4 roadmap criteria and 61/63 plan truths verified"
-  gaps_closed:
-    - "Operator approved the field boundaries in the D-19 amendment dated 2026-12-09."
+  previous_status: passed
+  previous_score: "4/4 roadmap criteria and 62/63 plan truths verified"
+  gaps_closed: []
   gaps_remaining: []
   regressions: []
 ---
 
 # Phase 2 Verification Report
+
+## Current-head re-verification after Phase 05
+
+Verified the covered Phase 02 contract at source `65ce27e7c581bea02ec2efb8c046f6335a60e604`. The five inputs that changed after the prior verification were `src/incedental/cli.py`, `src/incedental/parser.py`, `tests/conftest.py`, `tests/test_apply_status.py`, and `tests/test_cli.py`. The CLI changes add later-phase commands without changing the `parse` or `apply-status` dispatch. The parser refactors fence scanning for reuse, adds a replacement-size guard, and adds an opt-in canonical-path guard for the Phase 05 executor; ordinary `apply-status` retains the Phase 02 symlink-preserving path.
+
+The independent current-head Phase 02 run passed all 230 collected parser, updates-file, apply-status, atomic-write, write-guard, and shared CLI tests in 23.93 seconds. The changed five files also passed Ruff lint and format checks, and strict mypy passed all 39 source/test files. Official GSD artifact verification passed every declared artifact across all nine plans, all 13 declared key links were wired, and decision coverage remained 19/19.
+
+The full workspace suite timed out at 180 seconds after a failure marker outside the Phase 02 evidence set without a captured traceback. A separate targeted `tests/test_execute*.py` run timed out at 240 seconds after reaching 90% with no failure through that point; it was not a full-suite retry. The current full-suite result therefore remains unverified, and this report does **not** claim the full workspace suite is green. The terminal Phase 02 verdict rests on the completed targeted run and the direct implementation/wiring checks below.
+
+### Current Observable Truths
+
+| Roadmap criterion | Status | Current-head evidence |
+|---|---|---|
+| 1. Versioned JSON with stable anchors, status, URLs, normalized versions and exact spans | VERIFIED | `cli._run_parse` reads the bounded log, calls `parse_log`, then emits `parse_output`; the parser retains exact byte lines while deriving the versioned entry model. Current parser-line, entry, field and value tests passed, including byte reassembly negative controls. |
+| 2. Fences, multiline fields, parenthetical and missing statuses, mixed versions | VERIFIED | `_scan_fences` feeds both entry discovery and field collection, and `_next_field_state` implements the accepted D-19 boundaries. Current fence, continuation, status-kind and mixed-version tests passed. |
+| 3. Default dry run previews diff and leaves the log untouched | VERIFIED | `_run_apply_status` passes `write=False` by default; `apply_status_updates` plans and renders before any write branch. Current tests assert exact diff JSON, stable bytes/mtime/directory listing, repeatability, conflicts and invalid-input fail-closed behavior. |
+| 4. Atomic targeted write preserves symlink, mode, endings and untouched bytes and rejects stale status | VERIFIED | `write_atomically` resolves the symlink target, stages beside it, flushes/fchmods/fsyncs, re-reads and checks link count, replaces, then fsyncs the directory. Current paired controls cover raw symlink clobbering versus safe write, CRLF/untouched bytes, mode preservation, stale bytes, hard links, replay CAS and cleanup. |
+
+**Score:** 4/4 roadmap criteria and 62/63 plan truths verified. The sole plan-truth miss remains the harmless exact diagnostic wording drift described below; it does not weaken profile rejection, ordering, exit status, stdout silence, or the before-log-read guard.
+
+### Current Artifact, Wiring and Data-Flow Check
+
+| Flow | Status | Evidence |
+|---|---|---|
+| Profile/log bytes -> parser -> versioned JSON | VERIFIED | `cli.py:100-111` -> `parser.py:121-136,443-552`; real bounded bytes feed entries and serialized output, not a static fallback. |
+| Updates JSON -> conflict plan -> dry-run diff | VERIFIED | `cli.py:114-132` -> `parser.py:636-759,861-920`; parsed updates and current entry status feed conflicts, rewritten lines and the returned diff. |
+| Conflict-free write -> atomic target replacement | VERIFIED | `parser.py:784-900`; same-directory temp data, mode, pre-replace bytes/link count and post-replace directory sync all influence the result. |
+| Phase fixtures/tests -> production paths | VERIFIED | The 230-test run invokes the CLI and library paths with fixed independent expectations plus must-trip/must-pass controls; fixture writes only construct inputs or inject mutations and do not generate expected parser output. |
+
+### Current Test Quality and Anti-Pattern Audit
+
+| Check | Result |
+|---|---|
+| Requirement-linked tests | 230 collected and passed; no test was skipped in the completed run. Every platform-conditional skip predicate evaluated false on this host. |
+| Assertion strength | Behavioral/value level: exact payloads and bytes, inode/mode/mtime/link checks, ordered conflicts, failure injection and negative controls. |
+| Circular expectations | None found. Test-side writes create synthetic inputs or inject concurrent/failure conditions; expected JSON, diffs and byte replacements are fixed independently. |
+| Debt/stub scan | No `TBD`, `FIXME`, `XXX`, incomplete handler, or user-visible placeholder in the changed Phase 02 inputs. The two `placeholder` matches in `test_cli.py` are literal GitHub form fixture fields. |
+| Probe execution | N/A. No Phase 02 probe script is declared. |
+| Human verification | No new item. The real-log read-only count and all ten judgment-tier prohibitions remain resolved by the accepted `02-UAT.md`; this re-verification did not rerun or mutate the private log. |
+| Advisory | None. No new unevidenced blocker was introduced by the files changed since the previous verification. |
+
+**VERIFIED, amended D-19.** The December 9 operator amendment remains the governing field-boundary contract. Current tests prove that immediate unindented ATX headings, thematic breaks and block quotes end the field, while ordinary adjacent prose continues it; the unchanged multiline-status refusal protects status updates.
+
+**FAILED (diagnostic wording only), 02-03 shared-label message.** Current code still reports `incedental: profile PATH: fields: roles status, summary share the label "Status"` rather than the plan's `profile fields: roles ...` wording. The current subprocess test proves exit 2, empty stdout and rejection during profile loading before the log is read. The earlier disposition remains valid; no contract behavior regressed.
 
 ## Re-verification before Phase 05
 

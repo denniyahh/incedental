@@ -111,3 +111,11 @@ Evidence (file:line per threat) was gathered by gsd-security-auditor against com
 - [x] `status: verified` set in frontmatter
 
 **Approval:** verified 2026-12-06
+
+## Security Audit 2026-12-11
+
+| Metric | Count |
+|---|---|
+| Threats found | 30 |
+| Closed | 30 |
+| Open | 0 |
