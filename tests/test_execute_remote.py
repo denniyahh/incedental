@@ -354,6 +354,43 @@ def test_concurrent_completion_between_initial_progress_read_and_preflight(
     assert len(_posts(fake_gh)) == 1
 
 
+@pytest.mark.parametrize("advance", [False, True], ids=["unchanged", "log-only-advance"])
+def test_unlocked_preflight_retries_only_after_snapshot_advances(
+    remote_approval: _Approval,
+    fake_gh: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    advance: bool,
+) -> None:
+    original = remote_approval.log.read_bytes()
+    conflict = original.replace(b"Status:** open", b"Status:** closed", 1)
+    remote_approval.log.write_bytes(conflict)
+    files = remote_approval.files()
+    preflight, attempts = executor._preflight, 0
+
+    def preflight_then_correct(*args):
+        nonlocal attempts
+        attempts += 1
+        try:
+            return preflight(*args)
+        except executor.ExecutionError:
+            if advance and attempts == 1:
+                remote_approval.log.write_bytes(original)
+            raise
+
+    monkeypatch.setattr(executor, "_preflight", preflight_then_correct)
+    result = main(remote_approval.argv(write=True))
+    receipt = json.loads(capsys.readouterr().out)
+    if advance:
+        assert (result, attempts, len(_posts(fake_gh))) == (0, 2, 1)
+        assert receipt["results"][0]["outcome"] == "completed"
+    else:
+        assert (result, attempts, len(_posts(fake_gh))) == (2, 1, 0)
+        assert receipt["results"][0]["reason"] == "cas_mismatch"
+        assert remote_approval.log.read_bytes() == conflict
+        assert remote_approval.files() == files
+
+
 def test_create_fake_gh_control(fake_gh: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GH_PROMPT_DISABLED", "1")
     cmd = [

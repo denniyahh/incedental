@@ -116,6 +116,10 @@ def _check_target(profile_path: Path, bound_path: Path) -> os.stat_result:
     return info
 
 
+def _log_snapshot(info: os.stat_result) -> tuple[int, int, int, int, int]:
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
 def _read_effects(
     plan: ApprovedPlan, checkpoints: list[str], raw_effects: object
 ) -> dict[str, str | None]:
@@ -474,13 +478,13 @@ def _preflight(
     progress: _Progress,
     outcomes: list[_Outcome],
 ) -> set[int]:
-    before = _check_target(profile.log_path, plan.log_path)
+    before = _log_snapshot(_check_target(profile.log_path, plan.log_path))
     try:
         data = read_input(plan.log_path, parser.MAX_LOG_BYTES, require_regular=True)
         parsed = parse_log(data, profile)
     except InputError, InputReadError:
         raise ExecutionError("preflight", "log_unreadable") from None
-    if not os.path.samestat(before, _check_target(profile.log_path, plan.log_path)):
+    if before != _log_snapshot(_check_target(profile.log_path, plan.log_path)):
         raise ExecutionError("preflight", "snapshot_changed")
 
     entries = {entry.anchor: entry for entry in parsed.entries}
@@ -825,9 +829,9 @@ def execute_plan(profile: Profile, plan: ApprovedPlan, *, write: bool) -> dict[s
     outcomes = [_Outcome("pending", "unattempted") for _ in prepared]
     pii_passed = not prepared
     try:
+        before = _check_target(profile.log_path, plan.log_path) if prepared else None
         progress = _load_progress(plan)
-        if prepared:
-            _check_target(profile.log_path, plan.log_path)
+        if before is not None:
             _prepare_posts(profile, plan, prepared)
             pii_passed = True
             if not write:
@@ -838,9 +842,18 @@ def execute_plan(profile: Profile, plan: ApprovedPlan, *, write: bool) -> dict[s
                 outcomes = [_Outcome("preflight", "planned") for _ in prepared]
             else:
                 if not (progress.effects or progress.fork_effects):
-                    _preflight(profile, plan, prepared, progress, outcomes)
-                    _verify_targets(plan, prepared, progress)
-                    _preflight_forks(profile, plan, prepared, progress)
+                    try:
+                        _preflight(profile, plan, prepared, progress, outcomes)
+                    except ExecutionError:
+                        # The unlocked journal and log reads can straddle another checkpoint.
+                        current = _check_target(profile.log_path, plan.log_path)
+                        if _log_snapshot(before) == _log_snapshot(current) and (
+                            progress == _load_progress(plan)
+                        ):
+                            raise
+                    else:
+                        _verify_targets(plan, prepared, progress)
+                        _preflight_forks(profile, plan, prepared, progress)
                 try:
                     with approval_lock(plan.log_path):
                         outcomes = [_Outcome("pending", "unattempted") for _ in prepared]
