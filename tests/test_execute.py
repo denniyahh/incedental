@@ -7,6 +7,8 @@ from pathlib import Path
 import pytest
 
 from incedental.cli import main
+from incedental.execution_plan import load_approved_plan
+from incedental.executor import execute_plan
 from incedental.parser import heading_hash
 
 
@@ -100,3 +102,84 @@ def test_link_only_cli_preview_then_write(
         in log.read_bytes()
     )
     assert gh_calls == []
+
+
+def test_same_approval_retry_after_status_replace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = tmp_path / "incidents.md"
+    log.write_text(
+        "# Incident log\n\n## 2026-01-01 example tool\n- **Status:** open\n",
+        encoding="utf-8",
+    )
+    profile_path = tmp_path / "profile.json"
+    profile_path.write_text(
+        json.dumps(
+            {
+                "name": "example-project",
+                "log_path": str(log),
+                "upstream_repo": "example-org/example-repo",
+                "local_checkout": str(tmp_path),
+                "base_ref": "main",
+                "fork_repo": None,
+                "fork_labels": {"default": [], "bug": [], "enhancement": [], "needs_repro": []},
+                "pii_patterns": [],
+                "fields": {
+                    "status": "Status",
+                    "component": "Produced by",
+                    "artifact": "Artifact",
+                    "summary": "Summary",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    from incedental.config import load_profile
+
+    profile = load_profile(profile_path)
+    anchor = f"2026-01-01:{heading_hash('2026-01-01 example tool')}"
+    document: dict[str, object] = {
+        "schema_version": 1,
+        "approval_id": "abcdefabcdefabcdefabcdefabcdefab",
+        "approval_digest": "",
+        "profile": profile.name,
+        "upstream_repo": profile.upstream_repo,
+        "fork_repo": None,
+        "log_path": str(log.resolve()),
+        "clusters": [
+            {
+                "cluster_id": "one",
+                "upstream_action": "LINK_ONLY",
+                "upstream_number": 7,
+                "fork_action": "SKIP",
+                "entry_anchors": [{"anchor": anchor, "expected_status_raw": "open"}],
+                "target_status_template": "upstreamed ({upstream_url})",
+            }
+        ],
+    }
+    document["approval_digest"] = _digest(document)
+    plan_path = tmp_path / "plan.json"
+    plan_path.write_text(json.dumps(document), encoding="utf-8")
+    plan = load_approved_plan(plan_path, profile)
+    import incedental.executor as executor_module
+
+    original_commit = executor_module.commit_state
+    calls = 0
+
+    def fail_after_replace(path: Path, state: dict[str, object]) -> None:
+        nonlocal calls
+        calls += 1
+        original_commit(path, state)
+        if calls == 2:
+            raise OSError("injected journal failure")
+
+    monkeypatch.setattr(executor_module, "commit_state", fail_after_replace)
+    with pytest.raises(OSError):
+        execute_plan(profile, plan, write=True)
+    assert (
+        b"- **Status:** upstreamed (https://github.com/example-org/example-repo/issues/7)"
+        in log.read_bytes()
+    )
+    monkeypatch.setattr(executor_module, "commit_state", original_commit)
+    receipt = execute_plan(profile, plan, write=True)
+    assert receipt["results"][0]["outcome"] == "completed"
