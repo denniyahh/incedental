@@ -2,12 +2,22 @@
 
 import os
 import stat
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 from incedental import github
 from incedental.config import Profile
-from incedental.execution_plan import ApprovedCluster, ApprovedPlan
+from incedental.execution_plan import (
+    FORK_DATES_PREFIX,
+    FORK_UPSTREAM_PREFIX,
+    FORK_UPSTREAM_SLOT,
+    MAX_ISSUE_NUMBER,
+    ApprovedCluster,
+    ApprovedFork,
+    ApprovedPlan,
+    fork_header_lines,
+)
 from incedental.journal import JournalError, approval_lock, check_lock, commit_state, read_state
 from incedental.models import StatusUpdate
 from incedental.parser import (
@@ -45,6 +55,14 @@ class ExecutionError(Exception):
 
 
 @dataclass(frozen=True, slots=True)
+class _ForkDecision:
+    disposition: str
+    url: str | None = None
+    source_cluster_id: str | None = None
+    candidates: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class _Checkpoint:
     cluster: ApprovedCluster
     url: str | None
@@ -53,12 +71,21 @@ class _Checkpoint:
     post: github.Post | None = None
     issue: github.Issue | None = None
     effect_url: str | None = None
+    fork: _ForkDecision | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _ForkEffect:
+    disposition: str
+    number: int
+    url: str | None = None
 
 
 @dataclass(slots=True)
 class _Progress:
     checkpoints: list[str]
     effects: dict[str, str | None]
+    fork_effects: dict[str, _ForkEffect]
 
     def checkpoint(self, index: int) -> str | None:
         return self.checkpoints[index] if index < len(self.checkpoints) else None
@@ -128,6 +155,49 @@ def _read_effects(
     return effects
 
 
+def _read_fork_effects(
+    plan: ApprovedPlan, checkpoints: list[str], raw_effects: object
+) -> dict[str, _ForkEffect]:
+    if not isinstance(raw_effects, dict):
+        raise ExecutionError("journal", "journal_invalid")
+    effects: dict[str, _ForkEffect] = {}
+    for index, cluster in enumerate(plan.clusters[: len(checkpoints)]):
+        if cluster.fork is None:
+            continue
+        operation = cluster.fork.operation_id
+        pending = checkpoints[index] == "pending"
+        if operation not in raw_effects and pending:
+            continue
+        raw = raw_effects.get(operation)
+        if (
+            plan.fork_repo is None
+            or not isinstance(raw, dict)
+            or set(raw) != {"repo", "disposition", "number", "url"}
+            or raw["repo"] != plan.fork_repo
+            or raw["disposition"] not in ("create", "reuse")
+            or type(raw["number"]) is not int
+            or not 1 <= raw["number"] <= MAX_ISSUE_NUMBER
+            or (cluster.upstream_number is not None and raw["number"] != cluster.upstream_number)
+        ):
+            raise ExecutionError("journal", "journal_invalid", index=index)
+        url = raw["url"]
+        if url is None and pending and raw["disposition"] == "create":
+            effects[operation] = _ForkEffect("create", raw["number"])
+            continue
+        if not isinstance(url, str):
+            raise ExecutionError("journal", "journal_invalid", index=index)
+        try:
+            mirror_number = github.issue_number(url, plan.fork_repo)
+        except github.GitHubError:
+            raise ExecutionError("journal", "journal_invalid", index=index) from None
+        effects[operation] = _ForkEffect(
+            raw["disposition"], raw["number"], github.issue_url(plan.fork_repo, mirror_number)
+        )
+    if set(effects) != set(raw_effects):
+        raise ExecutionError("journal", "journal_invalid")
+    return effects
+
+
 def _load_progress(plan: ApprovedPlan) -> _Progress:
     try:
         if plan.clusters:
@@ -138,9 +208,10 @@ def _load_progress(plan: ApprovedPlan) -> _Progress:
     except OSError:
         raise ExecutionError("journal", "metadata_unreadable") from None
     if state is None:
-        return _Progress([], {})
+        return _Progress([], {}, {})
     if (
-        set(state) - {"upstream_effects"} != {"schema_version", "approval_digest", "checkpoints"}
+        set(state) - {"upstream_effects", "fork_effects"}
+        != {"schema_version", "approval_digest", "checkpoints"}
         or type(state["schema_version"]) is not int
         or state["schema_version"] != 1
     ):
@@ -156,7 +227,9 @@ def _load_progress(plan: ApprovedPlan) -> _Progress:
     ):
         raise ExecutionError("journal", "journal_invalid")
     return _Progress(
-        checkpoints, _read_effects(plan, checkpoints, state.get("upstream_effects", {}))
+        checkpoints,
+        _read_effects(plan, checkpoints, state.get("upstream_effects", {})),
+        _read_fork_effects(plan, checkpoints, state.get("fork_effects", {})),
     )
 
 
@@ -178,6 +251,16 @@ def _persist(
             }
             for cluster in plan.clusters
             if (operation := cluster.upstream_operation_id) in progress.effects
+        }
+    if progress.fork_effects:
+        state["fork_effects"] = {
+            operation: {
+                "repo": plan.fork_repo,
+                "disposition": effect.disposition,
+                "number": effect.number,
+                "url": effect.url,
+            }
+            for operation, effect in progress.fork_effects.items()
         }
     try:
         commit_state(plan.log_path, plan.approval_id, state)
@@ -205,10 +288,28 @@ def _resolved(
     checkpoint: _Checkpoint, issue: github.Issue, effect_url: str | None = None
 ) -> _Checkpoint:
     bound = _checkpoint(checkpoint.cluster, issue.repo, issue.url, checkpoint.post)
-    return replace(bound, issue=issue, effect_url=effect_url)
+    return replace(
+        checkpoint,
+        url=bound.url,
+        status=bound.status,
+        updates=bound.updates,
+        issue=issue,
+        effect_url=effect_url,
+    )
 
 
-def _prepare_posts(profile: Profile, prepared: list[_Checkpoint]) -> None:
+def _scan_outbound(
+    profile: Profile, log_path: Path, subjects: Sequence[ScanSubject], index: int
+) -> None:
+    try:
+        findings = scan_strings(subjects, profile.pii_patterns)
+    except ScanError:
+        raise ExecutionError("pii", "scanner_failed", index=index) from None
+    if findings or any(str(log_path) in subject.text for subject in subjects):
+        raise ExecutionError("pii", "pii_rejected", index=index)
+
+
+def _prepare_posts(profile: Profile, plan: ApprovedPlan, prepared: list[_Checkpoint]) -> None:
     for index, item in enumerate(prepared):
         cluster = item.cluster
         post = None
@@ -228,17 +329,43 @@ def _prepare_posts(profile: Profile, prepared: list[_Checkpoint]) -> None:
             raise ExecutionError(
                 "transport", error.reason, index=index, field=error.field
             ) from None
-        try:
-            targets = (
-                ScanSubject("repo", profile.upstream_repo),
-                ScanSubject("number", str(cluster.upstream_number)),
-            )
-            findings = scan_strings(post.subjects if post else targets, profile.pii_patterns)
-        except ScanError:
-            raise ExecutionError("pii", "scanner_failed", index=index) from None
-        if findings:
-            raise ExecutionError("pii", "pii_rejected", index=index)
+        targets = (
+            ScanSubject("repo", profile.upstream_repo),
+            ScanSubject("number", str(cluster.upstream_number)),
+        )
+        _scan_outbound(profile, plan.log_path, post.subjects if post else targets, index)
+        if cluster.fork is not None and (repo := plan.fork_repo) is not None:
+            _prepare_fork_post(profile, plan.log_path, repo, cluster.fork, index)
+            if item.url is not None:
+                _prepare_fork_post(profile, plan.log_path, repo, cluster.fork, index, url=item.url)
         prepared[index] = replace(item, post=post)
+
+
+def _prepare_fork_post(
+    profile: Profile,
+    log_path: Path,
+    repo: str,
+    fork: ApprovedFork,
+    index: int,
+    *,
+    url: str | None = None,
+) -> github.Post:
+    group = profile.fork_labels.get(fork.label_group)
+    defaults = profile.fork_labels.get("default", ())
+    if group is None or tuple(dict.fromkeys((*defaults, *group))) != fork.labels:
+        raise ExecutionError("preflight", "fork_labels_changed", index=index)
+    body = (
+        fork.body_template
+        if url is None
+        else fork.body_template.replace(FORK_UPSTREAM_SLOT, url, 1)
+    )
+    try:
+        post = github.prepare_create(repo, fork.title, body, fork.labels)
+    except github.GitHubError as error:
+        field = f"fork_{error.field}" if error.field is not None else None
+        raise ExecutionError("transport", error.reason, index=index, field=field) from None
+    _scan_outbound(profile, log_path, post.subjects, index)
+    return post
 
 
 def _verify_targets(plan: ApprovedPlan, prepared: list[_Checkpoint], progress: _Progress) -> None:
@@ -260,6 +387,36 @@ def _verify_targets(plan: ApprovedPlan, prepared: list[_Checkpoint], progress: _
             and issue.state != "open"
         ):
             raise ExecutionError("target", "issue_closed", index=index)
+
+
+def _verify_created_mirror(issue: github.Issue, upstream_url: str) -> None:
+    if fork_header_lines(issue.body, FORK_UPSTREAM_PREFIX) != [FORK_UPSTREAM_PREFIX + upstream_url]:
+        raise github.GitHubError("unexpected_mirror_reference")
+
+
+def _verify_reused_mirror(repo: str, url: str, upstream_repo: str, number: int) -> github.Issue:
+    issue = github.read_issue(repo, github.issue_number(url, repo))
+    if number not in github.mirror_references(issue, upstream_repo):
+        raise github.GitHubError("unexpected_mirror_reference")
+    return issue
+
+
+def _reconcile_fork(
+    plan: ApprovedPlan, item: _Checkpoint, effect: _ForkEffect, operation: str, index: int
+) -> github.Issue:
+    upstream_url = github.issue_url(plan.upstream_repo, effect.number)
+    if item.url != upstream_url or plan.fork_repo is None:
+        raise ExecutionError("reconcile", "unexpected_mirror_target", index=index)
+    try:
+        if effect.disposition == "reuse" and effect.url is not None:
+            return _verify_reused_mirror(
+                plan.fork_repo, effect.url, plan.upstream_repo, effect.number
+            )
+        issue = github.reconcile_create(plan.fork_repo, operation, effect.url)
+        _verify_created_mirror(issue, upstream_url)
+    except github.GitHubError as error:
+        raise ExecutionError("reconcile", error.reason, index=index) from None
+    return issue
 
 
 def _reconcile_remote(
@@ -289,6 +446,20 @@ def _reconcile_remote(
             if recorded is None:
                 recovered.add(index)
             outcomes[index] = _Outcome("checkpoint", "partially_applied")
+        fork = item.cluster.fork
+        if (
+            fork is not None
+            and (effect := progress.fork_effects.get(fork.operation_id)) is not None
+        ):
+            item = prepared[index]
+            prepared[index] = replace(item, fork=_ForkDecision(effect.disposition))
+            mirror = _reconcile_fork(plan, item, effect, fork.operation_id, index)
+            prepared[index] = replace(item, fork=_ForkDecision(effect.disposition, mirror.url))
+            progress.fork_effects[fork.operation_id] = replace(effect, url=mirror.url)
+            if effect.url is None:
+                recovered.add(index)
+            if effect.disposition == "create":
+                outcomes[index] = _Outcome("checkpoint", "partially_applied")
         if progress.checkpoint(index) == "completed":
             outcomes[index] = _Outcome("complete", "completed")
     return recovered
@@ -310,7 +481,7 @@ def _preflight(
     if not os.path.samestat(before, _check_target(profile.log_path, plan.log_path)):
         raise ExecutionError("preflight", "snapshot_changed")
 
-    status_by_anchor = {entry.anchor: entry.status_raw for entry in parsed.entries}
+    entries = {entry.anchor: entry for entry in parsed.entries}
     already_applied: set[int] = set()
     updates: list[StatusUpdate] = []
     cluster_indices: list[int] = []
@@ -319,8 +490,13 @@ def _preflight(
         pending_applied = (
             stored == "pending"
             and checkpoint.url is not None
+            and (
+                checkpoint.cluster.fork is None
+                or (checkpoint.fork is not None and checkpoint.fork.url is not None)
+            )
             and all(
-                status_by_anchor.get(update.anchor) == update.new_status
+                (entry := entries.get(update.anchor)) is not None
+                and entry.status_raw == update.new_status
                 for update in checkpoint.updates
             )
         )
@@ -343,7 +519,101 @@ def _preflight(
     if failure is not None:
         raise ExecutionError("preflight", failure.reason.value, index=first_failed)
 
+    for index, item in enumerate(prepared):
+        fork = item.cluster.fork
+        if fork is not None:
+            dates = dict.fromkeys(
+                entries[entry.anchor].date for entry in item.cluster.entry_anchors
+            )
+            if fork_header_lines(fork.body_template, FORK_DATES_PREFIX) != [
+                FORK_DATES_PREFIX + ", ".join(dates)
+            ]:
+                raise ExecutionError("preflight", "fork_incident_dates_changed", index=index)
+
     return already_applied
+
+
+def _choose_fork(
+    prepared: list[_Checkpoint], index: int, candidates: Sequence[github.Issue]
+) -> _ForkDecision:
+    if len(candidates) > 1:
+        prepared[index] = replace(
+            prepared[index],
+            fork=_ForkDecision("ambiguous", candidates=tuple(issue.url for issue in candidates)),
+        )
+        raise ExecutionError("fork", "fork_mirror_ambiguous", index=index)
+    if candidates:
+        return _ForkDecision("reuse", candidates[0].url)
+    return _ForkDecision("create")
+
+
+def _check_labels(labels: tuple[str, ...], available: frozenset[str], index: int) -> None:
+    if not available.issuperset(labels):
+        raise ExecutionError("fork", "fork_label_missing", index=index)
+
+
+def _fork_labels(repo: str, index: int) -> frozenset[str]:
+    try:
+        return github.list_labels(repo)
+    except github.GitHubError as error:
+        raise ExecutionError("fork", error.reason, index=index) from None
+
+
+def _add_confirmed_mirror(
+    issues: dict[str, github.Issue], repo: str, upstream_repo: str, effect: _ForkEffect
+) -> None:
+    if effect.url is None:
+        return
+    issue = issues.get(effect.url)
+    if issue is None or effect.number not in github.mirror_references(issue, upstream_repo):
+        issues[effect.url] = _verify_reused_mirror(repo, effect.url, upstream_repo, effect.number)
+
+
+def _preflight_forks(
+    profile: Profile, plan: ApprovedPlan, prepared: list[_Checkpoint], progress: _Progress
+) -> None:
+    repo = plan.fork_repo
+    if repo is None:
+        return
+    active = [
+        (index, item, fork)
+        for index, item in enumerate(prepared)
+        if (fork := item.cluster.fork) is not None and item.fork is None
+    ]
+    if not active:
+        return
+    for index, item, fork in active:
+        if item.cluster.upstream_number is None and item.issue is not None:
+            _prepare_fork_post(profile, plan.log_path, repo, fork, index, url=item.issue.url)
+    numbers = [item.issue.number for _, item, _ in active if item.issue is not None]
+    targets = set(numbers)
+    try:
+        issues = {issue.url: issue for issue in github.list_issues(repo)}
+        for effect in progress.fork_effects.values():
+            if effect.number in targets:
+                _add_confirmed_mirror(issues, repo, plan.upstream_repo, effect)
+    except github.GitHubError as error:
+        raise ExecutionError("fork", error.reason, index=active[0][0]) from None
+    matches = github.find_mirrors(tuple(issues.values()), plan.upstream_repo, numbers)
+    earlier_creates: dict[int, str] = {}
+    available_labels = None
+    for index, item, fork in active:
+        if item.issue is None:
+            choice = _ForkDecision("pending_upstream_identity")
+        else:
+            number = item.issue.number
+            choice = _choose_fork(prepared, index, matches[number])
+            if choice.disposition == "create":
+                source_id = earlier_creates.get(number)
+                if source_id is not None:
+                    choice = _ForkDecision("reuse", source_cluster_id=source_id)
+                else:
+                    earlier_creates[number] = item.cluster.cluster_id
+        if choice.disposition != "reuse" and fork.labels:
+            if available_labels is None:
+                available_labels = _fork_labels(repo, index)
+            _check_labels(fork.labels, available_labels, index)
+        prepared[index] = replace(item, fork=choice)
 
 
 def _apply_checkpoint(
@@ -366,6 +636,60 @@ def _apply_checkpoint(
     if applied.conflicts:
         raise ExecutionError("checkpoint", applied.conflicts[0].reason.value, index=index)
     return bool(applied.unified_diff)
+
+
+def _fresh_fork_candidates(
+    repo: str, upstream: github.Issue, effects: Sequence[_ForkEffect], index: int
+) -> list[github.Issue]:
+    try:
+        issues = {issue.url: issue for issue in github.list_issues(repo)}
+        for effect in effects:
+            if effect.number == upstream.number:
+                # A confirmed issue can lag behind the inventory or lose its reference.
+                _add_confirmed_mirror(issues, repo, upstream.repo, effect)
+    except github.GitHubError as error:
+        raise ExecutionError("fork", error.reason, index=index) from None
+    return github.find_mirrors(tuple(issues.values()), upstream.repo, (upstream.number,))[
+        upstream.number
+    ]
+
+
+def _execute_fork(
+    profile: Profile,
+    plan: ApprovedPlan,
+    prepared: list[_Checkpoint],
+    progress: _Progress,
+    outcomes: list[_Outcome],
+    index: int,
+) -> None:
+    item = prepared[index]
+    fork, repo, upstream = item.cluster.fork, plan.fork_repo, item.issue
+    if fork is None or fork.operation_id in progress.fork_effects:
+        return
+    if upstream is None or repo is None:
+        raise ExecutionError("fork", "unresolved_mirror_target", index=index)
+    candidates = _fresh_fork_candidates(
+        repo, upstream, tuple(progress.fork_effects.values()), index
+    )
+    decision = _choose_fork(prepared, index, candidates)
+    prepared[index] = replace(item, fork=decision)
+    effect = _ForkEffect(decision.disposition, upstream.number, decision.url)
+    if decision.disposition == "create":
+        if fork.labels:
+            _check_labels(fork.labels, _fork_labels(repo, index), index)
+        post = _prepare_fork_post(profile, plan.log_path, repo, fork, index, url=upstream.url)
+        progress.fork_effects[fork.operation_id] = effect
+        _persist(plan, progress, index, reason="fork_intent_not_saved")
+        try:
+            issue = github.create_issue(post, repo, fork.operation_id)
+            _verify_created_mirror(issue, upstream.url)
+        except github.GitHubError as error:
+            raise ExecutionError("fork", error.reason, index=index) from None
+        effect = replace(effect, url=issue.url)
+        prepared[index] = replace(item, fork=replace(decision, url=issue.url))
+        outcomes[index] = _Outcome("checkpoint", "partially_applied")
+    progress.fork_effects[fork.operation_id] = effect
+    _persist(plan, progress, index, reason="fork_confirmation_not_saved")
 
 
 def _execute_checkpoints(
@@ -412,6 +736,7 @@ def _execute_checkpoints(
                 _persist(plan, progress, index, reason="confirmation_not_saved")
         elif index in recovered:
             _persist(plan, progress, index, reason="confirmation_not_saved")
+        _execute_fork(profile, plan, prepared, progress, outcomes, index)
         applied = index in already_applied or _apply_checkpoint(profile, plan, checkpoint, index)
         progress.checkpoints[index] = "completed"
         _persist(plan, progress, index, reason="completion_not_saved", replaced=applied)
@@ -446,6 +771,19 @@ def _receipt(
             result["upstream_state"] = item.issue.state
         if item.effect_url is not None:
             result["effect_url"] = item.effect_url
+        if item.cluster.fork is None:
+            result["fork_disposition"] = "skip"
+        else:
+            result["fork_operation_id"] = item.cluster.fork.operation_id
+        if item.fork is not None:
+            if item.fork.candidates:
+                result["fork_candidates"] = item.fork.candidates
+            else:
+                result["fork_disposition"] = item.fork.disposition
+            if item.fork.url is not None:
+                result["fork_url"] = item.fork.url
+            if item.fork.source_cluster_id is not None:
+                result["fork_source_cluster_id"] = item.fork.source_cluster_id
         results.append(result)
         if outcome.outcome in summary:
             summary[outcome.outcome] += 1
@@ -482,24 +820,28 @@ def execute_plan(profile: Profile, plan: ApprovedPlan, *, write: bool) -> dict[s
         progress = _load_progress(plan)
         if prepared:
             _check_target(profile.log_path, plan.log_path)
-            _prepare_posts(profile, prepared)
+            _prepare_posts(profile, plan, prepared)
             pii_passed = True
             if not write:
                 _reconcile_remote(plan, prepared, progress, outcomes)
                 _preflight(profile, plan, prepared, progress, outcomes)
                 _verify_targets(plan, prepared, progress)
+                _preflight_forks(profile, plan, prepared, progress)
                 outcomes = [_Outcome("preflight", "planned") for _ in prepared]
             else:
-                if not progress.effects:
+                if not (progress.effects or progress.fork_effects):
                     _preflight(profile, plan, prepared, progress, outcomes)
                     _verify_targets(plan, prepared, progress)
+                    _preflight_forks(profile, plan, prepared, progress)
                 try:
                     with approval_lock(plan.log_path):
                         outcomes = [_Outcome("pending", "unattempted") for _ in prepared]
+                        prepared = [replace(item, fork=None) for item in prepared]
                         progress = _load_progress(plan)
                         recovered = _reconcile_remote(plan, prepared, progress, outcomes)
                         already_applied = _preflight(profile, plan, prepared, progress, outcomes)
                         _verify_targets(plan, prepared, progress)
+                        _preflight_forks(profile, plan, prepared, progress)
                         _execute_checkpoints(
                             profile, plan, prepared, progress, already_applied, outcomes, recovered
                         )

@@ -11,12 +11,32 @@ from incedental.parser import MAX_UPDATES_BYTES, InputError, InputReadError, rea
 
 _APPROVAL_ID = re.compile(r"[0-9a-f]{32}\Z")
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
+MAX_ISSUE_NUMBER = 9223372036854775807
+FORK_UPSTREAM_SLOT = "{upstream_url}"
+FORK_UPSTREAM_PREFIX = "Upstream: "
+FORK_DATES_PREFIX = "Incident dates: "
+_FORK_KEYS = {
+    "fork_label_group",
+    "fork_labels",
+    "fork_title",
+    "fork_body_template",
+    "fork_operation_id",
+}
 
 
 @dataclass(frozen=True, slots=True)
 class EntryAnchor:
     anchor: str
     expected_status_raw: str
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovedFork:
+    label_group: str
+    labels: tuple[str, ...]
+    title: str
+    body_template: str
+    operation_id: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,6 +52,7 @@ class ApprovedCluster:
     draft_labels: tuple[str, ...] = ()
     upstream_operation_id: str | None = None
     evidence_body: str | None = None
+    fork: ApprovedFork | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,6 +125,37 @@ def _read_operation(operation: object, body: str, operations: set[str], index: i
         raise _fail(f"clusters[{index}] has an invalid or duplicated operation marker")
     operations.add(operation)
     return operation
+
+
+def fork_header_lines(body: str, prefix: str) -> list[str]:
+    """Extract canonical standalone Markdown header lines without rewriting the body."""
+    return [line for line in body.replace("\r\n", "\n").split("\n") if line.startswith(prefix)]
+
+
+def _read_fork(raw: dict[str, object], operations: set[str], index: int) -> ApprovedFork:
+    group, labels, title, body = (
+        raw[field]
+        for field in ("fork_label_group", "fork_labels", "fork_title", "fork_body_template")
+    )
+    if (
+        not isinstance(group, str)
+        or not group.strip()
+        or not isinstance(labels, list)
+        or any(not isinstance(label, str) or not label.strip() for label in labels)
+        or not isinstance(title, str)
+        or not title.strip()
+        or not isinstance(body, str)
+    ):
+        raise _fail(f"clusters[{index}] has invalid fork fields")
+    if (
+        body.count(FORK_UPSTREAM_SLOT) != 1
+        or fork_header_lines(body, FORK_UPSTREAM_PREFIX)
+        != [FORK_UPSTREAM_PREFIX + FORK_UPSTREAM_SLOT]
+        or len(fork_header_lines(body, FORK_DATES_PREFIX)) != 1
+    ):
+        raise _fail(f"clusters[{index}].fork_body_template has invalid required lines")
+    operation = _read_operation(raw["fork_operation_id"], body, operations, index)
+    return ApprovedFork(group, tuple(labels), title, body, operation)
 
 
 def load_approved_plan(path: Path, profile: Profile) -> ApprovedPlan:
@@ -180,12 +232,15 @@ def load_approved_plan(path: Path, profile: Profile) -> ApprovedPlan:
             "target_status_template",
         }
         action = raw_cluster.get("upstream_action")
+        fork_action = raw_cluster.get("fork_action")
         if action == "CREATE_NEW":
             keys.update(("draft_title", "draft_body", "upstream_operation_id"))
             if "draft_labels" in raw_cluster:
                 keys.add("draft_labels")
         elif action == "ADD_EVIDENCE":
             keys.update(("evidence_body", "upstream_operation_id"))
+        if fork_action == "ENSURE_MIRROR":
+            keys.update(_FORK_KEYS)
         if set(raw_cluster) != keys:
             raise _fail(f"clusters[{index}] has invalid fields")
         cluster_id = raw_cluster["cluster_id"]
@@ -202,8 +257,8 @@ def load_approved_plan(path: Path, profile: Profile) -> ApprovedPlan:
             operation = _read_operation(
                 raw_cluster["upstream_operation_id"], body, operations, index
             )
-        elif type(number) is not int or number <= 0:
-            raise _fail("upstream_number must be a positive integer")
+        elif type(number) is not int or not 1 <= number <= MAX_ISSUE_NUMBER:
+            raise _fail("upstream_number must be a positive signed 64-bit integer")
         if action == "ADD_EVIDENCE":
             evidence = raw_cluster["evidence_body"]
             if not isinstance(evidence, str):
@@ -213,11 +268,16 @@ def load_approved_plan(path: Path, profile: Profile) -> ApprovedPlan:
             )
             if not evidence.partition(operation_marker(operation))[0].strip():
                 raise _fail(f"clusters[{index}].evidence_body is empty before its marker")
-        if (
-            action not in ("LINK_ONLY", "CREATE_NEW", "ADD_EVIDENCE")
-            or raw_cluster["fork_action"] != "SKIP"
+        if action not in ("LINK_ONLY", "CREATE_NEW", "ADD_EVIDENCE") or fork_action not in (
+            "SKIP",
+            "ENSURE_MIRROR",
         ):
             raise _fail("unsupported upstream or fork action")
+        fork = None
+        if fork_action == "ENSURE_MIRROR":
+            if profile.fork_repo is None:
+                raise _fail("ENSURE_MIRROR requires a fork repository")
+            fork = _read_fork(raw_cluster, operations, index)
         if raw_cluster["target_status_template"] != "upstreamed ({upstream_url})":
             raise _fail("target_status_template is invalid")
         raw_anchors = raw_cluster["entry_anchors"]
@@ -245,7 +305,7 @@ def load_approved_plan(path: Path, profile: Profile) -> ApprovedPlan:
                 cluster_id,
                 action,
                 number,
-                "SKIP",
+                fork_action,
                 tuple(selected),
                 "upstreamed ({upstream_url})",
                 title,
@@ -253,6 +313,7 @@ def load_approved_plan(path: Path, profile: Profile) -> ApprovedPlan:
                 labels,
                 operation,
                 evidence,
+                fork,
             )
         )
     return ApprovedPlan(

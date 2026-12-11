@@ -9,11 +9,10 @@ import subprocess
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
-from incedental.execution_plan import has_operation_marker
+from incedental.execution_plan import MAX_ISSUE_NUMBER, has_operation_marker
 from incedental.pii import ScanSubject
 
 _TIMEOUT = 30
-MAX_ISSUE_NUMBER = 9223372036854775807
 _ISSUE_URL = re.compile(r"https://github\.com/([^/]+/[^/]+)/issues/([1-9][0-9]{0,18})")
 _MIRROR_REFERENCE = re.compile(
     r"(?<![\w./%+-])(?ai:https://github\.com/([a-z0-9-]+/[a-z0-9_.-]+)/issues/"
@@ -258,6 +257,18 @@ def list_issues(repo: str) -> tuple[Issue, ...]:
             if prior != issue:
                 raise GitHubError("gh_conflicting_listing")
     return tuple(items.values())
+
+
+def list_labels(repo: str) -> frozenset[str]:
+    """Read existing label names across all pages in the approved repository."""
+    labels: set[str] = set()
+    for record in _records(_read(f"repos/{repo}/labels?per_page=100", pages=True)):
+        name = record.get("name") if isinstance(record, dict) else None
+        if not isinstance(name, str) or not name.strip():
+            raise GitHubError("gh_invalid_label")
+        _encode(name, "label", argv=True)
+        labels.add(name)
+    return frozenset(labels)
 
 
 def mirror_references(issue: Issue, upstream_repo: str) -> set[int]:

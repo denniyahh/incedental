@@ -93,6 +93,7 @@ def test_fork_cli_previews_and_creates_once(fork_approval: _Approval, fork_gh: P
 
 def test_fork_known_previews_and_reuses_same_batch(fork_approval: _Approval, fork_gh: Path) -> None:
     _seed_issues(fork_gh, _issue(12), _issue(24))
+    _fork_pages(fork_gh, [], labels=LABELS, hide_created=True)
     repeated = {**_cluster(12, 2), "cluster_id": "second-link"}
     fork_approval.save(
         clusters=[_ensure(_cluster(12, 1)), _ensure(repeated, operation="e" * 32), _cluster(24, 3)]
@@ -201,7 +202,9 @@ def test_fork_scans_only_assigned_upstream_url_again_before_post(
 ) -> None:
     _profile(
         fork_approval,
-        pii_patterns=[r"^Upstream: https://github\.com/example-org/example-repo/issues/101$"],
+        pii_patterns=[
+            r"(?m)^Upstream: https://github\.com/example-org/example-repo/issues/101\r?$"
+        ],
     )
     before = fork_approval.log.read_bytes()
     assert _rows(_run(fork_approval))[0]["fork_disposition"] == "pending_upstream_identity"
@@ -213,6 +216,24 @@ def test_fork_scans_only_assigned_upstream_url_again_before_post(
     _profile(fork_approval, pii_patterns=[])
     assert _rows(_run(fork_approval, write=True))[0]["outcome"] == "completed"
     assert len(_posts(fork_gh)) == 2
+
+
+def test_fork_new_upstream_ambiguity_stops_after_verified_upstream(
+    fork_approval: _Approval, fork_gh: Path
+) -> None:
+    before = fork_approval.log.read_bytes()
+    body = f"Upstream: {_url(UPSTREAM, 101)}"
+    _fork_pages(fork_gh, [_mirror(13, body=body)], [_mirror(8, body=body)], labels=LABELS)
+    assert _rows(_run(fork_approval))[0]["fork_disposition"] == "pending_upstream_identity"
+    failed = _rows(_run(fork_approval, write=True), code=2)[0]
+    assert failed["outcome"] == "partially_applied"
+    assert failed["fork_candidates"] == [_url(FORK, 8), _url(FORK, 13)]
+    assert len(_posts(fork_gh)) == 1
+    assert _fork_posts(fork_gh) == []
+    assert fork_approval.log.read_bytes() == before
+    _fork_pages(fork_gh, [_mirror(13, body=body)], labels=LABELS)
+    assert _rows(_run(fork_approval, write=True))[0]["fork_url"] == _url(FORK, 13)
+    assert len(_posts(fork_gh)) == 1
 
 
 @pytest.mark.parametrize("obstruction", ["zero", "ordinary", "wrong_target", "multiple", "failed"])
