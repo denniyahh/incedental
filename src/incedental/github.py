@@ -5,7 +5,10 @@ import io
 import json
 import os
 import re
+import shutil
+import struct
 import subprocess
+import sys
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
@@ -18,6 +21,14 @@ from incedental.execution_plan import (
 from incedental.pii import ScanSubject
 
 _TIMEOUT = 30
+_LINUX_STRING_LIMIT = 32 * os.sysconf("SC_PAGESIZE") if sys.platform == "linux" else None
+_POINTER_BYTES = struct.calcsize("P")
+_GH_ENV = {
+    "GH_PROMPT_DISABLED": "1",
+    "GH_NO_UPDATE_NOTIFIER": "1",
+    "GH_NO_EXTENSION_UPDATE_NOTIFIER": "1",
+    "GH_PAGER": "cat",
+}
 _ISSUE_URL = re.compile(r"https://github\.com/([^/]+/[^/]+)/issues/([1-9][0-9]{0,18})")
 _MIRROR_REFERENCE = re.compile(
     r"(?<![\w./%+-])(?ai:https://github\.com/([a-z0-9-]+/[a-z0-9_.-]+)/issues/"
@@ -110,9 +121,12 @@ def _encode(value: str, location: str, *, argv: bool = False) -> bytes:
     if argv and "\x00" in value:
         raise GitHubError("invalid_argv", field=location)
     try:
-        return value.encode("utf-8")
+        encoded = value.encode("utf-8")
     except UnicodeError:
         raise GitHubError("invalid_utf8", field=location) from None
+    if argv and _LINUX_STRING_LIMIT is not None and len(encoded) + 1 > _LINUX_STRING_LIMIT:
+        raise GitHubError("argv_too_large", field=location)
+    return encoded
 
 
 def _label_argument(labels: tuple[str, ...]) -> str:
@@ -121,7 +135,27 @@ def _label_argument(labels: tuple[str, ...]) -> str:
     return f"--label={stream.getvalue()[:-2]}"
 
 
+def _check_command_size(argv: tuple[bytes, ...], env: dict[str, str]) -> None:
+    env_sizes = [len(os.fsencode(f"{key}={value}")) + 1 for key, value in env.items()]
+    if _LINUX_STRING_LIMIT is not None and any(size > _LINUX_STRING_LIMIT for size in env_sizes):
+        raise GitHubError("argv_too_large")
+    # execve accounts for terminated strings, the executable name and argv/envp pointers.
+    executable = os.fsdecode(argv[0])
+    resolved = shutil.which(executable, path=env.get("PATH")) or executable
+    total = (
+        sum(len(argument) + 1 for argument in argv)
+        + sum(env_sizes)
+        + len(os.fsencode(resolved))
+        + 1
+        + (len(argv) + len(env) + 2) * _POINTER_BYTES
+    )
+    limit = os.sysconf("SC_ARG_MAX")
+    if limit > 0 and total > limit:
+        raise GitHubError("argv_too_large")
+
+
 def _prepared(argv: tuple[bytes, ...], fields: list[tuple[str, str]], body: str) -> Post:
+    _check_command_size(argv, {**os.environ, **_GH_ENV})
     subjects = tuple(ScanSubject(location, value) for location, value in (*fields, ("body", body)))
     return Post(argv, _encode(body, "body"), subjects)
 
@@ -162,13 +196,8 @@ def prepare_comment(repo: str, number: int, body: str) -> Post:
 
 
 def _run(argv: tuple[bytes, ...], body: bytes = b"") -> str:
-    env = {
-        **os.environ,
-        "GH_PROMPT_DISABLED": "1",
-        "GH_NO_UPDATE_NOTIFIER": "1",
-        "GH_NO_EXTENSION_UPDATE_NOTIFIER": "1",
-        "GH_PAGER": "cat",
-    }
+    env = {**os.environ, **_GH_ENV}
+    _check_command_size(argv, env)
     try:
         result = subprocess.run(  # noqa: S603 - fixed gh command, checked argument boundaries
             list(argv),
