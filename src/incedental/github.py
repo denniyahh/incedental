@@ -1,0 +1,220 @@
+"""Pinned GitHub CLI transport and scoped, typed issue identities."""
+
+import csv
+import io
+import json
+import os
+import re
+import subprocess
+from collections.abc import Iterable
+from dataclasses import dataclass
+
+from incedental.execution_plan import has_operation_marker
+from incedental.pii import ScanSubject
+
+_TIMEOUT = 30
+_ISSUE_URL = re.compile(r"https://github\.com/([^/]+/[^/]+)/issues/([1-9][0-9]{0,18})")
+
+
+class GitHubError(Exception):
+    """A safe, fixed error code from transport, parsing or identity checks."""
+
+    def __init__(self, reason: str, *, field: str | None = None) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.field = field
+
+
+@dataclass(frozen=True, slots=True)
+class Issue:
+    repo: str
+    number: int
+    state: str
+    title: str
+    body: str
+
+    @property
+    def url(self) -> str:
+        return issue_url(self.repo, self.number)
+
+
+@dataclass(frozen=True, slots=True)
+class Post:
+    argv: tuple[bytes, ...]
+    body: bytes
+    subjects: tuple[ScanSubject, ...]
+
+
+def issue_url(repo: str, number: int) -> str:
+    """Construct a canonical URL from an approved repo and a typed issue number."""
+    return f"https://github.com/{repo}/issues/{number}"
+
+
+def issue_number(url: str, repo: str) -> int:
+    """Accept only a canonical GitHub issue URL scoped to the expected repo."""
+    match = _ISSUE_URL.fullmatch(url)
+    if match is None or match[1].casefold() != repo.casefold():
+        raise GitHubError("unexpected_issue_identity")
+    return int(match[2])
+
+
+def _encode(value: str, location: str, *, argv: bool = False) -> bytes:
+    if argv and "\x00" in value:
+        raise GitHubError("invalid_argv", field=location)
+    try:
+        return value.encode("utf-8")
+    except UnicodeError:
+        raise GitHubError("invalid_utf8", field=location) from None
+
+
+def _label_argument(labels: tuple[str, ...]) -> str:
+    stream = io.StringIO(newline="")
+    csv.writer(stream, lineterminator="\r\n").writerow(labels)
+    return f"--label={stream.getvalue()[:-2]}"
+
+
+def prepare_create(repo: str, title: str, body: str, labels: tuple[str, ...] = ()) -> Post:
+    """Freeze exact issue create argument bytes and the approved body before launch."""
+    fields = [("repo", f"github.com/{repo}"), ("title", title)]
+    arguments = [_encode(f"--{field}={value}", field, argv=True) for field, value in fields]
+    for index, label in enumerate(labels):
+        _encode(label, f"labels[{index}]", argv=True)
+    argv = (b"gh", b"issue", b"create", *arguments, b"--body-file", b"-")
+    if labels:
+        label_argument = _label_argument(labels)
+        argv = (*argv, _encode(label_argument, "labels", argv=True))
+        fields.extend((f"labels[{index}]", label) for index, label in enumerate(labels))
+        fields.append(("label_argument", label_argument))
+    return Post(
+        argv,
+        _encode(body, "body"),
+        tuple(ScanSubject(location, value) for location, value in (*fields, ("body", body))),
+    )
+
+
+def _run(argv: tuple[bytes, ...], body: bytes = b"") -> str:
+    env = {
+        **os.environ,
+        "GH_PROMPT_DISABLED": "1",
+        "GH_NO_UPDATE_NOTIFIER": "1",
+        "GH_NO_EXTENSION_UPDATE_NOTIFIER": "1",
+        "GH_PAGER": "cat",
+    }
+    try:
+        result = subprocess.run(  # noqa: S603 - fixed gh command, checked argument boundaries
+            list(argv),
+            input=body,
+            capture_output=True,
+            check=False,
+            shell=False,
+            timeout=_TIMEOUT,
+            env=env,
+        )
+    except subprocess.TimeoutExpired:
+        raise GitHubError("gh_timeout") from None
+    except OSError, ValueError:
+        raise GitHubError("gh_launch_failed") from None
+    if result.returncode != 0:
+        raise GitHubError("gh_failed")
+    try:
+        return result.stdout.decode("utf-8")
+    except UnicodeError:
+        raise GitHubError("gh_invalid_response") from None
+
+
+def _unique_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate key")
+    return result
+
+
+def _read(endpoint: str, *, pages: bool = False) -> object:
+    argv: tuple[bytes, ...] = (b"gh", b"api", b"--hostname", b"github.com", b"--method", b"GET")
+    if pages:
+        argv = (*argv, b"--paginate", b"--slurp")
+    data = _run((*argv, _encode(endpoint, "endpoint", argv=True)))
+    try:
+        return json.loads(data, object_pairs_hook=_unique_pairs)
+    except ValueError, RecursionError:
+        raise GitHubError("gh_invalid_response") from None
+
+
+def _parse_issue(value: object, repo: str) -> Issue | None:
+    if not isinstance(value, dict):
+        raise GitHubError("gh_invalid_issue")
+    number, url, state, title, body = (
+        value.get(field) for field in ("number", "html_url", "state", "title", "body")
+    )
+    if (
+        "body" not in value
+        or type(number) is not int
+        or number <= 0
+        or not isinstance(url, str)
+        or state not in ("open", "closed")
+        or not isinstance(title, str)
+        or (body is not None and not isinstance(body, str))
+    ):
+        raise GitHubError("gh_invalid_issue")
+    if "pull_request" in value:
+        if not isinstance(value["pull_request"], dict):
+            raise GitHubError("gh_invalid_issue")
+        return None
+    if issue_number(url, repo) != number:
+        raise GitHubError("unexpected_issue_identity")
+    return Issue(repo, number, state, title, body or "")
+
+
+def _records(value: object) -> Iterable[object]:
+    if not isinstance(value, list) or not value:
+        raise GitHubError("gh_incomplete_listing")
+    for page in value:
+        if not isinstance(page, list):
+            raise GitHubError("gh_incomplete_listing")
+        yield from page
+
+
+def read_issue(repo: str, number: int) -> Issue:
+    """Verify an issue's repository, number, and non-PR type."""
+    issue = _parse_issue(_read(f"repos/{repo}/issues/{number}"), repo)
+    if issue is None or issue.number != number:
+        raise GitHubError("unexpected_issue_identity")
+    return issue
+
+
+def list_issues(repo: str) -> tuple[Issue, ...]:
+    """Read and validate all issue pages, deduplicating identical sightings."""
+    items: dict[int, Issue] = {}
+    records = _records(_read(f"repos/{repo}/issues?state=all&per_page=100", pages=True))
+    for record in records:
+        issue = _parse_issue(record, repo)
+        if issue is not None:
+            prior = items.setdefault(issue.number, issue)
+            if prior != issue:
+                raise GitHubError("gh_conflicting_listing")
+    return tuple(items.values())
+
+
+def _verify_issue_marker(issue: Issue, operation_id: str) -> Issue:
+    if not has_operation_marker(issue.body, operation_id):
+        raise GitHubError("operation_marker_missing")
+    return issue
+
+
+def reconcile_create(repo: str, operation_id: str, url: str | None) -> Issue:
+    """Verify a recorded issue or find its unique operation marker across all pages."""
+    if url is not None:
+        return _verify_issue_marker(read_issue(repo, issue_number(url, repo)), operation_id)
+    matches = [
+        issue for issue in list_issues(repo) if has_operation_marker(issue.body, operation_id)
+    ]
+    if len(matches) != 1:
+        reason = "operation_not_found" if not matches else "operation_ambiguous"
+        raise GitHubError(reason)
+    return matches[0]
+
+
+def create_issue(post: Post, repo: str, operation_id: str) -> Issue:
+    """Run a prepared issue create and verify its returned identity and marker."""
+    url = _run(post.argv, post.body).rstrip("\r\n")
+    return reconcile_create(repo, operation_id, url)

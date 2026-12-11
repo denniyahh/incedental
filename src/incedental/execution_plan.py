@@ -23,10 +23,14 @@ class EntryAnchor:
 class ApprovedCluster:
     cluster_id: str
     upstream_action: str
-    upstream_number: int
+    upstream_number: int | None
     fork_action: str
     entry_anchors: tuple[EntryAnchor, ...]
     target_status_template: str
+    draft_title: str | None = None
+    draft_body: str | None = None
+    draft_labels: tuple[str, ...] = ()
+    upstream_operation_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +67,42 @@ def _canonical_without_digest(value: dict[str, object]) -> bytes:
     return json.dumps(
         unsigned, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False
     ).encode("utf-8")
+
+
+def operation_marker(operation_id: str) -> str:
+    """Return the exact line binding a posted body to its approved operation."""
+    return f"<!-- incedental-op:{operation_id} -->"
+
+
+def has_operation_marker(body: str, operation_id: str) -> bool:
+    """Match a single unambiguous operation marker on its own Markdown line."""
+    return body.count("<!-- incedental-op:") == 1 and operation_marker(operation_id) in (
+        body.replace("\r\n", "\n").split("\n")
+    )
+
+
+def _read_create(
+    raw: dict[str, object], operations: set[str], index: int
+) -> tuple[str, str, tuple[str, ...], str]:
+    title, body, operation = (
+        raw[field] for field in ("draft_title", "draft_body", "upstream_operation_id")
+    )
+    labels = raw.get("draft_labels", [])
+    if not isinstance(title, str) or not title.strip() or not isinstance(body, str):
+        raise _fail(f"clusters[{index}] has invalid draft fields")
+    if not isinstance(labels, list) or any(
+        not isinstance(label, str) or not label.strip() for label in labels
+    ):
+        raise _fail(f"clusters[{index}].draft_labels is invalid")
+    if (
+        not isinstance(operation, str)
+        or _APPROVAL_ID.fullmatch(operation) is None
+        or operation in operations
+        or not has_operation_marker(body, operation)
+    ):
+        raise _fail(f"clusters[{index}] has an invalid or duplicated operation marker")
+    operations.add(operation)
+    return title, body, tuple(labels), operation
 
 
 def load_approved_plan(path: Path, profile: Profile) -> ApprovedPlan:
@@ -126,6 +166,7 @@ def load_approved_plan(path: Path, profile: Profile) -> ApprovedPlan:
     clusters: list[ApprovedCluster] = []
     ids: set[str] = set()
     anchors: set[str] = set()
+    operations: set[str] = set()
     for index, raw_cluster in enumerate(raw_clusters):
         if not isinstance(raw_cluster, dict):
             raise _fail(f"clusters[{index}] must be an object")
@@ -137,6 +178,11 @@ def load_approved_plan(path: Path, profile: Profile) -> ApprovedPlan:
             "entry_anchors",
             "target_status_template",
         }
+        action = raw_cluster.get("upstream_action")
+        if action == "CREATE_NEW":
+            keys.update(("draft_title", "draft_body", "upstream_operation_id"))
+            if "draft_labels" in raw_cluster:
+                keys.add("draft_labels")
         if set(raw_cluster) != keys:
             raise _fail(f"clusters[{index}] has invalid fields")
         cluster_id = raw_cluster["cluster_id"]
@@ -144,10 +190,16 @@ def load_approved_plan(path: Path, profile: Profile) -> ApprovedPlan:
             raise _fail("cluster_id is missing or duplicated")
         ids.add(cluster_id)
         number = raw_cluster["upstream_number"]
-        if type(number) is not int or number <= 0:
+        title = body = operation = None
+        labels: tuple[str, ...] = ()
+        if action == "CREATE_NEW":
+            if number is not None:
+                raise _fail("upstream_number must be null for CREATE_NEW")
+            title, body, labels, operation = _read_create(raw_cluster, operations, index)
+        elif type(number) is not int or number <= 0:
             raise _fail("upstream_number must be a positive integer")
-        if raw_cluster["upstream_action"] != "LINK_ONLY" or raw_cluster["fork_action"] != "SKIP":
-            raise _fail("only LINK_ONLY/SKIP clusters are supported")
+        if action not in ("LINK_ONLY", "CREATE_NEW") or raw_cluster["fork_action"] != "SKIP":
+            raise _fail("unsupported upstream or fork action")
         if raw_cluster["target_status_template"] != "upstreamed ({upstream_url})":
             raise _fail("target_status_template is invalid")
         raw_anchors = raw_cluster["entry_anchors"]
@@ -173,11 +225,15 @@ def load_approved_plan(path: Path, profile: Profile) -> ApprovedPlan:
         clusters.append(
             ApprovedCluster(
                 cluster_id,
-                "LINK_ONLY",
+                action,
                 number,
                 "SKIP",
                 tuple(selected),
                 "upstreamed ({upstream_url})",
+                title,
+                body,
+                labels,
+                operation,
             )
         )
     return ApprovedPlan(

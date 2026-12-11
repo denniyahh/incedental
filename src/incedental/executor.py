@@ -5,6 +5,7 @@ import stat
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from incedental import github
 from incedental.config import Profile
 from incedental.execution_plan import ApprovedCluster, ApprovedPlan
 from incedental.journal import JournalError, approval_lock, check_lock, commit_state, read_state
@@ -32,21 +33,33 @@ class ExecutionError(Exception):
         *,
         index: int = 0,
         replaced: bool = False,
+        field: str | None = None,
     ) -> None:
         super().__init__(f"{stage}: {reason}")
         self.stage = stage
         self.reason = reason
         self.index = index
         self.replaced = replaced
+        self.field = field
         self.receipt: dict[str, object] | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class _Checkpoint:
     cluster: ApprovedCluster
-    url: str
+    url: str | None
     status: str
     updates: tuple[StatusUpdate, ...]
+    post: github.Post | None = None
+
+
+@dataclass(slots=True)
+class _Progress:
+    checkpoints: list[str]
+    effects: dict[str, str | None]
+
+    def checkpoint(self, index: int) -> str | None:
+        return self.checkpoints[index] if index < len(self.checkpoints) else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,7 +87,42 @@ def _check_target(profile_path: Path, bound_path: Path) -> os.stat_result:
     return info
 
 
-def _load_progress(plan: ApprovedPlan) -> list[str]:
+def _read_effects(
+    plan: ApprovedPlan, checkpoints: list[str], raw_effects: object
+) -> dict[str, str | None]:
+    if not isinstance(raw_effects, dict):
+        raise ExecutionError("journal", "journal_invalid")
+    effects: dict[str, str | None] = {}
+    for index, cluster in enumerate(plan.clusters[: len(checkpoints)]):
+        operation = cluster.upstream_operation_id
+        if operation is None:
+            continue
+        raw = raw_effects.get(operation)
+        if (
+            not isinstance(raw, dict)
+            or set(raw) != {"repo", "action", "number", "url"}
+            or raw["repo"] != plan.upstream_repo
+            or raw["action"] != cluster.upstream_action
+            or raw["number"] != cluster.upstream_number
+        ):
+            raise ExecutionError("journal", "journal_invalid", index=index)
+        url = raw["url"]
+        if url is None and checkpoints[index] == "pending":
+            effects[operation] = None
+            continue
+        if not isinstance(url, str):
+            raise ExecutionError("journal", "journal_invalid", index=index)
+        try:
+            github.issue_number(url, plan.upstream_repo)
+        except github.GitHubError:
+            raise ExecutionError("journal", "journal_invalid", index=index) from None
+        effects[operation] = url
+    if set(effects) != set(raw_effects):
+        raise ExecutionError("journal", "journal_invalid")
+    return effects
+
+
+def _load_progress(plan: ApprovedPlan) -> _Progress:
     try:
         if plan.clusters:
             check_lock(plan.log_path)
@@ -84,9 +132,9 @@ def _load_progress(plan: ApprovedPlan) -> list[str]:
     except OSError:
         raise ExecutionError("journal", "metadata_unreadable") from None
     if state is None:
-        return []
+        return _Progress([], {})
     if (
-        set(state) != {"schema_version", "approval_digest", "checkpoints"}
+        set(state) - {"upstream_effects"} != {"schema_version", "approval_digest", "checkpoints"}
         or type(state["schema_version"]) is not int
         or state["schema_version"] != 1
     ):
@@ -101,43 +149,107 @@ def _load_progress(plan: ApprovedPlan) -> list[str]:
         or checkpoints[-1] not in ("completed", "pending")
     ):
         raise ExecutionError("journal", "journal_invalid")
-    return checkpoints
+    return _Progress(
+        checkpoints, _read_effects(plan, checkpoints, state.get("upstream_effects", {}))
+    )
 
 
-def _persist(plan: ApprovedPlan, progress: list[str], index: int, *, replaced: bool) -> None:
+def _persist(
+    plan: ApprovedPlan, progress: _Progress, index: int, *, reason: str, replaced: bool = False
+) -> None:
+    state: dict[str, object] = {
+        "schema_version": 1,
+        "approval_digest": plan.approval_digest,
+        "checkpoints": progress.checkpoints,
+    }
+    if progress.effects:
+        state["upstream_effects"] = {
+            operation: {
+                "repo": plan.upstream_repo,
+                "action": cluster.upstream_action,
+                "number": cluster.upstream_number,
+                "url": progress.effects[operation],
+            }
+            for cluster in plan.clusters
+            if (operation := cluster.upstream_operation_id) in progress.effects
+        }
     try:
-        commit_state(
-            plan.log_path,
-            plan.approval_id,
-            {
-                "schema_version": 1,
-                "approval_digest": plan.approval_digest,
-                "checkpoints": progress,
-            },
-        )
+        commit_state(plan.log_path, plan.approval_id, state)
     except OSError:
-        reason = "completion_not_saved" if progress[index] == "completed" else "intent_not_saved"
         raise ExecutionError("journal", reason, index=index, replaced=replaced) from None
 
 
-def _prepare(plan: ApprovedPlan) -> tuple[_Checkpoint, ...]:
-    prepared: list[_Checkpoint] = []
-    for cluster in plan.clusters:
-        url = f"https://github.com/{plan.upstream_repo}/issues/{cluster.upstream_number}"
-        status = f"upstreamed ({url})"
-        updates = tuple(
-            StatusUpdate(entry.anchor, entry.expected_status_raw, status)
+def _checkpoint(
+    cluster: ApprovedCluster, repo: str, url: str | None, post: github.Post | None = None
+) -> _Checkpoint:
+    representative = url or github.issue_url(repo, 1)
+    return _Checkpoint(
+        cluster,
+        url,
+        f"upstreamed ({url or '{upstream_url}'})",
+        tuple(
+            StatusUpdate(entry.anchor, entry.expected_status_raw, f"upstreamed ({representative})")
             for entry in cluster.entry_anchors
-        )
-        prepared.append(_Checkpoint(cluster, url, status, updates))
-    return tuple(prepared)
+        ),
+        post,
+    )
+
+
+def _prepare_posts(profile: Profile, prepared: list[_Checkpoint]) -> None:
+    for index, item in enumerate(prepared):
+        cluster = item.cluster
+        post = None
+        try:
+            if cluster.draft_title is not None and cluster.draft_body is not None:
+                post = github.prepare_create(
+                    profile.upstream_repo,
+                    cluster.draft_title,
+                    cluster.draft_body,
+                    cluster.draft_labels,
+                )
+        except github.GitHubError as error:
+            raise ExecutionError(
+                "transport", error.reason, index=index, field=error.field
+            ) from None
+        try:
+            findings = scan_strings(post.subjects if post else (), profile.pii_patterns)
+        except ScanError:
+            raise ExecutionError("pii", "scanner_failed", index=index) from None
+        if findings:
+            raise ExecutionError("pii", "pii_rejected", index=index)
+        prepared[index] = replace(item, post=post)
+
+
+def _reconcile_remote(
+    plan: ApprovedPlan,
+    prepared: list[_Checkpoint],
+    progress: _Progress,
+    outcomes: list[_Outcome],
+) -> set[int]:
+    recovered: set[int] = set()
+    for index, item in enumerate(prepared[: len(progress.checkpoints)]):
+        operation = item.cluster.upstream_operation_id
+        if operation is not None:
+            recorded = progress.effects[operation]
+            try:
+                issue = github.reconcile_create(plan.upstream_repo, operation, recorded)
+            except github.GitHubError as error:
+                raise ExecutionError("reconcile", error.reason, index=index) from None
+            prepared[index] = _checkpoint(item.cluster, plan.upstream_repo, issue.url, item.post)
+            progress.effects[operation] = issue.url
+            if recorded is None:
+                recovered.add(index)
+            outcomes[index] = _Outcome("checkpoint", "partially_applied")
+        if progress.checkpoint(index) == "completed":
+            outcomes[index] = _Outcome("complete", "completed")
+    return recovered
 
 
 def _preflight(
     profile: Profile,
     plan: ApprovedPlan,
-    prepared: tuple[_Checkpoint, ...],
-    progress: list[str],
+    prepared: list[_Checkpoint],
+    progress: _Progress,
     outcomes: list[_Outcome],
 ) -> set[int]:
     before = _check_target(profile.log_path, plan.log_path)
@@ -154,10 +266,14 @@ def _preflight(
     updates: list[StatusUpdate] = []
     cluster_indices: list[int] = []
     for index, checkpoint in enumerate(prepared):
-        stored = progress[index] if index < len(progress) else None
-        pending_applied = stored == "pending" and all(
-            status_by_anchor.get(update.anchor) == update.new_status
-            for update in checkpoint.updates
+        stored = progress.checkpoint(index)
+        pending_applied = (
+            stored == "pending"
+            and checkpoint.url is not None
+            and all(
+                status_by_anchor.get(update.anchor) == update.new_status
+                for update in checkpoint.updates
+            )
         )
         if stored == "completed" or pending_applied:
             already_applied.add(index)
@@ -172,19 +288,12 @@ def _preflight(
     _, conflicts = plan_status_updates(parsed, updates)
     failure = conflicts[0] if conflicts else None
     first_failed = cluster_indices[failure.index] if failure else len(prepared)
-    for index in range(min(first_failed, len(progress))):
-        if progress[index] == "completed":
+    for index in range(min(first_failed, len(progress.checkpoints))):
+        if progress.checkpoint(index) == "completed":
             outcomes[index] = _Outcome("complete", "completed")
     if failure is not None:
         raise ExecutionError("preflight", failure.reason.value, index=first_failed)
 
-    # LINK_ONLY uses no outbound strings. The same scanner gate runs for every execution.
-    try:
-        findings = scan_strings((), profile.pii_patterns)
-    except ScanError:
-        raise ExecutionError("pii", "scanner_failed") from None
-    if findings:
-        raise ExecutionError("pii", "pii_rejected")
     return already_applied
 
 
@@ -213,25 +322,43 @@ def _apply_checkpoint(
 def _execute_checkpoints(
     profile: Profile,
     plan: ApprovedPlan,
-    prepared: tuple[_Checkpoint, ...],
-    progress: list[str],
+    prepared: list[_Checkpoint],
+    progress: _Progress,
     already_applied: set[int],
     outcomes: list[_Outcome],
+    recovered: set[int],
 ) -> None:
     for index, checkpoint in enumerate(prepared):
-        if index < len(progress) and progress[index] == "completed":
+        if progress.checkpoint(index) == "completed":
             continue
-        if index == len(progress):
-            progress.append("pending")
-            _persist(plan, progress, index, replaced=False)
+        operation = checkpoint.cluster.upstream_operation_id
+        if progress.checkpoint(index) is None:
+            progress.checkpoints.append("pending")
+            if operation is not None:
+                progress.effects[operation] = None
+            _persist(plan, progress, index, reason="intent_not_saved")
+            if operation is not None and checkpoint.post is not None:
+                try:
+                    issue = github.create_issue(checkpoint.post, plan.upstream_repo, operation)
+                except github.GitHubError as error:
+                    raise ExecutionError("upstream", error.reason, index=index) from None
+                checkpoint = _checkpoint(
+                    checkpoint.cluster, plan.upstream_repo, issue.url, checkpoint.post
+                )
+                prepared[index] = checkpoint
+                progress.effects[operation] = issue.url
+                outcomes[index] = _Outcome("checkpoint", "partially_applied")
+                _persist(plan, progress, index, reason="confirmation_not_saved")
+        elif index in recovered:
+            _persist(plan, progress, index, reason="confirmation_not_saved")
         applied = index in already_applied or _apply_checkpoint(profile, plan, checkpoint, index)
-        progress[index] = "completed"
-        _persist(plan, progress, index, replaced=applied)
+        progress.checkpoints[index] = "completed"
+        _persist(plan, progress, index, reason="completion_not_saved", replaced=applied)
         outcomes[index] = _Outcome("complete", "completed")
 
 
 def _receipt(
-    prepared: tuple[_Checkpoint, ...],
+    prepared: list[_Checkpoint],
     outcomes: list[_Outcome],
     *,
     dry_run: bool,
@@ -241,7 +368,7 @@ def _receipt(
     results: list[dict[str, object]] = []
     summary = dict.fromkeys(("completed", "partially_applied", "failed", "unattempted"), 0)
     for item, outcome in zip(prepared, outcomes, strict=True):
-        result = {
+        result: dict[str, object] = {
             "cluster_id": item.cluster.cluster_id,
             "action": item.cluster.upstream_action,
             "fork_action": item.cluster.fork_action,
@@ -252,7 +379,9 @@ def _receipt(
         }
         if outcome.reason is not None:
             result["reason"] = outcome.reason
-        results.append(dict(result))
+        if item.cluster.upstream_operation_id is not None:
+            result["operation_id"] = item.cluster.upstream_operation_id
+        results.append(result)
         if outcome.outcome in summary:
             summary[outcome.outcome] += 1
     receipt: dict[str, object] = {
@@ -263,30 +392,48 @@ def _receipt(
         "summary": summary,
     }
     if failure is not None:
-        receipt["error"] = {"stage": failure.stage, "reason": failure.reason}
+        error = {"stage": failure.stage, "reason": failure.reason}
+        if failure.field is not None:
+            error["field"] = f"clusters[{failure.index}].{failure.field}"
+        receipt["error"] = error
     return receipt
 
 
 def execute_plan(profile: Profile, plan: ApprovedPlan, *, write: bool) -> dict[str, object]:
     """Validate the whole approval before local effects, then commit one cluster at a time."""
-    prepared = _prepare(plan)
+    prepared = [
+        _checkpoint(
+            cluster,
+            plan.upstream_repo,
+            github.issue_url(plan.upstream_repo, cluster.upstream_number)
+            if cluster.upstream_number is not None
+            else None,
+        )
+        for cluster in plan.clusters
+    ]
     outcomes = [_Outcome("pending", "unattempted") for _ in prepared]
     pii_passed = not prepared
     try:
         progress = _load_progress(plan)
         if prepared:
-            _preflight(profile, plan, prepared, progress, outcomes)
+            _check_target(profile.log_path, plan.log_path)
+            _prepare_posts(profile, prepared)
             pii_passed = True
             if not write:
+                _reconcile_remote(plan, prepared, progress, outcomes)
+                _preflight(profile, plan, prepared, progress, outcomes)
                 outcomes = [_Outcome("preflight", "planned") for _ in prepared]
             else:
+                if not progress.effects:
+                    _preflight(profile, plan, prepared, progress, outcomes)
                 try:
                     with approval_lock(plan.log_path):
                         outcomes = [_Outcome("pending", "unattempted") for _ in prepared]
                         progress = _load_progress(plan)
+                        recovered = _reconcile_remote(plan, prepared, progress, outcomes)
                         already_applied = _preflight(profile, plan, prepared, progress, outcomes)
                         _execute_checkpoints(
-                            profile, plan, prepared, progress, already_applied, outcomes
+                            profile, plan, prepared, progress, already_applied, outcomes, recovered
                         )
                 except JournalError as error:
                     raise ExecutionError("lock", str(error)) from None
@@ -294,7 +441,11 @@ def execute_plan(profile: Profile, plan: ApprovedPlan, *, write: bool) -> dict[s
                     raise ExecutionError("lock", "lock_unavailable") from None
     except ExecutionError as failure:
         if outcomes and outcomes[failure.index].outcome != "completed":
-            outcome = "partially_applied" if failure.replaced else "failed"
+            outcome = (
+                "partially_applied"
+                if failure.replaced or outcomes[failure.index].outcome == "partially_applied"
+                else "failed"
+            )
             outcomes[failure.index] = _Outcome(failure.stage, outcome, failure.reason)
         failure.receipt = _receipt(
             prepared,
