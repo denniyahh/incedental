@@ -891,16 +891,15 @@ def execute_plan(profile: Profile, plan: ApprovedPlan, *, write: bool) -> dict[s
                 if not (progress.effects or progress.fork_effects):
                     try:
                         _preflight(profile, plan, prepared, progress, outcomes)
+                        _verify_targets(plan, prepared, progress)
+                        _preflight_forks(profile, plan, prepared, progress)
                     except ExecutionError:
-                        # The unlocked journal and log reads can straddle another checkpoint.
+                        # Another writer can checkpoint while these read-only checks run.
                         current = _check_target(profile.log_path, plan.log_path)
                         if _log_snapshot(before) == _log_snapshot(current) and (
                             progress == _load_progress(plan)
                         ):
                             raise
-                    else:
-                        _verify_targets(plan, prepared, progress)
-                        _preflight_forks(profile, plan, prepared, progress)
                 try:
                     with approval_lock(plan.log_path):
                         outcomes = [_Outcome("pending", "unattempted") for _ in prepared]
