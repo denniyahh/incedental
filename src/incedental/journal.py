@@ -4,9 +4,9 @@ import fcntl
 import json
 import os
 import tempfile
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator
 
 
 def _journal_path(log_path: Path) -> Path:
@@ -56,7 +56,7 @@ def commit_state(log_path: Path, state: dict[str, object]) -> None:
             handle.flush()
             os.fsync(handle.fileno())
             os.fchmod(handle.fileno(), 0o600)
-        os.replace(temporary, path)
+        temporary.replace(path)
         directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
         try:
             os.fsync(directory_fd)
