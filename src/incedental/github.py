@@ -14,6 +14,10 @@ from incedental.pii import ScanSubject
 
 _TIMEOUT = 30
 _ISSUE_URL = re.compile(r"https://github\.com/([^/]+/[^/]+)/issues/([1-9][0-9]{0,18})")
+_COMMENT_ID = re.compile(r"[1-9][0-9]{0,18}")
+_API_ISSUE_URL = re.compile(
+    r"https://api\.github\.com/repos/([^/]+/[^/]+)/issues/([1-9][0-9]{0,18})"
+)
 
 
 class GitHubError(Exception):
@@ -39,6 +43,17 @@ class Issue:
 
 
 @dataclass(frozen=True, slots=True)
+class Comment:
+    issue: Issue
+    id: int
+    body: str
+
+    @property
+    def url(self) -> str:
+        return f"{self.issue.url}#issuecomment-{self.id}"
+
+
+@dataclass(frozen=True, slots=True)
 class Post:
     argv: tuple[bytes, ...]
     body: bytes
@@ -58,6 +73,14 @@ def issue_number(url: str, repo: str) -> int:
     return int(match[2])
 
 
+def comment_id(url: str, repo: str, number: int) -> int:
+    """Accept only a canonical comment URL under the approved issue."""
+    parent, _, identifier = url.partition("#issuecomment-")
+    if _COMMENT_ID.fullmatch(identifier) is None or issue_number(parent, repo) != number:
+        raise GitHubError("unexpected_comment_identity")
+    return int(identifier)
+
+
 def _encode(value: str, location: str, *, argv: bool = False) -> bytes:
     if argv and "\x00" in value:
         raise GitHubError("invalid_argv", field=location)
@@ -73,10 +96,17 @@ def _label_argument(labels: tuple[str, ...]) -> str:
     return f"--label={stream.getvalue()[:-2]}"
 
 
+def _prepared(argv: tuple[bytes, ...], fields: list[tuple[str, str]], body: str) -> Post:
+    subjects = tuple(ScanSubject(location, value) for location, value in (*fields, ("body", body)))
+    return Post(argv, _encode(body, "body"), subjects)
+
+
 def prepare_create(repo: str, title: str, body: str, labels: tuple[str, ...] = ()) -> Post:
     """Freeze exact issue create argument bytes and the approved body before launch."""
     fields = [("repo", f"github.com/{repo}"), ("title", title)]
-    arguments = [_encode(f"--{field}={value}", field, argv=True) for field, value in fields]
+    flags = [(field, f"--{field}={value}") for field, value in fields]
+    arguments = [_encode(flag, field, argv=True) for field, flag in flags]
+    fields.extend((f"{field}_argument", flag) for field, flag in flags)
     for index, label in enumerate(labels):
         _encode(label, f"labels[{index}]", argv=True)
     argv = (b"gh", b"issue", b"create", *arguments, b"--body-file", b"-")
@@ -85,10 +115,24 @@ def prepare_create(repo: str, title: str, body: str, labels: tuple[str, ...] = (
         argv = (*argv, _encode(label_argument, "labels", argv=True))
         fields.extend((f"labels[{index}]", label) for index, label in enumerate(labels))
         fields.append(("label_argument", label_argument))
-    return Post(
-        argv,
-        _encode(body, "body"),
-        tuple(ScanSubject(location, value) for location, value in (*fields, ("body", body))),
+    return _prepared(argv, fields, body)
+
+
+def prepare_comment(repo: str, number: int, body: str) -> Post:
+    """Freeze exact comment argument bytes and the approved evidence body."""
+    target = f"github.com/{repo}"
+    repo_argument = f"--repo={target}"
+    argv = (
+        b"gh",
+        b"issue",
+        b"comment",
+        _encode(str(number), "number", argv=True),
+        _encode(repo_argument, "repo", argv=True),
+        b"--body-file",
+        b"-",
+    )
+    return _prepared(
+        argv, [("repo", target), ("repo_argument", repo_argument), ("number", str(number))], body
     )
 
 
@@ -218,3 +262,61 @@ def create_issue(post: Post, repo: str, operation_id: str) -> Issue:
     """Run a prepared issue create and verify its returned identity and marker."""
     url = _run(post.argv, post.body).rstrip("\r\n")
     return reconcile_create(repo, operation_id, url)
+
+
+def _parse_comment(value: object, issue: Issue) -> Comment:
+    if not isinstance(value, dict):
+        raise GitHubError("gh_invalid_comment")
+    identifier, url, parent_url, body = (
+        value.get(field) for field in ("id", "html_url", "issue_url", "body")
+    )
+    if (
+        type(identifier) is not int
+        or identifier <= 0
+        or not isinstance(url, str)
+        or not isinstance(parent_url, str)
+        or not isinstance(body, str)
+    ):
+        raise GitHubError("gh_invalid_comment")
+    parent = _API_ISSUE_URL.fullmatch(parent_url)
+    if (
+        parent is None
+        or parent[1].casefold() != issue.repo.casefold()
+        or int(parent[2]) != issue.number
+        or identifier != comment_id(url, issue.repo, issue.number)
+    ):
+        raise GitHubError("unexpected_comment_identity")
+    return Comment(issue, identifier, body)
+
+
+def reconcile_comment(issue: Issue, operation_id: str, url: str | None) -> Comment:
+    """Verify a recorded comment or find one marker on its approved issue."""
+    if url is not None:
+        identifier = comment_id(url, issue.repo, issue.number)
+        comment = _parse_comment(_read(f"repos/{issue.repo}/issues/comments/{identifier}"), issue)
+        if comment.id != identifier:
+            raise GitHubError("unexpected_comment_identity")
+        if not has_operation_marker(comment.body, operation_id):
+            raise GitHubError("operation_marker_missing")
+        return comment
+
+    endpoint = f"repos/{issue.repo}/issues/{issue.number}/comments?per_page=100"
+    items: dict[int, Comment] = {}
+    for record in _records(_read(endpoint, pages=True)):
+        comment = _parse_comment(record, issue)
+        prior = items.setdefault(comment.id, comment)
+        if prior != comment:
+            raise GitHubError("gh_conflicting_listing")
+    matches = [
+        comment for comment in items.values() if has_operation_marker(comment.body, operation_id)
+    ]
+    if len(matches) != 1:
+        reason = "operation_not_found" if not matches else "operation_ambiguous"
+        raise GitHubError(reason)
+    return matches[0]
+
+
+def post_comment(post: Post, issue: Issue, operation_id: str) -> Comment:
+    """Run a prepared comment post and verify its returned identity and marker."""
+    url = _run(post.argv, post.body).rstrip("\r\n")
+    return reconcile_comment(issue, operation_id, url)

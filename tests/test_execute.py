@@ -15,7 +15,7 @@ import incedental.executor as executor
 import incedental.parser as parser
 from incedental.cli import main
 from incedental.parser import heading_hash
-from incedental.pii import ScanError
+from incedental.pii import ScanError, ScanSubject
 
 UPSTREAM = "example-org/example-repo"
 PREFIX = b"# Incident log\r\n\r\n"
@@ -71,9 +71,7 @@ class _Approval:
 
 
 @pytest.fixture
-def approval(
-    tmp_path: Path, valid_profile_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> _Approval:
+def approval(tmp_path: Path, valid_profile_path: Path, fake_gh: Path) -> _Approval:
     log = tmp_path / "incidents.md"
     log.write_bytes(PREFIX + _entry(1) + _entry(2) + _entry(3))
     result = _Approval(
@@ -92,15 +90,12 @@ def approval(
     )
     result.save()
 
-    def reject_github(*args: object, **kwargs: object) -> None:
-        pytest.fail("LINK_ONLY must work offline in this plan")
-
-    monkeypatch.setattr(subprocess, "run", reject_github)
+    (fake_gh / "settings.json").write_text('{"default_issue":true}', encoding="utf-8")
     return result
 
 
 def test_link_only_cli_preview_then_write(
-    approval: _Approval, capsys: pytest.CaptureFixture[str]
+    approval: _Approval, fake_gh: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     listing = approval.files()
     before = approval.log.read_bytes()
@@ -110,6 +105,7 @@ def test_link_only_cli_preview_then_write(
     assert preview["dry_run"] is True
     assert preview["results"][0]["safe_url"] == f"https://github.com/{UPSTREAM}/issues/42"
     assert preview["results"][0]["planned_status"] == _status(42)
+    assert preview["results"][0]["upstream_state"] == "open"
     assert main(approval.argv()) == 0
     assert capsys.readouterr().out == output
     assert approval.files() == listing
@@ -215,7 +211,7 @@ def test_execute_preflights_later_status_before_any_write(
     assert approval.log.read_bytes() == before
 
 
-def test_execute_fails_closed_on_scanner_error_without_outbound_subjects(
+def test_execute_fails_closed_on_scanner_error_with_scoped_read_subjects(
     approval: _Approval, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     seen: list[object] = []
@@ -228,7 +224,7 @@ def test_execute_fails_closed_on_scanner_error_without_outbound_subjects(
     listing = approval.files()
     assert main(approval.argv(write=True)) == 2
     output = capsys.readouterr()
-    assert seen == []
+    assert seen == [ScanSubject("repo", UPSTREAM), ScanSubject("number", "42")]
     assert approval.files() == listing
     assert "private planted text" not in output.out + output.err
     assert json.loads(output.out)["pii_passed"] is False

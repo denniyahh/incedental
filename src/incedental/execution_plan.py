@@ -31,6 +31,7 @@ class ApprovedCluster:
     draft_body: str | None = None
     draft_labels: tuple[str, ...] = ()
     upstream_operation_id: str | None = None
+    evidence_body: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,12 +82,8 @@ def has_operation_marker(body: str, operation_id: str) -> bool:
     )
 
 
-def _read_create(
-    raw: dict[str, object], operations: set[str], index: int
-) -> tuple[str, str, tuple[str, ...], str]:
-    title, body, operation = (
-        raw[field] for field in ("draft_title", "draft_body", "upstream_operation_id")
-    )
+def _read_create(raw: dict[str, object], index: int) -> tuple[str, str, tuple[str, ...]]:
+    title, body = raw["draft_title"], raw["draft_body"]
     labels = raw.get("draft_labels", [])
     if not isinstance(title, str) or not title.strip() or not isinstance(body, str):
         raise _fail(f"clusters[{index}] has invalid draft fields")
@@ -94,6 +91,10 @@ def _read_create(
         not isinstance(label, str) or not label.strip() for label in labels
     ):
         raise _fail(f"clusters[{index}].draft_labels is invalid")
+    return title, body, tuple(labels)
+
+
+def _read_operation(operation: object, body: str, operations: set[str], index: int) -> str:
     if (
         not isinstance(operation, str)
         or _APPROVAL_ID.fullmatch(operation) is None
@@ -102,7 +103,7 @@ def _read_create(
     ):
         raise _fail(f"clusters[{index}] has an invalid or duplicated operation marker")
     operations.add(operation)
-    return title, body, tuple(labels), operation
+    return operation
 
 
 def load_approved_plan(path: Path, profile: Profile) -> ApprovedPlan:
@@ -183,6 +184,8 @@ def load_approved_plan(path: Path, profile: Profile) -> ApprovedPlan:
             keys.update(("draft_title", "draft_body", "upstream_operation_id"))
             if "draft_labels" in raw_cluster:
                 keys.add("draft_labels")
+        elif action == "ADD_EVIDENCE":
+            keys.update(("evidence_body", "upstream_operation_id"))
         if set(raw_cluster) != keys:
             raise _fail(f"clusters[{index}] has invalid fields")
         cluster_id = raw_cluster["cluster_id"]
@@ -190,15 +193,30 @@ def load_approved_plan(path: Path, profile: Profile) -> ApprovedPlan:
             raise _fail("cluster_id is missing or duplicated")
         ids.add(cluster_id)
         number = raw_cluster["upstream_number"]
-        title = body = operation = None
+        title = body = operation = evidence = None
         labels: tuple[str, ...] = ()
         if action == "CREATE_NEW":
             if number is not None:
                 raise _fail("upstream_number must be null for CREATE_NEW")
-            title, body, labels, operation = _read_create(raw_cluster, operations, index)
+            title, body, labels = _read_create(raw_cluster, index)
+            operation = _read_operation(
+                raw_cluster["upstream_operation_id"], body, operations, index
+            )
         elif type(number) is not int or number <= 0:
             raise _fail("upstream_number must be a positive integer")
-        if action not in ("LINK_ONLY", "CREATE_NEW") or raw_cluster["fork_action"] != "SKIP":
+        if action == "ADD_EVIDENCE":
+            evidence = raw_cluster["evidence_body"]
+            if not isinstance(evidence, str):
+                raise _fail(f"clusters[{index}].evidence_body is invalid")
+            operation = _read_operation(
+                raw_cluster["upstream_operation_id"], evidence, operations, index
+            )
+            if not evidence.partition(operation_marker(operation))[0].strip():
+                raise _fail(f"clusters[{index}].evidence_body is empty before its marker")
+        if (
+            action not in ("LINK_ONLY", "CREATE_NEW", "ADD_EVIDENCE")
+            or raw_cluster["fork_action"] != "SKIP"
+        ):
             raise _fail("unsupported upstream or fork action")
         if raw_cluster["target_status_template"] != "upstreamed ({upstream_url})":
             raise _fail("target_status_template is invalid")
@@ -234,6 +252,7 @@ def load_approved_plan(path: Path, profile: Profile) -> ApprovedPlan:
                 body,
                 labels,
                 operation,
+                evidence,
             )
         )
     return ApprovedPlan(

@@ -20,7 +20,7 @@ from incedental.parser import (
     plan_status_updates,
     read_input,
 )
-from incedental.pii import ScanError, scan_strings
+from incedental.pii import ScanError, ScanSubject, scan_strings
 
 
 class ExecutionError(Exception):
@@ -51,6 +51,8 @@ class _Checkpoint:
     status: str
     updates: tuple[StatusUpdate, ...]
     post: github.Post | None = None
+    issue: github.Issue | None = None
+    effect_url: str | None = None
 
 
 @dataclass(slots=True)
@@ -103,6 +105,7 @@ def _read_effects(
             or set(raw) != {"repo", "action", "number", "url"}
             or raw["repo"] != plan.upstream_repo
             or raw["action"] != cluster.upstream_action
+            or type(raw["number"]) is not type(cluster.upstream_number)
             or raw["number"] != cluster.upstream_number
         ):
             raise ExecutionError("journal", "journal_invalid", index=index)
@@ -113,7 +116,10 @@ def _read_effects(
         if not isinstance(url, str):
             raise ExecutionError("journal", "journal_invalid", index=index)
         try:
-            github.issue_number(url, plan.upstream_repo)
+            if cluster.upstream_number is None:
+                github.issue_number(url, plan.upstream_repo)
+            else:
+                github.comment_id(url, plan.upstream_repo, cluster.upstream_number)
         except github.GitHubError:
             raise ExecutionError("journal", "journal_invalid", index=index) from None
         effects[operation] = url
@@ -195,6 +201,13 @@ def _checkpoint(
     )
 
 
+def _resolved(
+    checkpoint: _Checkpoint, issue: github.Issue, effect_url: str | None = None
+) -> _Checkpoint:
+    bound = _checkpoint(checkpoint.cluster, issue.repo, issue.url, checkpoint.post)
+    return replace(bound, issue=issue, effect_url=effect_url)
+
+
 def _prepare_posts(profile: Profile, prepared: list[_Checkpoint]) -> None:
     for index, item in enumerate(prepared):
         cluster = item.cluster
@@ -207,17 +220,46 @@ def _prepare_posts(profile: Profile, prepared: list[_Checkpoint]) -> None:
                     cluster.draft_body,
                     cluster.draft_labels,
                 )
+            elif cluster.evidence_body is not None and cluster.upstream_number is not None:
+                post = github.prepare_comment(
+                    profile.upstream_repo, cluster.upstream_number, cluster.evidence_body
+                )
         except github.GitHubError as error:
             raise ExecutionError(
                 "transport", error.reason, index=index, field=error.field
             ) from None
         try:
-            findings = scan_strings(post.subjects if post else (), profile.pii_patterns)
+            targets = (
+                ScanSubject("repo", profile.upstream_repo),
+                ScanSubject("number", str(cluster.upstream_number)),
+            )
+            findings = scan_strings(post.subjects if post else targets, profile.pii_patterns)
         except ScanError:
             raise ExecutionError("pii", "scanner_failed", index=index) from None
         if findings:
             raise ExecutionError("pii", "pii_rejected", index=index)
         prepared[index] = replace(item, post=post)
+
+
+def _verify_targets(plan: ApprovedPlan, prepared: list[_Checkpoint], progress: _Progress) -> None:
+    targets: dict[int, github.Issue] = {}
+    for index, item in enumerate(prepared):
+        number = item.cluster.upstream_number
+        if number is None or item.effect_url is not None:
+            continue
+        try:
+            issue = targets.get(number)
+            if issue is None:
+                issue = targets[number] = github.read_issue(plan.upstream_repo, number)
+        except github.GitHubError as error:
+            raise ExecutionError("target", error.reason, index=index) from None
+        prepared[index] = _resolved(item, issue)
+        if (
+            item.cluster.upstream_action == "ADD_EVIDENCE"
+            and progress.checkpoint(index) is None
+            and issue.state != "open"
+        ):
+            raise ExecutionError("target", "issue_closed", index=index)
 
 
 def _reconcile_remote(
@@ -232,11 +274,18 @@ def _reconcile_remote(
         if operation is not None:
             recorded = progress.effects[operation]
             try:
-                issue = github.reconcile_create(plan.upstream_repo, operation, recorded)
+                number = item.cluster.upstream_number
+                if number is None:
+                    issue = github.reconcile_create(plan.upstream_repo, operation, recorded)
+                    effect_url = issue.url
+                else:
+                    issue = github.read_issue(plan.upstream_repo, number)
+                    prepared[index] = _resolved(item, issue)
+                    effect_url = github.reconcile_comment(issue, operation, recorded).url
             except github.GitHubError as error:
                 raise ExecutionError("reconcile", error.reason, index=index) from None
-            prepared[index] = _checkpoint(item.cluster, plan.upstream_repo, issue.url, item.post)
-            progress.effects[operation] = issue.url
+            prepared[index] = _resolved(item, issue, effect_url)
+            progress.effects[operation] = effect_url
             if recorded is None:
                 recovered.add(index)
             outcomes[index] = _Outcome("checkpoint", "partially_applied")
@@ -333,20 +382,32 @@ def _execute_checkpoints(
             continue
         operation = checkpoint.cluster.upstream_operation_id
         if progress.checkpoint(index) is None:
+            number = checkpoint.cluster.upstream_number
+            if operation is not None and number is not None:
+                try:
+                    issue = github.read_issue(plan.upstream_repo, number)
+                except github.GitHubError as error:
+                    raise ExecutionError("target", error.reason, index=index) from None
+                checkpoint = prepared[index] = _resolved(checkpoint, issue)
+                if issue.state != "open":
+                    raise ExecutionError("target", "issue_closed", index=index)
             progress.checkpoints.append("pending")
             if operation is not None:
                 progress.effects[operation] = None
             _persist(plan, progress, index, reason="intent_not_saved")
             if operation is not None and checkpoint.post is not None:
                 try:
-                    issue = github.create_issue(checkpoint.post, plan.upstream_repo, operation)
+                    if checkpoint.issue is None:
+                        issue = github.create_issue(checkpoint.post, plan.upstream_repo, operation)
+                        effect_url = issue.url
+                    else:
+                        issue = checkpoint.issue
+                        effect_url = github.post_comment(checkpoint.post, issue, operation).url
                 except github.GitHubError as error:
                     raise ExecutionError("upstream", error.reason, index=index) from None
-                checkpoint = _checkpoint(
-                    checkpoint.cluster, plan.upstream_repo, issue.url, checkpoint.post
-                )
+                checkpoint = _resolved(checkpoint, issue, effect_url)
                 prepared[index] = checkpoint
-                progress.effects[operation] = issue.url
+                progress.effects[operation] = effect_url
                 outcomes[index] = _Outcome("checkpoint", "partially_applied")
                 _persist(plan, progress, index, reason="confirmation_not_saved")
         elif index in recovered:
@@ -372,7 +433,7 @@ def _receipt(
             "cluster_id": item.cluster.cluster_id,
             "action": item.cluster.upstream_action,
             "fork_action": item.cluster.fork_action,
-            "safe_url": item.url,
+            "safe_url": item.url if item.issue is not None else None,
             "planned_status": item.status,
             "stage": outcome.stage,
             "outcome": outcome.outcome,
@@ -381,6 +442,10 @@ def _receipt(
             result["reason"] = outcome.reason
         if item.cluster.upstream_operation_id is not None:
             result["operation_id"] = item.cluster.upstream_operation_id
+        if item.issue is not None:
+            result["upstream_state"] = item.issue.state
+        if item.effect_url is not None:
+            result["effect_url"] = item.effect_url
         results.append(result)
         if outcome.outcome in summary:
             summary[outcome.outcome] += 1
@@ -422,16 +487,19 @@ def execute_plan(profile: Profile, plan: ApprovedPlan, *, write: bool) -> dict[s
             if not write:
                 _reconcile_remote(plan, prepared, progress, outcomes)
                 _preflight(profile, plan, prepared, progress, outcomes)
+                _verify_targets(plan, prepared, progress)
                 outcomes = [_Outcome("preflight", "planned") for _ in prepared]
             else:
                 if not progress.effects:
                     _preflight(profile, plan, prepared, progress, outcomes)
+                    _verify_targets(plan, prepared, progress)
                 try:
                     with approval_lock(plan.log_path):
                         outcomes = [_Outcome("pending", "unattempted") for _ in prepared]
                         progress = _load_progress(plan)
                         recovered = _reconcile_remote(plan, prepared, progress, outcomes)
                         already_applied = _preflight(profile, plan, prepared, progress, outcomes)
+                        _verify_targets(plan, prepared, progress)
                         _execute_checkpoints(
                             profile, plan, prepared, progress, already_applied, outcomes, recovered
                         )

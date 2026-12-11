@@ -477,3 +477,222 @@ def test_evidence_batch_preserves_order_after_cas_failure(
     assert remote_approval.log.read_bytes() == (
         PREFIX + _entry(1, _status(102)) + _entry(2, _status(42)) + _entry(3, _status(103))
     )
+
+
+def _comment(identifier: int, parent: int, body: str, **changes: object) -> dict[str, object]:
+    return {
+        "id": identifier,
+        "html_url": f"https://github.com/{UPSTREAM}/issues/{parent}#issuecomment-{identifier}",
+        "issue_url": f"https://api.github.com/repos/{UPSTREAM}/issues/{parent}",
+        "body": body,
+        **changes,
+    }
+
+
+def _seed_comments(root: Path, *comments: dict[str, object]) -> None:
+    (root / "comments.json").write_text(json.dumps(comments), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("invalid", "reason"),
+    [
+        (None, "gh_failed"),
+        (
+            _issue(42, html_url="https://github.com/elsewhere/unit/issues/42"),
+            "unexpected_issue_identity",
+        ),
+        (_issue(42, pull_request={}), "unexpected_issue_identity"),
+        (_issue(42, state="closed"), "issue_closed"),
+    ],
+)
+def test_preflight_bad_evidence_target_blocks_earlier_create(
+    remote_approval: _Approval, fake_gh: Path, invalid: dict | None, reason: str
+) -> None:
+    remote_approval.save(clusters=[_create(1), _evidence(2)])
+    before = remote_approval.log.read_bytes()
+    listing = remote_approval.files()
+    _seed_issues(fake_gh, *([invalid] if invalid is not None else []))
+    for write in (False, True):
+        failure = _run(remote_approval, write=write)
+        assert failure.returncode != 0
+        assert json.loads(failure.stdout)["error"] == {"stage": "target", "reason": reason}
+        assert _posts(fake_gh) == []
+        assert remote_approval.files() == listing
+        assert remote_approval.log.read_bytes() == before
+    _seed_issues(fake_gh, _issue(42))
+    control = _run(remote_approval, write=True)
+    assert control.returncode == 0, control.stderr
+    assert [call[0][1] for call in _posts(fake_gh)] == ["create", "comment"]
+
+
+@pytest.mark.parametrize("change", ["closed", "missing", "wrong_repo", "wrong_number", "pr"])
+def test_link_only_uses_scoped_reads(
+    remote_approval: _Approval, fake_gh: Path, change: str
+) -> None:
+    remote_approval.save(clusters=[_cluster(42, 1)])
+    rows = {
+        "closed": [_issue(42, state="closed")],
+        "missing": [],
+        "wrong_repo": [_issue(42, html_url="https://github.com/elsewhere/unit/issues/42")],
+        "wrong_number": [_issue(42, html_url=f"https://github.com/{UPSTREAM}/issues/43")],
+        "pr": [_issue(42, pull_request={})],
+    }
+    _seed_issues(fake_gh, *rows[change])
+    before = remote_approval.log.read_bytes()
+    listing = remote_approval.files()
+    preview = _run(remote_approval)
+    assert remote_approval.files() == listing
+    assert remote_approval.log.read_bytes() == before
+    written = _run(remote_approval, write=True)
+    assert _calls(fake_gh)
+    assert all(
+        args
+        == ["api", "--hostname", "github.com", "--method", "GET", f"repos/{UPSTREAM}/issues/42"]
+        and body == ""
+        for args, body in _calls(fake_gh)
+    )
+    if change == "closed":
+        assert preview.returncode == written.returncode == 0
+        assert json.loads(preview.stdout)["results"][0]["upstream_state"] == "closed"
+        assert remote_approval.log.read_bytes() == (
+            PREFIX + _entry(1, _status(42)) + _entry(2) + _entry(3)
+        )
+    else:
+        assert preview.returncode == written.returncode == 2
+        assert json.loads(written.stdout)["results"][0]["safe_url"] is None
+        assert remote_approval.files() == listing
+        assert remote_approval.log.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ("zero", "operation_not_found"),
+        ("other_issue", "operation_not_found"),
+        ("multiple", "operation_ambiguous"),
+        ("incomplete", "gh_incomplete_listing"),
+        ("wrong_api_parent", "unexpected_comment_identity"),
+    ],
+)
+def test_evidence_rejects_unresolved_scoped_recovery(
+    remote_approval: _Approval, fake_gh: Path, change: str, reason: str
+) -> None:
+    _seed_issues(fake_gh, _issue(42), _issue(43))
+    remote_approval.save(clusters=[_evidence(1)])
+    before = remote_approval.log.read_bytes()
+    _settings(fake_gh, reply="wrong_parent")
+    first = _run(remote_approval, write=True)
+    assert first.returncode != 0
+    assert json.loads(first.stdout)["results"][0]["reason"] == "unexpected_comment_identity"
+    approved_body = BODY.replace(OP, f"{1:032x}")
+    valid = _comment(201, 42, approved_body)
+    if change == "zero":
+        _seed_comments(fake_gh)
+    elif change == "other_issue":
+        _seed_comments(fake_gh, _comment(201, 43, approved_body))
+    elif change == "multiple":
+        _settings(fake_gh, first_comments_page=[_comment(202, 42, approved_body)])
+    elif change == "incomplete":
+        _settings(fake_gh, incomplete=True)
+    else:
+        _settings(
+            fake_gh,
+            first_comments_page=[_comment(203, 43, approved_body, issue_url=valid["issue_url"])],
+        )
+    retry = _run(remote_approval, write=True)
+    assert retry.returncode != 0
+    assert json.loads(retry.stdout)["error"] == {"stage": "reconcile", "reason": reason}
+    assert _posts(fake_gh)[0][0][1] == "comment"
+    assert len(_posts(fake_gh)) == 1
+    assert remote_approval.log.read_bytes() == before
+
+    _seed_comments(fake_gh, valid)
+    _settings(fake_gh, first_comments_page=[valid])
+    assert _run(remote_approval, write=True).returncode == 0
+    assert len(_posts(fake_gh)) == 1
+
+
+def test_evidence_revalidates_recorded_comment_parent(
+    remote_approval: _Approval, fake_gh: Path
+) -> None:
+    _seed_issues(fake_gh, _issue(42), _issue(43))
+    remote_approval.save(clusters=[_evidence(1), _create(2)])
+    _settings(
+        fake_gh,
+        edit_on="comment",
+        edit_log=[_entry(1).decode(), _entry(1, "racing change").decode()],
+    )
+    assert _run(remote_approval, write=True).returncode != 0
+    existing = json.loads((fake_gh / "comments.json").read_bytes())[0]
+    _seed_comments(
+        fake_gh, {**existing, "issue_url": f"https://api.github.com/repos/{UPSTREAM}/issues/43"}
+    )
+    _settings(fake_gh)
+    remote_approval.log.write_bytes(PREFIX + _entry(1) + _entry(2) + _entry(3))
+    wrong = _run(remote_approval, write=True)
+    assert wrong.returncode != 0
+    assert json.loads(wrong.stdout)["error"] == {
+        "stage": "reconcile",
+        "reason": "unexpected_comment_identity",
+    }
+    assert [call[0][1] for call in _posts(fake_gh)] == ["comment"]
+    _seed_comments(fake_gh, existing)
+    assert _run(remote_approval, write=True).returncode == 0
+    assert [call[0][1] for call in _posts(fake_gh)] == ["comment", "create"]
+
+
+@pytest.mark.parametrize("fault", ["pii", "status", "argv"])
+def test_preflight_mixed_batch_fail_closed(
+    remote_approval: _Approval, fake_gh: Path, fault: str
+) -> None:
+    _seed_issues(fake_gh, _issue(42))
+    original = remote_approval.log.read_bytes()
+    body = "path /home/example-user " + BODY if fault == "pii" else BODY
+    title = "flagged only when scanned as argv" if fault == "argv" else TITLE
+    if fault == "status":
+        remote_approval.log.write_bytes(original.replace(_entry(2), _entry(2, "racing edit")))
+    if fault == "argv":
+        document = json.loads(remote_approval.profile.read_bytes())
+        document["pii_patterns"].append("^--title=flagged only")
+        remote_approval.profile.write_text(json.dumps(document))
+    remote_approval.save(clusters=[_create(1, title=title), _evidence(2, body=body)])
+    listing = remote_approval.files()
+    before = remote_approval.log.read_bytes()
+    result = _run(remote_approval, write=True)
+    assert result.returncode != 0
+    rows = json.loads(result.stdout)["results"]
+    assert [row["outcome"] for row in rows] == (
+        ["failed", "unattempted"] if fault == "argv" else ["unattempted", "failed"]
+    )
+    assert "/home/example-user" not in result.stdout + result.stderr
+    assert title not in result.stdout + result.stderr
+    assert _calls(fake_gh) == []
+    assert remote_approval.files() == listing
+    assert remote_approval.log.read_bytes() == before
+    remote_approval.log.write_bytes(original)
+    remote_approval.save(clusters=[_create(1), _evidence(2)])
+    assert _run(remote_approval, write=True).returncode == 0
+    assert [call[0][1] for call in _posts(fake_gh)] == ["create", "comment"]
+
+
+@pytest.mark.parametrize("fault", ["reused_id", "empty", "embedded", "duplicate_line"])
+def test_preflight_evidence_requires_bound_unambiguous_marker(
+    remote_approval: _Approval, fake_gh: Path, fault: str
+) -> None:
+    _seed_issues(fake_gh, _issue(42))
+    evidence = _evidence(2)
+    marker = f"<!-- incedental-op:{2:032x} -->"
+    if fault == "reused_id":
+        evidence.update(upstream_operation_id=OP, evidence_body=BODY)
+    elif fault == "empty":
+        evidence["evidence_body"] = f"  \r\n{marker}\r\n"
+    elif fault == "embedded":
+        evidence["evidence_body"] = f"embedded {marker}\n"
+    else:
+        evidence["evidence_body"] = f"details\n{marker}\n{marker}\n"
+    remote_approval.save(clusters=[_create(1), evidence])
+    denied = _run(remote_approval, write=True)
+    assert denied.returncode == 2
+    assert _calls(fake_gh) == []
+    remote_approval.save(clusters=[_create(1), _evidence(2)])
+    assert _run(remote_approval, write=True).returncode == 0
