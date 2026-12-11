@@ -775,9 +775,16 @@ def _hard_links_conflict(link_count: int) -> WriteConflict:
     )
 
 
-def _require_unchanged(target: Path, planned_against: bytes) -> None:
+def _require_unchanged(target: Path, planned_against: bytes, *, require_canonical: bool) -> None:
     """Re-read the target just before the replace (D-29, D-32); the window after it is accepted."""
-    if target.read_bytes() != planned_against:
+    if require_canonical and target.resolve(strict=True) != target:
+        raise WriteConflict(ConflictReason.STALE_FILE, STALE_FILE_DETAIL)
+    data = (
+        _read_capped(target, MAX_LOG_BYTES, require_regular=True)
+        if require_canonical
+        else target.read_bytes()
+    )
+    if data != planned_against or (require_canonical and target.resolve(strict=True) != target):
         raise WriteConflict(ConflictReason.STALE_FILE, STALE_FILE_DETAIL)
     link_count = target.stat().st_nlink
     if link_count > 1:
@@ -792,7 +799,9 @@ def _fsync_directory(directory: Path) -> None:
         os.close(descriptor)
 
 
-def write_atomically(path: Path, planned_against: bytes, new_data: bytes) -> None:
+def write_atomically(
+    path: Path, planned_against: bytes, new_data: bytes, *, require_canonical: bool = False
+) -> None:
     """Replace the file behind ``path`` with ``new_data`` through a same-directory temp (D-29).
 
     The symlink is resolved first so the real file is replaced, not the link. A log with more
@@ -804,6 +813,8 @@ def write_atomically(path: Path, planned_against: bytes, new_data: bytes) -> Non
     """
     try:
         target = path.resolve(strict=True)
+        if require_canonical and target != path:
+            raise WriteConflict(ConflictReason.STALE_FILE, STALE_FILE_DETAIL)
         status = target.stat()
         if status.st_nlink > 1:
             raise _hard_links_conflict(status.st_nlink)
@@ -817,7 +828,7 @@ def write_atomically(path: Path, planned_against: bytes, new_data: bytes) -> Non
                 handle.flush()
                 os.fchmod(handle.fileno(), stat.S_IMODE(status.st_mode))
                 os.fsync(handle.fileno())
-            _require_unchanged(target, planned_against)
+            _require_unchanged(target, planned_against, require_canonical=require_canonical)
             # D-29 names os.replace, and the failure-injection test patches it as a module
             # attribute, which Path.replace reaches only through pathlib internals.
             os.replace(temp, target)  # noqa: PTH105
@@ -833,7 +844,11 @@ def write_atomically(path: Path, planned_against: bytes, new_data: bytes) -> Non
 
 
 def apply_status_updates(
-    profile: Profile, updates: Sequence[StatusUpdate], *, write: bool
+    profile: Profile,
+    updates: Sequence[StatusUpdate],
+    *,
+    write: bool,
+    require_canonical: bool = False,
 ) -> ApplyResult:
     """Plan the updates against the log; with ``write``, replace the log atomically.
 
@@ -841,9 +856,10 @@ def apply_status_updates(
     leaves the bytes unchanged writes nothing. Read and parse errors propagate, as does
     ``LogWriteError``, which carries the applied result when the log was replaced. A
     ``WriteConflict`` at write time is reported against every update in the batch (D-34). Diff
-    headers carry the log's basename only.
+    headers carry the log's basename only. An approved execute caller can require the
+    bound canonical path to remain unchanged through the final compare-and-swap.
     """
-    data = read_input(profile.log_path, MAX_LOG_BYTES)
+    data = read_input(profile.log_path, MAX_LOG_BYTES, require_regular=require_canonical)
     result = parse_log(data, profile)
     new_lines, conflicts = plan_status_updates(result, updates)
     dry_run = not write
@@ -856,7 +872,7 @@ def apply_status_updates(
     )
     if write and new_data != data:
         try:
-            write_atomically(profile.log_path, data, new_data)
+            write_atomically(profile.log_path, data, new_data, require_canonical=require_canonical)
         except WriteConflict as refusal:
             refused = tuple(
                 Conflict(index, update.anchor, refusal.reason, refusal.detail)

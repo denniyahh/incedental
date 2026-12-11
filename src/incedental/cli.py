@@ -148,9 +148,16 @@ def _run_execute(profile: Profile, plan_path: str, *, write: bool) -> int:
     try:
         plan = load_approved_plan(Path(plan_path), profile)
         receipt = execute_plan(profile, plan, write=write)
-    except (InputError, InputReadError) as error:
-        return _report_input_failure("plan", plan_path, error)
+    except InputReadError as error:
+        sys.stderr.write(f"incedental: execute: {_escaped(error.reason)}\n")
+        return ExitCode.RUNTIME
+    except InputError as error:
+        for problem in error.problems:
+            sys.stderr.write(f"incedental: execute: {_escaped(problem)}\n")
+        return ExitCode.VALIDATION
     except ExecutionError as error:
+        if error.receipt is not None:
+            sys.stdout.write(json.dumps(error.receipt, ensure_ascii=True) + "\n")
         sys.stderr.write(f"incedental: execute: {_escaped(str(error))}\n")
         return ExitCode.VALIDATION
     sys.stdout.write(json.dumps(receipt, ensure_ascii=True) + "\n")

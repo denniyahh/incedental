@@ -51,7 +51,7 @@ def _pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
 
 
 def _constant(value: str) -> object:
-    raise ValueError(f"non-finite number {value}")
+    raise ValueError("non-finite number")
 
 
 def _fail(*messages: str) -> InputError:
@@ -72,8 +72,10 @@ def load_approved_plan(path: Path, profile: Profile) -> ApprovedPlan:
         document = json.loads(
             raw.decode("utf-8"), object_pairs_hook=_pairs, parse_constant=_constant
         )
-    except (InputReadError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as error:
-        raise _fail("approval is not valid UTF-8 JSON") from error
+    except InputReadError:
+        raise InputReadError("approval could not be read as a regular file") from None
+    except ValueError, RecursionError:
+        raise _fail("approval is not valid UTF-8 JSON") from None
     if not isinstance(document, dict):
         raise _fail("approval root must be an object")
     expected_keys = {
@@ -86,10 +88,10 @@ def load_approved_plan(path: Path, profile: Profile) -> ApprovedPlan:
         "log_path",
         "clusters",
     }
-    unknown = sorted(set(document) - expected_keys)
-    if unknown:
-        raise _fail("approval contains unknown fields")
-    if document.get("schema_version") != 1:
+    if set(document) != expected_keys:
+        raise _fail("approval contains missing or unknown fields")
+    version = document["schema_version"]
+    if type(version) is not int or version != 1:
         raise _fail("schema_version must be 1")
     approval_id = document.get("approval_id")
     digest = document.get("approval_digest")
@@ -99,7 +101,7 @@ def load_approved_plan(path: Path, profile: Profile) -> ApprovedPlan:
         raise _fail("approval_digest is invalid")
     try:
         actual = hashlib.sha256(_canonical_without_digest(document)).hexdigest()
-    except TypeError, ValueError:
+    except TypeError, ValueError, RecursionError:
         raise _fail("approval contains invalid values") from None
     if digest != actual:
         raise _fail("approval_digest does not match approval contents")
@@ -113,12 +115,11 @@ def load_approved_plan(path: Path, profile: Profile) -> ApprovedPlan:
     if not isinstance(raw_path, str):
         raise _fail("log_path must be a string")
     try:
-        log_path = Path(raw_path).resolve(strict=True)
-        profile_log = profile.log_path.resolve(strict=True)
-        if log_path != profile_log or not log_path.is_file() or log_path.stat().st_nlink != 1:
-            raise OSError
-    except OSError as error:
-        raise _fail("approval log path does not match profile") from error
+        log_path = profile.log_path.resolve(strict=True)
+        if raw_path != str(log_path) or not log_path.is_file():
+            raise _fail("approval log path does not match profile")
+    except OSError, ValueError:
+        raise _fail("approval log path does not match profile") from None
     raw_clusters = document.get("clusters")
     if not isinstance(raw_clusters, list):
         raise _fail("clusters must be an array")
@@ -160,7 +161,12 @@ def load_approved_plan(path: Path, profile: Profile) -> ApprovedPlan:
             }:
                 raise _fail("entry anchor is invalid")
             anchor, expected = raw_anchor["anchor"], raw_anchor["expected_status_raw"]
-            if not isinstance(anchor, str) or not isinstance(expected, str) or anchor in anchors:
+            if (
+                not isinstance(anchor, str)
+                or not anchor
+                or not isinstance(expected, str)
+                or anchor in anchors
+            ):
                 raise _fail("entry anchor is missing or overlaps another cluster")
             anchors.add(anchor)
             selected.append(EntryAnchor(anchor, expected))
