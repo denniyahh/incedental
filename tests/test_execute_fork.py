@@ -10,7 +10,7 @@ import unicodedata
 from pathlib import Path
 
 import pytest
-from test_execute import UPSTREAM, _Approval, _cluster, _entry, _status
+from test_execute import UPSTREAM, _Approval, _cluster, _entry, _journal_file, _status
 from test_execute_remote import _calls, _create, _issue, _posts, _run, _seed_issues, _settings
 from test_execute_remote import remote_approval as remote_approval
 from test_fork_mirrors import FORK, _fork_pages, _mirror, _url
@@ -272,6 +272,50 @@ def test_fork_lost_create_reconciles_only_verified_marker(
     assert resumed["outcome"] == "completed"
     assert resumed["fork_url"] == _url(FORK, 401)
     assert len(_posts(fork_gh)) == 2
+
+
+@pytest.mark.parametrize("declaration", ["canonical", "malformed"])
+def test_fork_executor_blocks_indeterminate_inventory(
+    fork_approval: _Approval, fork_gh: Path, declaration: str
+) -> None:
+    _seed_issues(fork_gh, _issue(42))
+    reference = _url(UPSTREAM, 42) if declaration == "canonical" else "unresolved"
+    _fork_pages(fork_gh, [_mirror(19, body=f"Upstream: {reference}")], labels=LABELS)
+    fork_approval.save(clusters=[_ensure(_cluster(42, 1))])
+    original, files = fork_approval.log.read_bytes(), fork_approval.files()
+    result = _run(fork_approval, write=True)
+    if declaration == "malformed":
+        row = _rows(result, code=2)[0]
+        assert row["reason"] == "invalid_mirror_reference"
+        assert fork_approval.log.read_bytes() == original
+        assert fork_approval.files() == files
+    else:
+        assert _rows(result)[0]["fork_url"] == _url(FORK, 19)
+    assert _fork_posts(fork_gh) == []
+
+
+def test_recovered_fork_url_survives_failed_checkpoint_preflight(
+    fork_approval: _Approval, fork_gh: Path
+) -> None:
+    _fork_pages(fork_gh, [], labels=LABELS, lost=True)
+    original = fork_approval.log.read_bytes()
+    assert _run(fork_approval, write=True).returncode == 2
+    journal = _journal_file(fork_approval)
+    pending = journal.read_bytes()
+    assert json.loads(pending)["fork_effects"][FORK_OP]["url"] is None
+    _fork_pages(fork_gh, [], labels=LABELS)
+    fork_approval.log.write_bytes(original.replace(b"Status:** open", b"Status:** closed", 1))
+    preview = _rows(_run(fork_approval), code=2)[0]
+    assert preview["fork_url"] == _url(FORK, 401)
+    assert journal.read_bytes() == pending
+    row = _rows(_run(fork_approval, write=True), code=2)[0]
+    assert row["reason"] == "cas_mismatch"
+    state = json.loads(journal.read_bytes())
+    assert state["checkpoints"] == ["pending"]
+    assert state["fork_effects"][FORK_OP]["url"] == row["fork_url"] == _url(FORK, 401)
+    fork_approval.log.write_bytes(original)
+    assert _rows(_run(fork_approval, write=True))[0]["outcome"] == "completed"
+    assert len(_fork_posts(fork_gh)) == 1
 
 
 def test_fork_baseline_upstream_only_control(fork_approval: _Approval, fork_gh: Path) -> None:

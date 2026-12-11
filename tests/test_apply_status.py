@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from incedental import parser
 from incedental.cli import main
 
 RUN_TIMEOUT_SECONDS = 60
@@ -72,6 +73,36 @@ def _conflict_payload(reason: str, detail: str) -> dict[str, object]:
         "conflicts": [{"index": 0, "anchor": ANCHOR, "reason": reason, "detail": detail}],
         "unified_diff": "",
     }
+
+
+@pytest.mark.parametrize("room", [0, 2], ids=["oversize-replacement", "fits-exactly"])
+def test_apply_status_cannot_write_a_log_exceeding_its_read_cap(
+    valid_profile_path: Path,
+    write_log: Callable[[bytes], Path],
+    write_updates: Callable[[object], Path],
+    monkeypatch: pytest.MonkeyPatch,
+    room: int,
+) -> None:
+    log = write_log(TRACER_LOG)
+    monkeypatch.setattr(parser, "MAX_LOG_BYTES", len(TRACER_LOG) + room)
+    updates = write_updates(_updates())
+    argv = [
+        "--config",
+        str(valid_profile_path),
+        "apply-status",
+        "--updates",
+        str(updates),
+        "--write",
+    ]
+    inode = log.stat().st_ino
+    result = main(argv)
+    if room == 0:
+        assert result == 2
+        assert log.read_bytes() == TRACER_LOG
+        assert log.stat().st_ino == inode
+    else:
+        assert result == 0
+        assert log.read_bytes() == TRACER_LOG.replace(b"open", b"closed", 1)
 
 
 def test_dry_run_prints_diff_object_and_exits_0(

@@ -160,6 +160,29 @@ def test_mirror_cli_finds_closed_match_on_later_page(
     assert _calls(fork_gh) == [[GET, ""]]
 
 
+@pytest.mark.parametrize("related", ["", "related", "conflicting", "malformed"])
+def test_mirror_discovery_uses_authoritative_upstream_line(
+    valid_profile_path: Path, fork_gh: Path, related: str
+) -> None:
+    extra = {
+        "": "",
+        "related": f"Related: {_url(UPSTREAM, 24)}",
+        "conflicting": f"Upstream: {_url(UPSTREAM, 24)}",
+        "malformed": "Upstream: unresolved",
+    }[related]
+    _fork_pages(fork_gh, [_mirror(4, body=f"Upstream: {_url(UPSTREAM, 12)}\n{extra}")])
+    result = _mirror_cli(valid_profile_path, "--upstream-numbers", "12,24")
+    report = json.loads(result.stdout)
+    if related in ("conflicting", "malformed"):
+        assert result.returncode == 1, report
+        assert report["missing"] is None
+        assert report["reason"] == "invalid_mirror_reference"
+    else:
+        assert result.returncode == 0
+        assert set(report["mirrors"]) == {"12"}
+        assert report["missing"] == [24]
+
+
 def test_mirror_discovery_orders_distinct_matches(valid_profile_path: Path, fork_gh: Path) -> None:
     legacy = _mirror(1, title="[Upstream #1] Synthetic issue")
     high = _mirror(50, body=f"({UPSTREAM.upper()}#{MAX_NUMBER})")

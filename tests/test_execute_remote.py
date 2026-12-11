@@ -10,7 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from test_execute import PREFIX, UPSTREAM, _Approval, _cluster, _entry, _status
+from test_execute import PREFIX, UPSTREAM, _Approval, _cluster, _entry, _journal_file, _status
 
 from incedental import executor
 from incedental.cli import main
@@ -109,6 +109,203 @@ def _issue(number: int, *, body: str = "", state: str = "open", **fields: object
         "html_url": f"https://github.com/{UPSTREAM}/issues/{number}",
         **fields,
     }
+
+
+@pytest.mark.parametrize("spelling", ["configured", "canonical", "safe"])
+def test_preflight_blocks_both_log_path_spellings(
+    remote_approval: _Approval, fake_gh: Path, spelling: str
+) -> None:
+    alias = remote_approval.log.with_name("ledger-alias.md")
+    alias.symlink_to(remote_approval.log.name)
+    profile = json.loads(remote_approval.profile.read_bytes())
+    profile["log_path"] = str(alias)
+    remote_approval.profile.write_text(json.dumps(profile))
+    title = {"configured": str(alias), "canonical": str(remote_approval.log), "safe": TITLE}[
+        spelling
+    ]
+    remote_approval.save(clusters=[_create(1, title=title)])
+    before, files = remote_approval.log.read_bytes(), remote_approval.files()
+    preview = _run(remote_approval)
+    result = _run(remote_approval, write=True)
+    if spelling == "safe":
+        assert preview.returncode == result.returncode == 0
+        assert len(_posts(fake_gh)) == 1
+        assert _status(101).encode() in remote_approval.log.read_bytes()
+    else:
+        assert (preview.returncode, result.returncode, len(_posts(fake_gh))) == (2, 2, 0)
+        for run in (preview, result):
+            assert json.loads(run.stdout)["error"] == {"stage": "pii", "reason": "pii_rejected"}
+            assert str(alias) not in run.stdout + run.stderr
+        assert remote_approval.log.read_bytes() == before
+        assert remote_approval.files() == files
+
+
+@pytest.mark.parametrize(
+    ("bound", "current", "accepted"),
+    [
+        (None, "Status", True),
+        (None, "State", False),
+        ("Status", "State", False),
+        ("State", "State", True),
+        ("State", "Status", False),
+    ],
+)
+def test_approval_binds_status_label(
+    remote_approval: _Approval, fake_gh: Path, bound: str | None, current: str, accepted: bool
+) -> None:
+    original = remote_approval.log.read_bytes()
+    # Put both labels in the selected entry.
+    original = original.replace(_entry(2), b"- **State:** open\r\n" + _entry(2), 1)
+    remote_approval.log.write_bytes(original)
+    if bound is not None:
+        remote_approval.save(status_label=bound)
+    profile = json.loads(remote_approval.profile.read_bytes())
+    profile["fields"]["status"] = current
+    remote_approval.profile.write_text(json.dumps(profile))
+    files = remote_approval.files()
+    preview = _run(remote_approval)
+    result = _run(remote_approval, write=True)
+    if accepted:
+        assert (preview.returncode, result.returncode, len(_posts(fake_gh))) == (0, 0, 1)
+        assert remote_approval.log.read_bytes() == original.replace(
+            f"- **{current}:** open".encode(), f"- **{current}:** {_status(101)}".encode(), 1
+        )
+    else:
+        assert (preview.returncode, result.returncode, len(_posts(fake_gh))) == (2, 2, 0)
+        assert "status label" in result.stderr
+        assert remote_approval.log.read_bytes() == original
+        assert remote_approval.files() == files
+
+
+@pytest.mark.parametrize("oversize", [True, False], ids=["oversize-utf8", "same-length-ascii"])
+def test_late_argv_size_is_checked_before_first_post(
+    remote_approval: _Approval, fake_gh: Path, oversize: bool
+) -> None:
+    if not sys.platform.startswith("linux"):
+        pytest.skip("uses the Linux per-argument kernel limit")
+    import os
+
+    count = os.sysconf("SC_PAGESIZE") * 32 // 2
+    remote_approval.save(
+        clusters=[_create(1), _create(2, title=("é" if oversize else "a") * count)]
+    )
+    original, files = remote_approval.log.read_bytes(), remote_approval.files()
+    preview = _run(remote_approval)
+    result = _run(remote_approval, write=True)
+    if oversize:
+        assert (preview.returncode, result.returncode, len(_posts(fake_gh))) == (2, 2, 0)
+        for run in (preview, result):
+            assert json.loads(run.stdout)["error"] == {
+                "stage": "transport",
+                "reason": "argv_too_large",
+                "field": "clusters[1].title",
+            }
+        assert remote_approval.log.read_bytes() == original
+        assert remote_approval.files() == files
+    else:
+        assert (preview.returncode, result.returncode, len(_posts(fake_gh))) == (0, 0, 2)
+
+
+@pytest.mark.parametrize("room", [80, 512], ids=["over-cumulative-cap", "within-cap"])
+def test_preflight_checks_cumulative_projected_log_bytes(
+    remote_approval: _Approval, fake_gh: Path, room: int
+) -> None:
+    remote_approval.save(clusters=[_create(1), _create(2)])
+    original, files = remote_approval.log.read_bytes(), remote_approval.files()
+    cap = len(original) + room
+    setup = (
+        "from incedental import executor, parser; "
+        f"executor.MAX_LOG_BYTES = parser.MAX_LOG_BYTES = {cap}"
+    )
+    preview = _run(remote_approval, setup=setup)
+    result = _run(remote_approval, write=True, setup=setup)
+    if room == 80:
+        assert (preview.returncode, result.returncode, len(_posts(fake_gh))) == (2, 2, 0)
+        for run in (preview, result):
+            receipt = json.loads(run.stdout)
+            assert receipt["error"] == {"stage": "preflight", "reason": "log_too_large"}
+            assert receipt["results"][1]["reason"] == "log_too_large"
+        assert remote_approval.log.read_bytes() == original
+        assert remote_approval.files() == files
+    else:
+        assert (preview.returncode, result.returncode, len(_posts(fake_gh))) == (0, 0, 2)
+        assert len(remote_approval.log.read_bytes()) <= cap
+
+
+def test_recovered_upstream_url_survives_failed_checkpoint_preflight(
+    remote_approval: _Approval, fake_gh: Path
+) -> None:
+    _settings(fake_gh, reply="lost")
+    original = remote_approval.log.read_bytes()
+    assert _run(remote_approval, write=True).returncode == 2
+    journal = _journal_file(remote_approval)
+    pending = journal.read_bytes()
+    assert json.loads(pending)["upstream_effects"][OP]["url"] is None
+    remote_approval.log.write_bytes(original.replace(b"Status:** open", b"Status:** closed", 1))
+    preview = _run(remote_approval)
+    assert preview.returncode == 2
+    assert json.loads(preview.stdout)["results"][0]["effect_url"].endswith("/101")
+    assert journal.read_bytes() == pending
+    retry = _run(remote_approval, write=True)
+    assert retry.returncode == 2
+    row = json.loads(retry.stdout)["results"][0]
+    assert row["reason"] == "cas_mismatch"
+    state = json.loads(journal.read_bytes())
+    assert state["checkpoints"] == ["pending"]
+    assert state["upstream_effects"][OP]["url"] == row["effect_url"]
+    remote_approval.log.write_bytes(original)
+    assert _run(remote_approval, write=True).returncode == 0
+    assert len(_posts(fake_gh)) == 1
+
+
+def test_completed_checkpoint_requires_current_local_verification(
+    remote_approval: _Approval, fake_gh: Path
+) -> None:
+    assert _run(remote_approval, write=True).returncode == 0
+    completed = remote_approval.log.read_bytes()
+    remote_approval.log.write_bytes(completed.replace(_status(101).encode(), b"closed", 1))
+    retry = _run(remote_approval, write=True)
+    assert retry.returncode == 2
+    receipt = json.loads(retry.stdout)
+    row = receipt["results"][0]
+    assert row["cluster_id"] == "cluster-1"
+    assert row["effect_url"].endswith("/101")
+    assert row["reason"] == "cas_mismatch"
+    assert row["outcome"] == "partially_applied"
+    assert receipt["summary"] == {
+        "completed": 0,
+        "partially_applied": 1,
+        "failed": 0,
+        "unattempted": 0,
+    }
+    remote_approval.log.write_bytes(completed)
+    assert _run(remote_approval, write=True).returncode == 0
+    assert len(_posts(fake_gh)) == 1
+
+
+def test_concurrent_completion_between_initial_progress_read_and_preflight(
+    remote_approval: _Approval,
+    fake_gh: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    original_load = executor._load_progress
+    completed = False
+
+    def load_then_complete(plan):
+        nonlocal completed
+        old = original_load(plan)
+        if not completed:
+            completed = True
+            assert _run(remote_approval, write=True).returncode == 0
+        return old
+
+    monkeypatch.setattr(executor, "_load_progress", load_then_complete)
+    result = main(remote_approval.argv(write=True))
+    receipt = json.loads(capsys.readouterr().out)
+    assert result == 0, receipt
+    assert receipt["summary"]["completed"] == 1
+    assert len(_posts(fake_gh)) == 1
 
 
 def test_create_fake_gh_control(fake_gh: Path, monkeypatch: pytest.MonkeyPatch) -> None:
