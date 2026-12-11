@@ -471,21 +471,10 @@ def parse_log(data: bytes, profile: Profile) -> ParseResult:
     return ParseResult(lines=lines, entries=tuple(entries))
 
 
-def _scan_entries(
-    texts: list[str],
-) -> tuple[list[tuple[int, str]], _Fences, list[tuple[int, str]]]:
-    """Return each heading's 0-based line and unique anchor, the fence lines, and problems.
-
-    Undated headings and an unclosed fence are returned as (1-based line, problem) pairs
-    in line order (D-16..D-18). Fences nested in list items four or more spaces deep are
-    not tracked: every line of one is indented, so it can never be a heading or a top-level
-    field.
-    """
-    problems: list[tuple[int, str]] = []
-    headings: list[tuple[int, str]] = []
+def _scan_fences(texts: Sequence[str]) -> tuple[_Fences, int | None]:
+    """Return top-level and list fence lines and the index of an unclosed opener."""
     fenced: set[int] = set()
     openers: set[int] = set()
-    seen: dict[str, int] = {}
     fence: tuple[str, int, int] | None = None
     for index, text in enumerate(texts):
         expanded = text.expandtabs(TAB_STOP)
@@ -500,7 +489,27 @@ def _scan_entries(
         if (opener := _fence_opener(expanded)) is not None:
             fence = (*opener, index)
             openers.add(index)
-        elif text.startswith(HEADING_PREFIX):
+    return _Fences(frozenset(fenced), frozenset(openers)), fence[2] if fence else None
+
+
+def markdown_prose_lines(text: str) -> list[str]:
+    """Return lines outside fenced code, preserving their text and order."""
+    lines = text.replace("\r\n", "\n").split("\n")
+    fences, _ = _scan_fences(lines)
+    fenced = fences.body | fences.openers
+    return [line for index, line in enumerate(lines) if index not in fenced]
+
+
+def _scan_entries(
+    texts: list[str],
+) -> tuple[list[tuple[int, str]], _Fences, list[tuple[int, str]]]:
+    """Return each heading's 0-based line and unique anchor, the fence lines, and problems."""
+    problems: list[tuple[int, str]] = []
+    headings: list[tuple[int, str]] = []
+    seen: dict[str, int] = {}
+    fences, unclosed = _scan_fences(texts)
+    for index, text in enumerate(texts):
+        if index not in fences.body and text.startswith(HEADING_PREFIX):
             match = HEADING_PATTERN.match(text)
             if match is None or not _is_calendar_date(match["date"]):
                 problems.append((index + 1, UNDATED_HEADING_PROBLEM.format(line=index + 1)))
@@ -508,9 +517,9 @@ def _scan_entries(
             base = f"{match['date']}:{heading_hash(text.removeprefix(HEADING_PREFIX))}"
             seen[base] = seen.get(base, 0) + 1
             headings.append((index, base if seen[base] == 1 else f"{base}-{seen[base]}"))
-    if fence is not None:
-        problems.append((fence[2] + 1, UNCLOSED_FENCE_PROBLEM.format(line=fence[2] + 1)))
-    return headings, _Fences(frozenset(fenced), frozenset(openers)), problems
+    if unclosed is not None:
+        problems.append((unclosed + 1, UNCLOSED_FENCE_PROBLEM.format(line=unclosed + 1)))
+    return headings, fences, problems
 
 
 def _entry_output(entry: IncidentEntry) -> dict[str, object]:

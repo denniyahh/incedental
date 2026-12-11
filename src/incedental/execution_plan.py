@@ -3,12 +3,19 @@
 import hashlib
 import json
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from incedental.config import Profile
 from incedental.models import FieldRole
-from incedental.parser import MAX_UPDATES_BYTES, InputError, InputReadError, read_input
+from incedental.parser import (
+    MAX_UPDATES_BYTES,
+    InputError,
+    InputReadError,
+    markdown_prose_lines,
+    read_input,
+)
 
 _APPROVAL_ID = re.compile(r"[0-9a-f]{32}\Z")
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
@@ -130,9 +137,9 @@ def _read_operation(operation: object, body: str, operations: set[str], index: i
     return operation
 
 
-def fork_header_lines(body: str, prefix: str) -> list[str]:
-    """Extract canonical standalone Markdown header lines without rewriting the body."""
-    return [line for line in body.replace("\r\n", "\n").split("\n") if line.startswith(prefix)]
+def fork_header_lines(prose: Sequence[str], prefix: str) -> list[str]:
+    """Extract canonical standalone fork headers from Markdown prose."""
+    return [line for line in prose if line.startswith(prefix)]
 
 
 def _read_fork(raw: dict[str, object], operations: set[str], index: int) -> ApprovedFork:
@@ -150,11 +157,12 @@ def _read_fork(raw: dict[str, object], operations: set[str], index: int) -> Appr
         or not isinstance(body, str)
     ):
         raise _fail(f"clusters[{index}] has invalid fork fields")
+    prose = markdown_prose_lines(body)
     if (
         body.count(FORK_UPSTREAM_SLOT) != 1
-        or fork_header_lines(body, FORK_UPSTREAM_HEADER)
+        or fork_header_lines(prose, FORK_UPSTREAM_HEADER)
         != [FORK_UPSTREAM_PREFIX + FORK_UPSTREAM_SLOT]
-        or len(fork_header_lines(body, FORK_DATES_PREFIX)) != 1
+        or len(fork_header_lines(prose, FORK_DATES_PREFIX)) != 1
     ):
         raise _fail(f"clusters[{index}].fork_body_template has invalid required lines")
     operation = _read_operation(raw["fork_operation_id"], body, operations, index)

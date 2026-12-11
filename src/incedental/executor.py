@@ -27,6 +27,7 @@ from incedental.parser import (
     LogOutputSizeError,
     LogWriteError,
     apply_status_updates,
+    markdown_prose_lines,
     parse_log,
     plan_status_updates,
     read_input,
@@ -396,7 +397,9 @@ def _verify_targets(plan: ApprovedPlan, prepared: list[_Checkpoint], progress: _
 
 
 def _verify_created_mirror(issue: github.Issue, upstream_url: str) -> None:
-    if fork_header_lines(issue.body, FORK_UPSTREAM_HEADER) != [FORK_UPSTREAM_PREFIX + upstream_url]:
+    if fork_header_lines(markdown_prose_lines(issue.body), FORK_UPSTREAM_HEADER) != [
+        FORK_UPSTREAM_PREFIX + upstream_url
+    ]:
         raise github.GitHubError("unexpected_mirror_reference")
 
 
@@ -535,7 +538,7 @@ def _preflight(
             dates = dict.fromkeys(
                 entries[entry.anchor].date for entry in item.cluster.entry_anchors
             )
-            if fork_header_lines(fork.body_template, FORK_DATES_PREFIX) != [
+            if fork_header_lines(markdown_prose_lines(fork.body_template), FORK_DATES_PREFIX) != [
                 FORK_DATES_PREFIX + ", ".join(dates)
             ]:
                 raise ExecutionError("preflight", "fork_incident_dates_changed", index=index)

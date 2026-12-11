@@ -20,6 +20,7 @@ from incedental.execution_plan import (
     fork_header_lines,
     has_operation_marker,
 )
+from incedental.parser import markdown_prose_lines
 from incedental.pii import ScanSubject
 
 _TIMEOUT = 30
@@ -310,7 +311,8 @@ def list_labels(repo: str) -> frozenset[str]:
 def mirror_references(issue: Issue, upstream_repo: str) -> set[int]:
     """Resolve a declared upstream target or apply the legacy reference rules."""
     upstream = upstream_repo.lower()
-    declarations = fork_header_lines(issue.body, FORK_UPSTREAM_HEADER)
+    prose = markdown_prose_lines(issue.body)
+    declarations = fork_header_lines(prose, FORK_UPSTREAM_HEADER)
     if declarations:
         targets: set[tuple[str, int]] = set()
         for declaration in declarations:
@@ -332,7 +334,7 @@ def mirror_references(issue: Issue, upstream_repo: str) -> set[int]:
 
     qualified = {
         ((match[1] or match[2]).lower(), int(match[3]))
-        for text in (issue.title, issue.body)
+        for text in (issue.title, *prose)
         for match in _MIRROR_REFERENCE.finditer(text)
     }
     references = {number for repo, number in qualified if repo == upstream}
