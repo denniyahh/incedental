@@ -1,6 +1,6 @@
 ---
 phase: 04-issue-template-renderer-fail-closed-pii-guard
-verified: 2026-12-10T22:06:44Z
+verified: 2026-12-11T22:24:11Z
 status: passed
 score: 11/11 must-haves verified
 covered_files:
@@ -15,6 +15,7 @@ covered_files:
   - .planning/phases/04-issue-template-renderer-fail-closed-pii-guard/04-CONTEXT.md
   - .planning/phases/04-issue-template-renderer-fail-closed-pii-guard/04-REVIEW-DISPOSITION.md
   - .planning/phases/04-issue-template-renderer-fail-closed-pii-guard/04-REVIEW.md
+  - pyproject.toml
   - src/incedental/cli.py
   - src/incedental/config.py
   - src/incedental/parser.py
@@ -26,7 +27,8 @@ covered_files:
   - tests/test_pii.py
   - tests/test_template.py
   - tests/test_write_guards.py
-covered_digest: "v4:sha256:5afc950e3c6e72490eeae972cb85e64c7ed1a92ae9a63bf36202ea3d22c8a909"
+  - uv.lock
+covered_digest: "v4:sha256:30c5f29455d626536f59a45627862f5beca19aae7b03b475c7276eaddfc29002"
 behavior_unverified: 0
 overrides_applied: 0
 re_verification:
@@ -43,6 +45,20 @@ decision_coverage:
 ---
 
 # Phase 4: Issue Template Renderer & Fail-Closed PII Guard Verification Report
+
+## Re-verification on the Phase 05 branch
+
+Verified source revision `ecf11f31029d856860a56ae97c6266892dda3954` on `feature/phase-05`. All 11 Phase 04 must-haves are satisfied. Review of the shared CLI and parser changes confirmed that the renderer and PII checker retain their original dispatch and bounded input paths. The renderer, scanner and profile implementations match the previous verified revision.
+
+| Requirement | Evidence at the verified revision |
+| --- | --- |
+| SAFE-01 | The CLI and renderer cases verify checkout-relative output, supported form fields, complete fallback and error handling. Contained targets and at-cap files pass, while escapes and oversized files fail. |
+| SAFE-02 | CLI and scanner cases verify decoded JSON surfaces, profile and built-in detectors, fixed redaction and fail-closed handling. A synthetic sensitive draft is blocked and the clean control passes. |
+| SAFE-03 | Paired controls verify scanner errors, closed and unclosed fences, and stale-file, hard-link and atomic-write failures. |
+
+The targeted renderer, scanner, CLI, parser, writer and clustering selection passed 305 tests. Ruff lint and formatting and strict mypy passed. GSD verified 12/12 plan artifacts and 8/8 key links. The Phase 04 security register records zero open threats, and the review disposition documents the four resolved warnings. The current TDD checkpoint skipped the four plans because they declare `type: execute`. Their summaries and reachable commits retain the original RED and GREEN evidence.
+
+The earlier [full-suite run](../03-deterministic-intra-log-deduplication-clustering/03-VERIFICATION.md) at `98ee96f` recorded 754 passed with real Gitleaks controls enabled and two live advisory-service tests skipped. The source, tests, scripts, lockfile and project check configuration match that run, so its Phase 01–03 regression evidence applies to this revision.
 
 ## Re-verification before Phase 05
 
