@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from incedental import github
+from incedental import github, parser
 from incedental.config import Profile
 from incedental.execution_plan import (
     FORK_DATES_PREFIX,
@@ -21,9 +21,9 @@ from incedental.execution_plan import (
 from incedental.journal import JournalError, approval_lock, check_lock, commit_state, read_state
 from incedental.models import StatusUpdate
 from incedental.parser import (
-    MAX_LOG_BYTES,
     InputError,
     InputReadError,
+    LogOutputSizeError,
     LogWriteError,
     apply_status_updates,
     parse_log,
@@ -271,7 +271,7 @@ def _persist(
 def _checkpoint(
     cluster: ApprovedCluster, repo: str, url: str | None, post: github.Post | None = None
 ) -> _Checkpoint:
-    representative = url or github.issue_url(repo, 1)
+    representative = url or github.issue_url(repo, MAX_ISSUE_NUMBER)
     return _Checkpoint(
         cluster,
         url,
@@ -477,7 +477,7 @@ def _preflight(
 ) -> set[int]:
     before = _check_target(profile.log_path, plan.log_path)
     try:
-        data = read_input(plan.log_path, MAX_LOG_BYTES, require_regular=True)
+        data = read_input(plan.log_path, parser.MAX_LOG_BYTES, require_regular=True)
         parsed = parse_log(data, profile)
     except InputError, InputReadError:
         raise ExecutionError("preflight", "log_unreadable") from None
@@ -513,16 +513,21 @@ def _preflight(
             updates.extend(checkpoint.updates)
         cluster_indices.extend([index] * len(checkpoint.updates))
 
-    _, conflicts = plan_status_updates(parsed, updates)
+    new_lines, conflicts = plan_status_updates(parsed, updates)
     failure = conflicts[0] if conflicts else None
     first_failed = cluster_indices[failure.index] if failure else len(prepared)
-    for index in range(min(first_failed, len(progress.checkpoints))):
-        if progress.checkpoint(index) == "completed":
-            outcomes[index] = _Outcome("complete", "completed")
-    if failure is not None:
-        raise ExecutionError("preflight", failure.reason.value, index=first_failed)
-
+    size = len(data)
     for index, item in enumerate(prepared):
+        if failure is not None and index == first_failed:
+            raise ExecutionError("preflight", failure.reason.value, index=index)
+        if index not in already_applied:
+            size += sum(
+                len(new_lines[line - 1]) - len(parsed.lines[line - 1])
+                for update in item.updates
+                if (line := entries[update.anchor].status_line) is not None
+            )
+            if size > parser.MAX_LOG_BYTES:
+                raise ExecutionError("preflight", "log_too_large", index=index)
         fork = item.cluster.fork
         if fork is not None:
             dates = dict.fromkeys(
@@ -532,6 +537,8 @@ def _preflight(
                 FORK_DATES_PREFIX + ", ".join(dates)
             ]:
                 raise ExecutionError("preflight", "fork_incident_dates_changed", index=index)
+        if progress.checkpoint(index) == "completed":
+            outcomes[index] = _Outcome("complete", "completed")
 
     return already_applied
 
@@ -630,6 +637,8 @@ def _apply_checkpoint(
         )
     except ExecutionError as error:
         raise ExecutionError("checkpoint", error.reason, index=index) from None
+    except LogOutputSizeError:
+        raise ExecutionError("checkpoint", "log_too_large", index=index) from None
     except InputError, InputReadError:
         raise ExecutionError("checkpoint", "log_unreadable", index=index) from None
     except LogWriteError as error:

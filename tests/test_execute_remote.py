@@ -241,10 +241,7 @@ def test_preflight_checks_cumulative_projected_log_bytes(
     remote_approval.save(clusters=[_create(1), _create(2)])
     original, files = remote_approval.log.read_bytes(), remote_approval.files()
     cap = len(original) + room
-    setup = (
-        "from incedental import executor, parser; "
-        f"executor.MAX_LOG_BYTES = parser.MAX_LOG_BYTES = {cap}"
-    )
+    setup = f"from incedental import parser; parser.MAX_LOG_BYTES = {cap}"
     preview = _run(remote_approval, setup=setup)
     result = _run(remote_approval, write=True, setup=setup)
     if room == 80:
@@ -258,6 +255,26 @@ def test_preflight_checks_cumulative_projected_log_bytes(
     else:
         assert (preview.returncode, result.returncode, len(_posts(fake_gh))) == (0, 0, 2)
         assert len(remote_approval.log.read_bytes()) <= cap
+
+
+def test_preflight_bounds_each_checkpoint_even_when_next_checkpoint_shrinks_log(
+    remote_approval: _Approval, fake_gh: Path
+) -> None:
+    long_status = "open " + "x" * 256
+    original = PREFIX + _entry(1) + _entry(2, long_status)
+    remote_approval.log.write_bytes(original)
+    second = _create(2)
+    second["entry_anchors"][0]["expected_status_raw"] = long_status
+    remote_approval.save(clusters=[_create(1), second])
+    files = remote_approval.files()
+    assert len(PREFIX + _entry(1, _status(101)) + _entry(2, _status(102))) < len(original)
+    setup = f"from incedental import parser; parser.MAX_LOG_BYTES = {len(original)}"
+    preview = _run(remote_approval, setup=setup)
+    result = _run(remote_approval, write=True, setup=setup)
+    assert (preview.returncode, result.returncode, len(_posts(fake_gh))) == (2, 2, 0)
+    assert json.loads(result.stdout)["results"][0]["reason"] == "log_too_large"
+    assert remote_approval.log.read_bytes() == original
+    assert remote_approval.files() == files
 
 
 def test_recovered_upstream_url_survives_failed_checkpoint_preflight(

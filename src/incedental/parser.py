@@ -114,6 +114,10 @@ class InputReadError(Exception):
         self.reason = reason
 
 
+class LogOutputSizeError(InputError):
+    """A replacement would make the log exceed its input size limit."""
+
+
 def read_input(path: Path, cap: int, *, require_regular: bool = False) -> bytes:
     """Return the bytes at ``path``; optionally require an opened regular file.
 
@@ -818,6 +822,8 @@ def write_atomically(
         status = target.stat()
         if status.st_nlink > 1:
             raise _hard_links_conflict(status.st_nlink)
+        if len(new_data) > MAX_LOG_BYTES:
+            raise LogOutputSizeError((f"updated log would exceed {MAX_LOG_BYTES} bytes",))
         descriptor, temp_name = tempfile.mkstemp(
             dir=target.parent, prefix=f".{target.name}.", suffix=".tmp"
         )
