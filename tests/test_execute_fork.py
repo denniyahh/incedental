@@ -8,6 +8,7 @@ import subprocess
 import sys
 import unicodedata
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 from test_execute import UPSTREAM, _Approval, _cluster, _entry, _journal_file, _status
@@ -28,7 +29,9 @@ def _body(op: str = FORK_OP) -> str:
     )
 
 
-def _ensure(cluster: dict, *, operation: str = FORK_OP, **fields: object) -> dict:
+def _ensure(
+    cluster: dict[str, object], *, operation: str = FORK_OP, **fields: object
+) -> dict[str, object]:
     return {
         **cluster,
         "fork_action": "ENSURE_MIRROR",
@@ -55,12 +58,12 @@ def fork_approval(remote_approval: _Approval, fork_gh: Path) -> _Approval:
     return remote_approval
 
 
-def _rows(result: subprocess.CompletedProcess[str], *, code: int = 0) -> list[dict]:
+def _rows(result: subprocess.CompletedProcess[str], *, code: int = 0) -> list[dict[str, Any]]:
     assert result.returncode == code, result.stderr
-    return json.loads(result.stdout)["results"]
+    return cast(list[dict[str, Any]], json.loads(result.stdout)["results"])
 
 
-def _fork_posts(root: Path) -> list:
+def _fork_posts(root: Path) -> list[list[Any]]:
     return [call for call in _posts(root) if call[0][2] == f"--repo=github.com/{FORK}"]
 
 
@@ -169,15 +172,15 @@ def test_fork_preflight_blocks_earlier_post_on_later_fault(
     elif fault == "changed_group":
         _profile(fork_approval, fork_labels={"default": LABELS[:1], "bug": LABELS[:-1]})
     elif fault == "surrogate":
-        inputs["fork_body_template"] += "\ud800"
+        inputs["fork_body_template"] = _body() + "\ud800"
     elif fault == "title_nul":
-        inputs["fork_title"] += "\0"
+        inputs["fork_title"] = FORK_TITLE + "\0"
     elif fault == "label_nul":
         labels = [*LABELS, "escaped\0label"]
         _profile(fork_approval, fork_labels={"default": LABELS[:1], "bug": labels})
         inputs["fork_labels"] = labels
     elif fault == "dirty":
-        inputs["fork_body_template"] += "/home/example-user"
+        inputs["fork_body_template"] = _body() + "/home/example-user"
     else:
         inputs["fork_body_template"] = _body().replace("2026-01-01", "2026-01-02")
     fork_approval.save(clusters=[_create(1), inputs])
@@ -274,7 +277,7 @@ def test_fork_lost_create_reconciles_only_verified_marker(
     assert first["fork_operation_id"] == FORK_OP
     assert fork_approval.log.read_bytes() == original
     body = _body().replace("{upstream_url}", _url(UPSTREAM, 101))
-    pages: list = [[]]
+    pages: list[list[dict[str, object]]] = [[]]
     settings: dict[str, object] = {"hide_created": True, "labels": LABELS}
     if obstruction == "ordinary":
         pages.append([_mirror(88, body=f"Upstream: {_url(UPSTREAM, 101)}")])
@@ -403,7 +406,9 @@ def _producer_case(approval: _Approval, fork_gh: Path, *, omit: str = "") -> _Ap
     return producer
 
 
-def _producer_cli(approval: _Approval, command: str, *args: str, console: bool = False):
+def _producer_cli(
+    approval: _Approval, command: str, *args: str, console: bool = False
+) -> subprocess.CompletedProcess[str]:
     entry = (
         [str(Path(sys.executable).with_name("incedental"))]
         if console
@@ -434,9 +439,9 @@ def _producer_draft(approval: _Approval, *, extra: str = "") -> Path:
     }
     payloads = [
         {key: value for key, value in row.items() if key in outbound}
-        for row in approval.document["clusters"]
+        for row in cast(list[dict[str, object]], approval.document["clusters"])
     ]
-    payloads[0]["draft_body"] += extra
+    payloads[0]["draft_body"] = cast(str, payloads[0]["draft_body"]) + extra
     output.write_text(
         json.dumps({"payloads": payloads, "upstream_repo": UPSTREAM, "fork_repo": FORK})
     )
@@ -512,8 +517,8 @@ def test_producer_contract_rejects_drift_and_private_payload(
     fork_approval: _Approval, fork_gh: Path
 ) -> None:
     producer = _producer_case(fork_approval, fork_gh)
-    clusters = producer.document["clusters"]
-    original = clusters[0]["draft_body"]
+    clusters = cast(list[dict[str, object]], producer.document["clusters"])
+    original = cast(str, clusters[0]["draft_body"])
     before, files = producer.log.read_bytes(), producer.files()
     clusters[0]["draft_body"] = original + "Changed without approval"
     producer.path.write_text(json.dumps(producer.document))
@@ -530,7 +535,7 @@ def test_producer_contract_rejects_drift_and_private_payload(
     guard = _producer_cli(producer, "pii-check", str(draft))
     assert guard.returncode == 2
     assert json.loads(guard.stdout)["passed"] is False
-    clusters[0]["draft_body"] += f"\n{private}"
+    clusters[0]["draft_body"] = f"{original}\n{private}"
     _producer_seal(producer)
     denied = _producer_cli(producer, "execute", "--plan", str(producer.path), "--write")
     assert _rows(denied, code=2)[0]["reason"] == "pii_rejected"

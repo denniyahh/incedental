@@ -7,15 +7,19 @@ import os
 import subprocess
 import sys
 import time
+from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 from test_execute import PREFIX, UPSTREAM, _Approval, _cluster, _entry, _journal_file, _status
 
 from incedental import executor
 from incedental.cli import main
-from incedental.pii import ScanError
+from incedental.config import Profile
+from incedental.execution_plan import ApprovedPlan
+from incedental.pii import Finding, ScanError, ScanSubject, scan_strings
 
 OP = "0123456789abcdef0123456789abcdef"
 TITLE = "--literal $(echo local)"
@@ -86,23 +90,25 @@ def _settings(root: Path, **values: object) -> None:
     (root / "settings.json").write_text(json.dumps(values), encoding="utf-8")
 
 
-def _calls(root: Path) -> list:
+def _calls(root: Path) -> list[list[Any]]:
     return [json.loads(line) for line in (root / "calls.jsonl").read_text().splitlines()]
 
 
-def _posts(root: Path) -> list:
+def _posts(root: Path) -> list[list[Any]]:
     return [call for call in _calls(root) if call[0][0] == "issue"]
 
 
 def _issues(root: Path) -> list[dict[str, object]]:
-    return json.loads((root / "remote.json").read_bytes())
+    return cast(list[dict[str, object]], json.loads((root / "remote.json").read_bytes()))
 
 
 def _seed_issues(root: Path, *issues: dict[str, object]) -> None:
     (root / "remote.json").write_text(json.dumps(issues), encoding="utf-8")
 
 
-def _issue(number: int, *, body: str = "", state: str = "open", **fields: object) -> dict:
+def _issue(
+    number: int, *, body: str = "", state: str = "open", **fields: object
+) -> dict[str, object]:
     return {
         "number": number,
         "state": state,
@@ -271,7 +277,8 @@ def test_preflight_bounds_each_checkpoint_even_when_next_checkpoint_shrinks_log(
     original = PREFIX + _entry(1) + _entry(2, long_status)
     remote_approval.log.write_bytes(original)
     second = _create(2)
-    second["entry_anchors"][0]["expected_status_raw"] = long_status
+    anchors = cast(list[dict[str, str]], second["entry_anchors"])
+    anchors[0]["expected_status_raw"] = long_status
     remote_approval.save(clusters=[_create(1), second])
     files = remote_approval.files()
     assert len(PREFIX + _entry(1, _status(101)) + _entry(2, _status(102))) < len(original)
@@ -345,7 +352,7 @@ def test_concurrent_completion_between_initial_progress_read_and_preflight(
     original_load = executor._load_progress
     completed = False
 
-    def load_then_complete(plan):
+    def load_then_complete(plan: ApprovedPlan) -> executor._Progress:
         nonlocal completed
         old = original_load(plan)
         if not completed:
@@ -427,13 +434,15 @@ def test_preliminary_evidence_check_retries_when_concurrent_writer_completes(
     original, files = remote_approval.log.read_bytes(), remote_approval.files()
     verify_targets, calls = executor._verify_targets, 0
 
-    def verify_after_other_writer(*args):
+    def verify_after_other_writer(
+        plan: ApprovedPlan, prepared: list[executor._Checkpoint], progress: executor._Progress
+    ) -> None:
         nonlocal calls
         calls += 1
         if other_writer and calls == 1:
             assert _run(remote_approval, write=True).returncode == 0
             _seed_issues(fake_gh, _issue(42, state="closed"))
-        return verify_targets(*args)
+        verify_targets(plan, prepared, progress)
 
     monkeypatch.setattr(executor, "_verify_targets", verify_after_other_writer)
     result = main(remote_approval.argv(write=True))
@@ -465,11 +474,17 @@ def test_unlocked_preflight_retries_only_after_snapshot_advances(
     files = remote_approval.files()
     preflight, attempts = executor._preflight, 0
 
-    def preflight_then_correct(*args):
+    def preflight_then_correct(
+        profile: Profile,
+        plan: ApprovedPlan,
+        prepared: list[executor._Checkpoint],
+        progress: executor._Progress,
+        outcomes: list[executor._Outcome],
+    ) -> set[int]:
         nonlocal attempts
         attempts += 1
         try:
-            return preflight(*args)
+            return preflight(profile, plan, prepared, progress, outcomes)
         except executor.ExecutionError:
             if advance and attempts == 1:
                 remote_approval.log.write_bytes(original)
@@ -596,14 +611,15 @@ def test_preflight_scanner_fault_blocks_every_post(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     remote_approval.save(clusters=[_create(1), _create(2)])
-    scan = executor.scan_strings
     original = remote_approval.log.read_bytes()
     listing = remote_approval.files()
 
-    def fail_second(subjects, patterns):
+    def fail_second(
+        subjects: Iterable[ScanSubject], patterns: Sequence[str]
+    ) -> tuple[Finding, ...]:
         if any(f"{2:032x}" in subject.text for subject in subjects):
             raise ScanError("raw planted scanner error")
-        return scan(subjects, patterns)
+        return scan_strings(subjects, patterns)
 
     with monkeypatch.context() as fault:
         fault.setattr(executor, "scan_strings", fail_second)
@@ -642,7 +658,7 @@ def test_create_persistence_error_precedes_gh_launch(
 ) -> None:
     original = remote_approval.log.read_bytes()
 
-    def fail(*args):
+    def fail(*args: object) -> None:
         raise OSError("raw planted journal error")
 
     with monkeypatch.context() as fault:
@@ -883,7 +899,7 @@ def _seed_comments(root: Path, *comments: dict[str, object]) -> None:
     ],
 )
 def test_preflight_bad_evidence_target_blocks_earlier_create(
-    remote_approval: _Approval, fake_gh: Path, invalid: dict | None, reason: str
+    remote_approval: _Approval, fake_gh: Path, invalid: dict[str, object] | None, reason: str
 ) -> None:
     remote_approval.save(clusters=[_create(1), _evidence(2)])
     before = remote_approval.log.read_bytes()

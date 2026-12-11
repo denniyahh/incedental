@@ -104,7 +104,7 @@ def _url(repo: str, number: int) -> str:
 
 def _mirror(
     number: int, *, body: str = "", title: str = "Synthetic mirror", **fields: object
-) -> dict:
+) -> dict[str, object]:
     return {
         "number": number,
         "state": "closed",

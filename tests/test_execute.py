@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -14,6 +15,9 @@ import pytest
 import incedental.executor as executor
 import incedental.parser as parser
 from incedental.cli import main
+from incedental.config import Profile
+from incedental.journal import commit_state
+from incedental.models import ApplyResult, StatusUpdate
 from incedental.parser import heading_hash
 from incedental.pii import ScanError, ScanSubject
 
@@ -217,7 +221,7 @@ def test_execute_fails_closed_on_scanner_error_with_scoped_read_subjects(
 ) -> None:
     seen: list[object] = []
 
-    def fail_scan(subjects: object, patterns: object) -> tuple[()]:
+    def fail_scan(subjects: Iterable[ScanSubject], patterns: Sequence[str]) -> tuple[()]:
         seen.extend(subjects)
         raise ScanError("private planted text")
 
@@ -385,13 +389,12 @@ def test_execute_rechecks_target_during_checkpoint(
 def test_same_approval_retry_after_status_replace(
     approval: _Approval, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    original_commit = executor.commit_state
     before = approval.log.stat().st_ino
 
-    def fail_completion(*args: object) -> None:
+    def fail_completion(log_path: Path, approval_id: str, state: Mapping[str, object]) -> None:
         if approval.log.stat().st_ino != before:
             raise OSError("private planted text")
-        original_commit(*args)
+        commit_state(log_path, approval_id, state)
 
     with monkeypatch.context() as fault:
         fault.setattr(executor, "commit_state", fail_completion)
@@ -418,14 +421,13 @@ def test_execute_cannot_recover_without_matching_intent(
     approval: _Approval, monkeypatch: pytest.MonkeyPatch, changed: bool
 ) -> None:
     approval.save(clusters=[_cluster(42, 1, 2)])
-    original_commit = executor.commit_state
     log = approval.log
     before = log.stat().st_ino
 
-    def fail_completion(*args: object) -> None:
+    def fail_completion(log_path: Path, approval_id: str, state: Mapping[str, object]) -> None:
         if log.stat().st_ino != before:
             raise OSError("injected completion failure")
-        original_commit(*args)
+        commit_state(log_path, approval_id, state)
 
     with monkeypatch.context() as fault:
         fault.setattr(executor, "commit_state", fail_completion)
@@ -446,10 +448,17 @@ def test_execute_stops_at_first_checkpoint_failure(
     approval: _Approval, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     approval.save(clusters=[_cluster(10, 1), _cluster(20, 2), _cluster(30, 3)])
-    real_apply = executor.apply_status_updates
 
-    def apply_then_change(profile: object, updates: object, **options: object) -> object:
-        applied = real_apply(profile, updates, **options)
+    def apply_then_change(
+        profile: Profile,
+        updates: Sequence[StatusUpdate],
+        *,
+        write: bool,
+        require_canonical: bool = False,
+    ) -> ApplyResult:
+        applied = parser.apply_status_updates(
+            profile, updates, write=write, require_canonical=require_canonical
+        )
         if approval.log.read_bytes() == PREFIX + _entry(1, _status(10)) + _entry(2) + _entry(3):
             approval.log.write_bytes(
                 PREFIX + _entry(1, _status(10)) + _entry(2, "racing edit") + _entry(3)
@@ -478,10 +487,15 @@ def test_execute_preview_during_lock_and_bounded_second_writer(
     copy.write_bytes(approval.path.read_bytes())
     argv = approval.argv(write=True)
     argv[4] = str(copy)
-    real_apply = executor.apply_status_updates
     inode = approval.log.stat().st_ino
 
-    def hold_before_replace(profile: object, updates: object, **options: object) -> object:
+    def hold_before_replace(
+        profile: Profile,
+        updates: Sequence[StatusUpdate],
+        *,
+        write: bool,
+        require_canonical: bool = False,
+    ) -> ApplyResult:
         listing = approval.files()
         assert main(approval.argv()) == 0
         assert approval.files() == listing
@@ -502,7 +516,9 @@ def test_execute_preview_during_lock_and_bounded_second_writer(
         assert b"busy" in stdout + stderr
         assert approval.files() == listing
         assert approval.log.stat().st_ino == inode
-        return real_apply(profile, updates, **options)
+        return parser.apply_status_updates(
+            profile, updates, write=write, require_canonical=require_canonical
+        )
 
     with monkeypatch.context() as barrier:
         barrier.setattr(executor, "apply_status_updates", hold_before_replace)
