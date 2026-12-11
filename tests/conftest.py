@@ -1,12 +1,102 @@
 """Shared fixtures: a neutral profile, its writer and loader, and a synthetic incident log."""
 
 import json
+import os
+import sys
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
 from incedental.config import Profile, load_profile
+
+_GH_SCRIPT = """
+import base64
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+root = Path(os.environ["INCEDENTAL_FAKE_GH"])
+settings = json.loads((root / "settings.json").read_bytes())
+args = sys.argv[1:]
+body = sys.stdin.buffer.read()
+with (root / "calls.jsonl").open("a") as calls:
+    calls.write(json.dumps([args, base64.b64encode(body).decode()]) + "\\n")
+assert os.environ.get("GH_PROMPT_DISABLED") == "1"
+assert not any(key in os.environ for key in ("GH_TOKEN", "GITHUB_TOKEN"))
+repo = "example-org/example-repo"
+issue_url = f"https://github.com/{repo}/issues"
+api_url = f"https://api.github.com/repos/{repo}/issues"
+remote = root / "remote.json"
+issues = json.loads(remote.read_bytes())
+
+if args[:2] == ["issue", "create"]:
+    assert args[2] == f"--repo=github.com/{repo}"
+    assert args[3].startswith("--title=")
+    assert args[4:6] == ["--body-file", "-"]
+    assert all(argument.startswith("--label=") for argument in args[6:])
+    number = 101 + len(issues)
+    item = dict(number=number, state="open", html_url=f"{issue_url}/{number}",
+                body=body.decode(), title=args[3].removeprefix("--title="))
+    issues.append(item)
+    remote.write_text(json.dumps(issues))
+    if delay := settings.get("delay"):
+        time.sleep(delay)
+    if settings.get("edit_log"):
+        path = root.parent / "incidents.md"
+        before = path.read_bytes()
+        old, new = settings["edit_log"]
+        path.write_bytes(before.replace(old.encode(), new.encode(), 1))
+    reply = settings.get("reply")
+    if reply == "lost":
+        sys.exit(0)
+    if reply == "error":
+        print("raw planted secret", file=sys.stderr)
+        sys.exit(1)
+    if reply == "wrong_repo":
+        print(f"https://github.com/other-org/other-repo/issues/{number}")
+    else:
+        print(item["html_url"])
+elif args[:5] == ["api", "--hostname", "github.com", "--method", "GET"]:
+    prefix = f"repos/{repo}/issues"
+    endpoint = args[-1]
+    if endpoint == prefix + "?state=all&per_page=100":
+        assert args[5:-1] == ["--paginate", "--slurp"]
+        if settings.get("incomplete"):
+            print(json.dumps([issues, {}]))
+        else:
+            print(json.dumps([settings.get("first_page", []), issues]))
+    elif endpoint.startswith(prefix + "/"):
+        assert args[5:-1] == []
+        number = int(endpoint.removeprefix(prefix + "/"))
+        issue = next((row for row in issues if row["number"] == number), None)
+        if issue is None:
+            sys.exit(1)
+        print(json.dumps(issue))
+    else:
+        raise AssertionError("unexpected API endpoint")
+else:
+    raise AssertionError("unexpected gh command")
+"""
+
+
+@pytest.fixture
+def fake_gh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Put a process on PATH that records every gh call and has no network path."""
+    root = tmp_path / "fake-gh"
+    root.mkdir()
+    gh = root / "gh"
+    gh.write_text(f"#!{sys.executable}\n{_GH_SCRIPT}", encoding="utf-8")
+    gh.chmod(0o700)
+    for file, initial in (("settings.json", "{}"), ("remote.json", "[]"), ("calls.jsonl", "")):
+        (root / file).write_text(initial, encoding="utf-8")
+    monkeypatch.setenv("PATH", os.pathsep.join((str(root), os.environ.get("PATH", ""))))
+    monkeypatch.setenv("INCEDENTAL_FAKE_GH", str(root))
+    for token in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"):
+        monkeypatch.delenv(token, raising=False)
+    return root
 
 
 @pytest.fixture
