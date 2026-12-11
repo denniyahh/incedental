@@ -17,7 +17,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 3: Deterministic Intra-Log Deduplication & Clustering** - Zero-LLM-cost partitioning of pre-linked vs open entries, artifact/similarity clustering, and semver recency tagging (completed 2026-12-09)
 - [x] **Phase 4: Issue Template Renderer & Fail-Closed PII Guard** - Stdlib YAML-subset GitHub Issue Form renderer, layered fail-closed PII scanner, and negative-control test suite (completed 2026-12-10)
 - [x] **Phase 04.1: Supply-chain scanning: gitleaks pre-commit, pip-audit on push/PR and weekly, grouped weekly Dependabot for github-actions, each scanner proven with a planted control** (completed 2026-12-10)
-- [ ] **Phase 5: GitHub CLI Wrapper, Plan Executor & Unified CLI** - Idempotent fork-mirror detection, dry-run/write plan execution with dual-gate PII checks, and per-cluster checkpointing
+- [x] **Phase 5: GitHub CLI Wrapper, Plan Executor & Unified CLI** - Idempotent fork-mirror detection, dry-run/write plan execution with dual-gate PII checks, and per-cluster checkpointing (completed 2026-12-11)
 - [ ] **Phase 6: Portable 5-Stage Agent Skill & First Target Validation** - Portable `SKILL.md` workflow, PII-free `gsd-core` example profile, and read-only dry-run validation against the real incident log
 
 ## Phase Details
@@ -158,7 +158,7 @@ Plans:
   1. User can run `incedental check-fork-mirrors --upstream-numbers <csv>` to query `fork_repo` via `gh` across all states with pagination/high-limit and digit-bounded `#NNN` matching to detect existing mirrors idempotently, or cleanly skip when `fork_repo` is omitted.
   2. User can run `incedental execute --plan <approved-plan.json>` in dry-run mode (default) to run pre-flight `pii-check` across all outbound fields and preview planned `CREATE_NEW`, `ADD_EVIDENCE`, `LINK_ONLY`, fork-mirror, and `apply-status` actions with zero GitHub or file mutations.
   3. Passing `--write` to `execute` unconditionally re-runs pre-flight `pii-check`, passes bodies safely via `--body-file -` (`shell=False`), creates/comments upstream issues and idempotent fork mirrors with configured `fork_labels`, and checkpoints `apply-status --write` per cluster so partial failures do not duplicate issues on retry.
-**Plans**: 3/3 plans executed
+**Plans**: 3/3 plans complete
 **Wave 1**
 - [x] 05-01-PLAN.md — Approved-plan preflight and recoverable LINK_ONLY checkpoints
 
@@ -190,5 +190,5 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 04.1 → 5 → 6
 | 3. Deterministic Intra-Log Deduplication & Clustering | 3/3 | Complete    | 2026-12-09 |
 | 4. Issue Template Renderer & Fail-Closed PII Guard | 4/4 | Complete    | 2026-12-10 |
 | 04.1. Supply-chain scanning | 3/3 | Complete | 2026-12-10 |
-| 5. GitHub CLI Wrapper, Plan Executor & Unified CLI | 3/3 | In Progress | - |
+| 5. GitHub CLI Wrapper, Plan Executor & Unified CLI | 3/3 | Complete    | 2026-12-11 |
 | 6. Portable 5-Stage Agent Skill & First Target Validation | 0/TBD | Not started | - |

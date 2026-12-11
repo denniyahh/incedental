@@ -14,6 +14,7 @@ Turn noisy, append-only incident logs into verified, deduplicated, PII-free upst
 
 - ✓ Lossless Markdown incident-log parser (`parse`) with multiline fields, version normalization, stable anchors, and upstream references — Phase 2
 - ✓ Atomic Status line updater (`apply-status`) with dry-run previews and compare-and-swap protection — Phase 2
+- ✓ GitHub CLI mirror discovery, approval previews, and recoverable issue, comment, and fork execution — Phase 05
 
 ### Active
 
@@ -21,7 +22,6 @@ Turn noisy, append-only incident logs into verified, deduplicated, PII-free upst
 - [ ] Deterministic intra-log deduplication and clustering (`cluster`) separating pre-linked entries from un-triaged `open` entries and grouping by normalized `(component, artifact)` and text similarity
 - [ ] GitHub issue template parser and draft renderer (`render-template`) supporting `.github/ISSUE_TEMPLATE/*.yml` with a clean standard fallback
 - [ ] Fail-closed deterministic PII and private-path guard (`pii-check`) combining configured `pii_patterns` with built-in home-directory and secret regexes
-- [ ] `gh` CLI wrapper (`check-fork-mirrors`, `execute`) for upstream open+closed duplicate search, `CREATE_NEW` / `ADD_EVIDENCE` / `LINK_ONLY` execution, and idempotent personal-fork mirroring when `fork_repo` is configured
 - [ ] Portable 5-stage AI agent skill (`skills/incident-triage/SKILL.md`) implementing parse/cluster, parallel codebase verification at `base_ref`, upstream duplicate search, draft/PII/fork-mirror batch approval table, and `--write` execution
 - [ ] Example profile (`profiles/gsd-core.example.json`) and verified dry-run against `~/.config/agents/gsd-manual-fix-incidents.md` detecting existing `denniyahh/gsd-core` `#1`–`#10` mirrors
 
@@ -57,6 +57,10 @@ Turn noisy, append-only incident logs into verified, deduplicated, PII-free upst
 | Staged Gitleaks scanning with local opt-in chaining | Preserve existing hooks and block staged secret findings | Verified in Phase 04.1 |
 | Audit the complete uv lock with pip-audit | Treat complete findings as advisory and fail incomplete scans | Verified in Phase 04.1. Hosted runs pending. |
 | Enable Dependabot alerts and group weekly GitHub Actions updates | Reduce update PR volume while preserving existing security settings | Alerts verified in Phase 04.1. Scheduled activity pending. |
+| Save each approved GitHub operation before posting and verify its exact identity on retry | Preserve verified effects and stop when recovery is uncertain | Verified offline in Phase 05 (D-48) |
+| Resolve complete all-state fork inventory to a unique declared mirror target | Ambiguous or unavailable inventory cannot authorize another mirror | Verified offline in Phase 05 (D-49) |
+| Seal repositories, log target, status label, selected anchors, and outbound fields | A producer cannot reuse an approval after a material change | Verified offline in Phase 05 (D-50) |
+| Preflight the full batch and checkpoint one cluster at a time | Earlier verified checkpoints remain usable after a later failure | Verified offline in Phase 05 (D-51) |
 
 ## Evolution
 
@@ -76,4 +80,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-12-10 after Phase 04.1*
+*Last updated: 2026-12-11 after Phase 05*

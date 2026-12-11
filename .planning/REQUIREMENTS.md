@@ -34,9 +34,9 @@ Requirements for initial release. Each maps to roadmap phases.
 
 ### GitHub Wrapper & Plan Execution
 
-- [ ] **GHUB-01**: User can run `incedental check-fork-mirrors --upstream-numbers <csv>` to query `fork_repo` via `gh` (paginated/high-limit across `--state all`, digit-bounded `#NNN` matching) and report existing mirrors idempotently; cleanly skipped when `fork_repo` is omitted
-- [ ] **GHUB-02**: User can run `incedental execute --plan <approved-plan.json>` in dry-run mode (default) to run pre-flight `pii-check` and preview all planned upstream (`CREATE_NEW`, `ADD_EVIDENCE`, `LINK_ONLY`), fork-mirror, and `apply-status` actions without mutating GitHub or `log_path`
-- [ ] **GHUB-03**: User can pass `--write` to `execute` to enforce unconditional pre-flight `pii-check`, pass bodies safely via `--body-file -` (`shell=False`), execute upstream creates/comments, create/reuse fork mirrors with configured `fork_labels`, and checkpoint `apply-status --write` per cluster so partial failures do not duplicate issues on retry
+- [x] **GHUB-01**: User can run `incedental check-fork-mirrors --upstream-numbers <csv>` to query `fork_repo` via `gh` (paginated/high-limit across `--state all`, digit-bounded `#NNN` matching) and report existing mirrors idempotently; cleanly skipped when `fork_repo` is omitted
+- [x] **GHUB-02**: User can run `incedental execute --plan <approved-plan.json>` in dry-run mode (default) to run pre-flight `pii-check` and preview all planned upstream (`CREATE_NEW`, `ADD_EVIDENCE`, `LINK_ONLY`), fork-mirror, and `apply-status` actions without mutating GitHub or `log_path`
+- [x] **GHUB-03**: User can pass `--write` to `execute` to enforce unconditional pre-flight `pii-check`, pass bodies safely via `--body-file -` (`shell=False`), execute upstream creates/comments, create/reuse fork mirrors with configured `fork_labels`, and checkpoint `apply-status --write` per cluster so partial failures do not duplicate issues on retry
 
 ### Portable Agent Skill & First Target Validation
 
@@ -94,9 +94,9 @@ Which phases cover which requirements. Updated during roadmap creation.
 | SAFE-01 | Phase 4 | Complete |
 | SAFE-02 | Phase 4 | Complete |
 | SAFE-03 | Phase 4 | Complete |
-| GHUB-01 | Phase 5 | Pending |
-| GHUB-02 | Phase 5 | Pending |
-| GHUB-03 | Phase 5 | Pending |
+| GHUB-01 | Phase 5 | Complete |
+| GHUB-02 | Phase 5 | Complete |
+| GHUB-03 | Phase 5 | Complete |
 | SKILL-01 | Phase 6 | Pending |
 | SKILL-02 | Phase 6 | Pending |
 | SKILL-03 | Phase 6 | Pending |
