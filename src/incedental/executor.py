@@ -93,17 +93,47 @@ def _receipt(
 
 def execute_plan(profile: Profile, plan: ApprovedPlan, *, write: bool) -> dict[str, object]:
     """Preflight an approval, then optionally atomically checkpoint its statuses."""
-    planned, updates = _preflight(profile, plan)
     if not write:
+        planned, _ = _preflight(profile, plan)
         return _receipt(dry_run=True, planned=planned, outcome="planned")
     with approval_lock(plan.log_path):
-        planned, updates = _preflight(profile, plan)
         state = read_state(plan.log_path)
         if state is not None and state.get("approval_id") != plan.approval_id:
             raise ExecutionError("approval journal belongs to another approval")
         if state is not None and state.get("approval_digest") != plan.approval_digest:
             raise ExecutionError("approval journal digest does not match approval")
         if state is not None and state.get("completed") is True:
+            planned, _ = _preflight_completed(profile, plan)
+            return _receipt(dry_run=False, planned=planned, outcome="completed")
+        if state is not None:
+            try:
+                planned, _ = _preflight_completed(profile, plan)
+            except ExecutionError:
+                pass
+            else:
+                commit_state(
+                    plan.log_path,
+                    {
+                        "approval_id": plan.approval_id,
+                        "approval_digest": plan.approval_digest,
+                        "completed": True,
+                    },
+                )
+                return _receipt(dry_run=False, planned=planned, outcome="completed")
+        try:
+            planned, updates = _preflight(profile, plan)
+        except ExecutionError:
+            if state is None:
+                raise
+            planned, updates = _preflight_completed(profile, plan)
+            commit_state(
+                plan.log_path,
+                {
+                    "approval_id": plan.approval_id,
+                    "approval_digest": plan.approval_digest,
+                    "completed": True,
+                },
+            )
             return _receipt(dry_run=False, planned=planned, outcome="completed")
         commit_state(
             plan.log_path,
@@ -128,3 +158,22 @@ def execute_plan(profile: Profile, plan: ApprovedPlan, *, write: bool) -> dict[s
             },
         )
     return _receipt(dry_run=False, planned=planned, outcome="completed")
+
+
+def _preflight_completed(
+    profile: Profile, plan: ApprovedPlan
+) -> tuple[list[_Planned], list[StatusUpdate]]:
+    """Verify that every selected status is already at its exact approved final value."""
+    data = read_input(plan.log_path, MAX_LOG_BYTES, require_regular=True)
+    parsed = parse_log(data, profile)
+    entries = {entry.anchor: entry for entry in parsed.entries}
+    planned: list[_Planned] = []
+    for cluster in plan.clusters:
+        url = f"https://github.com/{plan.upstream_repo}/issues/{cluster.upstream_number}"
+        status = f"upstreamed ({url})"
+        for selected in cluster.entry_anchors:
+            entry = entries.get(selected.anchor)
+            if entry is None or entry.status_raw != status:
+                raise ExecutionError("approval journal does not match current selected statuses")
+            planned.append(_Planned(cluster.cluster_id, selected.anchor, "LINK_ONLY", url, status))
+    return planned, []
