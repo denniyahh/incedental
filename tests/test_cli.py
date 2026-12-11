@@ -761,7 +761,6 @@ def test_pii_check_requires_file(valid_profile_path: Path) -> None:
     "name",
     [
         "check-fork-mirrors",
-        "execute",
     ],
 )
 def test_subcommand_stub_runs_after_profile_load(
@@ -783,6 +782,8 @@ def test_stub_not_reached_when_profile_is_malformed(
         argv += ["--updates", str(tmp_path / "updates.json")]
     if name == "pii-check":
         argv.append(str(tmp_path / "draft.md"))
+    if name == "execute":
+        argv += ["--plan", str(tmp_path / "plan.json")]
     assert main(argv) == 2
     assert "not implemented yet" not in capsys.readouterr().err
 

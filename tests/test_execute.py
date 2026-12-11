@@ -36,7 +36,6 @@ def test_link_only_cli_preview_then_write(
                 "fork_repo": None,
                 "local_checkout": str(tmp_path),
                 "base_ref": "main",
-                "issue_template": None,
                 "fork_labels": {"default": [], "bug": [], "enhancement": [], "needs_repro": []},
                 "pii_patterns": [],
                 "min_version_for_active": "1.0.0",

@@ -10,6 +10,8 @@ from typing import NoReturn
 
 from incedental.cluster import cluster_output
 from incedental.config import Profile, ProfileError, ProfileReadError, load_profile
+from incedental.execution_plan import load_approved_plan
+from incedental.executor import ExecutionError, execute_plan
 from incedental.models import ExitCode
 from incedental.parser import (
     MAX_LOG_BYTES,
@@ -68,6 +70,8 @@ def build_parser() -> argparse.ArgumentParser:
     commands["pii-check"].add_argument("file", metavar="FILE")
     commands["apply-status"].add_argument("--updates", required=True, metavar="PATH")
     commands["apply-status"].add_argument("--write", action="store_true")
+    commands["execute"].add_argument("--plan", required=True, metavar="PATH")
+    commands["execute"].add_argument("--write", action="store_true")
     return parser
 
 
@@ -140,6 +144,19 @@ def _run_render_template(profile: Profile) -> int:
     return ExitCode.OK
 
 
+def _run_execute(profile: Profile, plan_path: str, *, write: bool) -> int:
+    try:
+        plan = load_approved_plan(Path(plan_path), profile)
+        receipt = execute_plan(profile, plan, write=write)
+    except (InputError, InputReadError) as error:
+        return _report_input_failure("plan", plan_path, error)
+    except ExecutionError as error:
+        sys.stderr.write(f"incedental: execute: {_escaped(str(error))}\n")
+        return ExitCode.VALIDATION
+    sys.stdout.write(json.dumps(receipt, ensure_ascii=True) + "\n")
+    return ExitCode.OK
+
+
 def _run_pii_check(profile: Profile, path: str) -> int:
     target = Path(path)
     try:
@@ -179,5 +196,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_render_template(profile)
     if args.command == "pii-check":
         return _run_pii_check(profile, args.file)
+    if args.command == "execute":
+        return _run_execute(profile, args.plan, write=args.write)
     sys.stderr.write(f"incedental: {args.command}: not implemented yet\n")
     return ExitCode.RUNTIME
