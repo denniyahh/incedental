@@ -1,6 +1,6 @@
 ---
 phase: 05-github-cli-wrapper-plan-executor-unified-cli
-verified: 2026-12-11T12:04:27Z
+verified: 2026-12-11T21:18:31Z
 status: passed
 score: 28/28 must-haves verified
 covered_files:
@@ -33,16 +33,30 @@ covered_files:
   - tests/test_pii.py
   - tests/test_write_guards.py
   - uv.lock
-covered_digest: "v4:sha256:430d133bb903db8f42faca3e200ebe4cbdd82165b20db41f7aaba361a69d77b5"
+covered_digest: "v4:sha256:3977335600242941888e5647531fbadc70ff5a89c2843228ec55bc50642d5e7d"
 behavior_unverified: 0
 overrides_applied: 0
 decision_coverage:
   honored: 4
   total: 4
   not_honored: []
+re_verification:
+  previous_status: passed
+  previous_score: 28/28
+  gaps_closed: []
+  gaps_remaining: []
+  regressions: []
 ---
 
 # Phase 05 GitHub CLI Wrapper, Plan Executor & Unified CLI Verification
+
+## Current-head stale-evidence refresh
+
+Verified the report's covered inputs at `ee6fa86c51e341f966fff072758a48fc3fa2ba3e`. Since the prior pass, only `tests/test_execute.py`, `tests/test_execute_remote.py`, `tests/test_execute_fork.py`, and `tests/test_fork_mirrors.py` changed. The exact diff adds strict collection/callable types, casts at decoded JSON boundaries, and typed wrappers that call the original journal, parser, scanner and executor functions directly after monkeypatching. No assertion, expected receipt, fake-GitHub observation, production file, public contract, or fixture changed.
+
+Fresh isolated controls passed for LINK_ONLY preview/write, upstream lost-reply recovery, fork preview/create, and ordered ambiguous mirror discovery. A parallel attempt to run the larger mixed producer control hit the managed sandbox's 9.8-second fake-process bound with no result; it is not counted as a pass. The current-head host offline gate independently returned exit 0 with 754 passed and two opt-in advisory-service skips. Real Gitleaks controls, Ruff lint/format, and strict mypy over all 39 `src` and `tests` files passed, directly exercising the issue #29 typing repair.
+
+Graphify's current branch graph (refreshed at this HEAD, with no `.needs_update` marker) traces `cli.main` to `execute_plan`, both the mirror CLI and executor to `find_mirrors`, and the executor's checkpoint/preflight calls. GSD still verifies all 13 declared artifacts; the three literal 05-01 links pass, while the six 05-02/05-03 literal path checks remain false negatives resolved by the current imports, call graph and offline process controls documented below. Changed-test scans found no debt markers, disabled tests, stubs or circular expected-value generation. Decision coverage remains 4/4.
 
 **Verdict** Passed. All three roadmap criteria, 25 additional plan truths and four prohibitions have offline evidence. Initial verification against `feature/phase-05` at `37d8c8a4c80034ba0f14471082c08c29cc66651d`. A Git comparison against the tested implementation tip `cc9c9aa928ca78155392bd118948c6c1f32e45a9` returned an empty diff for `src/`, `tests/`, `docs/SPEC.md`, `pyproject.toml` and `uv.lock`.
 
