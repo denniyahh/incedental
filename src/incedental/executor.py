@@ -10,6 +10,7 @@ from incedental import github, parser
 from incedental.config import Profile
 from incedental.execution_plan import (
     FORK_DATES_PREFIX,
+    FORK_UPSTREAM_HEADER,
     FORK_UPSTREAM_PREFIX,
     FORK_UPSTREAM_SLOT,
     MAX_ISSUE_NUMBER,
@@ -395,9 +396,7 @@ def _verify_targets(plan: ApprovedPlan, prepared: list[_Checkpoint], progress: _
 
 
 def _verify_created_mirror(issue: github.Issue, upstream_url: str) -> None:
-    if fork_header_lines(issue.body, FORK_UPSTREAM_PREFIX.rstrip()) != [
-        FORK_UPSTREAM_PREFIX + upstream_url
-    ]:
+    if fork_header_lines(issue.body, FORK_UPSTREAM_HEADER) != [FORK_UPSTREAM_PREFIX + upstream_url]:
         raise github.GitHubError("unexpected_mirror_reference")
 
 

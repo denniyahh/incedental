@@ -200,6 +200,26 @@ def test_fork_preflight_blocks_earlier_post_on_later_fault(
     assert all(row["outcome"] == "completed" for row in _rows(_run(fork_approval, write=True)))
 
 
+@pytest.mark.parametrize("extra", ["Related: supporting details", "Upstream:malformed"])
+def test_fork_approval_allows_one_authoritative_upstream_declaration(
+    fork_approval: _Approval, fork_gh: Path, extra: str
+) -> None:
+    second = _ensure(_create(2), fork_body_template=_body() + extra + "\r\n")
+    fork_approval.save(clusters=[_create(1), second])
+    original, files = fork_approval.log.read_bytes(), fork_approval.files()
+    preview = _run(fork_approval)
+    result = _run(fork_approval, write=True)
+    if extra.startswith("Upstream:"):
+        assert (preview.returncode, result.returncode, len(_posts(fork_gh))) == (2, 2, 0)
+        assert "fork_body_template has invalid required lines" in result.stderr
+        assert fork_approval.log.read_bytes() == original
+        assert fork_approval.files() == files
+    else:
+        assert all(row["outcome"] == "completed" for row in _rows(result))
+        assert preview.returncode == 0
+        assert len(_posts(fork_gh)) == 3
+
+
 def test_fork_scans_only_assigned_upstream_url_again_before_post(
     fork_approval: _Approval, fork_gh: Path
 ) -> None:

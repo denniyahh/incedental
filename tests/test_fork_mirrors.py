@@ -160,7 +160,7 @@ def test_mirror_cli_finds_closed_match_on_later_page(
     assert _calls(fork_gh) == [[GET, ""]]
 
 
-@pytest.mark.parametrize("related", ["", "related", "conflicting", "malformed"])
+@pytest.mark.parametrize("related", ["", "related", "conflicting", "malformed", "invalid-repo"])
 def test_mirror_discovery_uses_authoritative_upstream_line(
     valid_profile_path: Path, fork_gh: Path, related: str
 ) -> None:
@@ -169,11 +169,13 @@ def test_mirror_discovery_uses_authoritative_upstream_line(
         "related": f"Related: {_url(UPSTREAM, 24)}",
         "conflicting": f"Upstream: {_url(UPSTREAM, 24)}",
         "malformed": "Upstream: unresolved",
+        "invalid-repo": "Upstream: https://github.com/example-org/../issues/24",
     }[related]
-    _fork_pages(fork_gh, [_mirror(4, body=f"Upstream: {_url(UPSTREAM, 12)}\n{extra}")])
+    body = extra if related == "invalid-repo" else f"Upstream: {_url(UPSTREAM, 12)}\n{extra}"
+    _fork_pages(fork_gh, [_mirror(4, body=body)])
     result = _mirror_cli(valid_profile_path, "--upstream-numbers", "12,24")
     report = json.loads(result.stdout)
-    if related in ("conflicting", "malformed"):
+    if related in ("conflicting", "malformed", "invalid-repo"):
         assert result.returncode == 1, report
         assert report["missing"] is None
         assert report["reason"] == "invalid_mirror_reference"

@@ -14,7 +14,8 @@ _APPROVAL_ID = re.compile(r"[0-9a-f]{32}\Z")
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 MAX_ISSUE_NUMBER = 9223372036854775807
 FORK_UPSTREAM_SLOT = "{upstream_url}"
-FORK_UPSTREAM_PREFIX = "Upstream: "
+FORK_UPSTREAM_HEADER = "Upstream:"
+FORK_UPSTREAM_PREFIX = FORK_UPSTREAM_HEADER + " "
 FORK_DATES_PREFIX = "Incident dates: "
 _FORK_KEYS = {
     "fork_label_group",
@@ -151,7 +152,7 @@ def _read_fork(raw: dict[str, object], operations: set[str], index: int) -> Appr
         raise _fail(f"clusters[{index}] has invalid fork fields")
     if (
         body.count(FORK_UPSTREAM_SLOT) != 1
-        or fork_header_lines(body, FORK_UPSTREAM_PREFIX)
+        or fork_header_lines(body, FORK_UPSTREAM_HEADER)
         != [FORK_UPSTREAM_PREFIX + FORK_UPSTREAM_SLOT]
         or len(fork_header_lines(body, FORK_DATES_PREFIX)) != 1
     ):
