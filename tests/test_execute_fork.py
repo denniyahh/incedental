@@ -2,8 +2,11 @@
 
 import base64
 import csv
+import hashlib
 import json
 import subprocess
+import sys
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -277,3 +280,197 @@ def test_fork_baseline_upstream_only_control(fork_approval: _Approval, fork_gh: 
     assert _rows(_run(fork_approval, write=True))[0]["outcome"] == "completed"
     assert _fork_posts(fork_gh) == []
     assert len(_posts(fork_gh)) == 1
+
+
+_FIXTURE = Path(__file__).parent / "fixtures" / "approved-plan.json"
+_PRODUCER_ENTRIES = (
+    ("2026-01-05 Cache refresh", "open (needs review)"),
+    ("2026-01-02 Repeated cache refresh", "open"),
+    ("2026-01-05 Cache refresh again", "open"),
+    ("2026-01-06 Invalid config", "open"),
+    ("2026-01-07 Stale key", "open"),
+    ("2026-01-08 Absent cache state", "open"),
+)
+
+
+def _producer_seal(approval: _Approval) -> None:
+    payload = approval.document.copy()
+    payload.pop("approval_digest", None)
+    json_bytes = json.dumps(
+        payload, ensure_ascii=True, sort_keys=True, separators=(",", ":"), allow_nan=False
+    ).encode("utf-8")
+    approval.document["approval_digest"] = hashlib.sha256(json_bytes).hexdigest()
+    approval.path.write_text(json.dumps(approval.document), encoding="utf-8")
+
+
+def _producer_case(approval: _Approval, fork_gh: Path, *, omit: str = "") -> _Approval:
+    assert _FIXTURE.is_file(), "The Phase 06 producer fixture must ship with the contract"
+    document = json.loads(_FIXTURE.read_bytes())
+    assert document["log_path"] == "@log_path@"
+    private = approval.log.parent / "home" / "example-user"
+    private.mkdir(parents=True)
+    log = private / "incidents.md"
+    _profile(approval, log_path=str(log), pii_patterns=[])
+    log.write_text(
+        "# Synthetic incident log\n\n"
+        + "\n".join(
+            f"## {heading}\n- **Status:** {status}\n" for heading, status in _PRODUCER_ENTRIES
+        ),
+        encoding="utf-8",
+    )
+    anchors = {}
+    for index, (heading, _) in enumerate(_PRODUCER_ENTRIES, 1):
+        normalized = " ".join(unicodedata.normalize("NFC", heading).split())
+        key = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:8]
+        anchors[f"@entry_{index}@"] = f"{heading.split()[0]}:{key}"
+    document["log_path"] = str(log.resolve(strict=True))
+    document["clusters"] = [row for row in document["clusters"] if row["cluster_id"] != omit]
+    for row in document["clusters"]:
+        for entry in row["entry_anchors"]:
+            entry["anchor"] = anchors[entry["anchor"]]
+    _seed_issues(fork_gh, _issue(12, state="closed"), _issue(24), _issue(35))
+    _fork_pages(fork_gh, [], [_mirror(73, body=_url(UPSTREAM, 12))], labels=LABELS)
+    producer = _Approval(log, approval.profile, private / "approved-plan.json", document)
+    _producer_seal(producer)
+    return producer
+
+
+def _producer_cli(approval: _Approval, command: str, *args: str, console: bool = False):
+    entry = (
+        [str(Path(sys.executable).with_name("incedental"))]
+        if console
+        else [sys.executable, "-m", "incedental"]
+    )
+    return subprocess.run(
+        [*entry, "--config", str(approval.profile), command, *args],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=15,
+    )
+
+
+def _producer_draft(approval: _Approval, *, extra: str = "") -> Path:
+    output = approval.log.with_name("payload-only.json")
+    outbound = {
+        "upstream_repo",
+        "fork_repo",
+        "upstream_number",
+        "draft_title",
+        "draft_body",
+        "draft_labels",
+        "evidence_body",
+        "fork_title",
+        "fork_body_template",
+        "fork_labels",
+    }
+    payloads = [
+        {key: value for key, value in row.items() if key in outbound}
+        for row in approval.document["clusters"]
+    ]
+    payloads[0]["draft_body"] += extra
+    output.write_text(
+        json.dumps({"payloads": payloads, "upstream_repo": UPSTREAM, "fork_repo": FORK})
+    )
+    return output
+
+
+def test_producer_mixed_contract_through_both_entry_points(
+    fork_approval: _Approval, fork_gh: Path
+) -> None:
+    producer = _producer_case(fork_approval, fork_gh)
+    draft = _producer_draft(producer)
+    private = str(producer.log)
+    before = {path.name: path.read_bytes() for path in producer.log.parent.iterdir()}
+    assert private in producer.path.read_text()
+    assert private not in draft.read_text()
+    assert _producer_cli(producer, "pii-check", str(draft), console=True).returncode == 0
+    assert _producer_cli(producer, "pii-check", str(producer.path)).returncode == 2
+
+    command = ("--plan", str(producer.path))
+    module = _producer_cli(producer, "execute", *command)
+    console = _producer_cli(producer, "execute", *command, console=True)
+    assert module.stdout == console.stdout
+    rows = _rows(module)
+    assert console.returncode == 0, console.stderr
+    assert [row["action"] for row in rows] == [
+        "CREATE_NEW",
+        "LINK_ONLY",
+        "ADD_EVIDENCE",
+        "LINK_ONLY",
+    ]
+    assert [row.get("upstream_state") for row in rows] == [None, "closed", "open", "open"]
+    assert [row["fork_disposition"] for row in rows] == [
+        "pending_upstream_identity",
+        "reuse",
+        "skip",
+        "create",
+    ]
+    assert rows[0]["planned_status"] == "upstreamed ({upstream_url})"
+    assert rows[1]["fork_url"] == _url(FORK, 73)
+    assert private not in module.stdout + module.stderr
+    assert before == {path.name: path.read_bytes() for path in producer.log.parent.iterdir()}
+    assert _posts(fork_gh) == []
+
+    applied = _rows(_producer_cli(producer, "execute", *command, "--write", console=True))
+    assert [row["outcome"] for row in applied] == ["completed"] * 4
+    assert [row.get("fork_url") for row in applied] == [
+        _url(FORK, 401),
+        _url(FORK, 73),
+        None,
+        _url(FORK, 402),
+    ]
+    assert applied[2]["effect_url"] == f"{_url(UPSTREAM, 24)}#issuecomment-201"
+    posts = _posts(fork_gh)
+    assert [args[1] for args, _ in posts] == ["create", "create", "comment", "create"]
+    assert all(private not in base64.b64decode(body).decode() for _, body in posts)
+    assert b"Incident dates: 2026-01-02, 2026-01-05\n" in base64.b64decode(posts[1][1])
+    assert producer.log.read_text().splitlines()[3::3] == [
+        f"- **Status:** {_status(number)}" for number in (104, 104, 104, 12, 24, 35)
+    ]
+
+
+def test_producer_selective_apply_excludes_unapproved_cluster(
+    fork_approval: _Approval, fork_gh: Path
+) -> None:
+    producer = _producer_case(fork_approval, fork_gh, omit="evidence")
+    rows = _rows(_producer_cli(producer, "execute", "--plan", str(producer.path), "--write"))
+    assert [row["cluster_id"] for row in rows] == ["new-issue", "existing-mirror", "known-create"]
+    assert "## 2026-01-07 Stale key\n- **Status:** open\n" in producer.log.read_text()
+    assert [args[1] for args, _ in _posts(fork_gh)] == ["create", "create", "create"]
+
+
+def test_producer_contract_rejects_drift_and_private_payload(
+    fork_approval: _Approval, fork_gh: Path
+) -> None:
+    producer = _producer_case(fork_approval, fork_gh)
+    clusters = producer.document["clusters"]
+    original = clusters[0]["draft_body"]
+    before, files = producer.log.read_bytes(), producer.files()
+    clusters[0]["draft_body"] = original + "Changed without approval"
+    producer.path.write_text(json.dumps(producer.document))
+    drift = _producer_cli(producer, "execute", "--plan", str(producer.path), "--write")
+    assert drift.returncode == 2
+    assert "approval_digest does not match" in drift.stderr
+    assert drift.stdout == ""
+    assert _calls(fork_gh) == []
+    assert producer.files() == files
+
+    private = str(producer.log)
+    clusters[0]["draft_body"] = original
+    draft = _producer_draft(producer, extra=f"\n{private}")
+    guard = _producer_cli(producer, "pii-check", str(draft))
+    assert guard.returncode == 2
+    assert json.loads(guard.stdout)["passed"] is False
+    clusters[0]["draft_body"] += f"\n{private}"
+    _producer_seal(producer)
+    denied = _producer_cli(producer, "execute", "--plan", str(producer.path), "--write")
+    assert _rows(denied, code=2)[0]["reason"] == "pii_rejected"
+    assert private not in guard.stdout + guard.stderr + denied.stdout + denied.stderr
+    assert _calls(fork_gh) == []
+    assert producer.log.read_bytes() == before
+    assert producer.files() == files | {draft.name}
+
+    clusters[0]["draft_body"] = original
+    _producer_seal(producer)
+    assert _producer_cli(producer, "execute", "--plan", str(producer.path)).returncode == 0
