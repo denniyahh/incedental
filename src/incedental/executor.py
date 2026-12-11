@@ -379,7 +379,7 @@ def _verify_targets(plan: ApprovedPlan, prepared: list[_Checkpoint], progress: _
     targets: dict[int, github.Issue] = {}
     for index, item in enumerate(prepared):
         number = item.cluster.upstream_number
-        if number is None or item.effect_url is not None:
+        if number is None or item.issue is not None:
             continue
         try:
             issue = targets.get(number)
@@ -439,10 +439,10 @@ def _reconcile_remote(
     """Verify known effects and save new confirmations when called under the write lock."""
     for index, item in enumerate(prepared[: len(progress.checkpoints)]):
         operation = item.cluster.upstream_operation_id
+        number = item.cluster.upstream_number
         if operation is not None:
             recorded = progress.effects[operation]
             try:
-                number = item.cluster.upstream_number
                 if number is None:
                     issue = github.reconcile_create(plan.upstream_repo, operation, recorded)
                     effect_url = issue.url
@@ -457,6 +457,12 @@ def _reconcile_remote(
             outcomes[index] = _Outcome("checkpoint", "partially_applied")
             if write and recorded is None:
                 _persist(plan, progress, index, reason="confirmation_not_saved")
+        elif number is not None and progress.checkpoint(index) == "completed":
+            try:
+                issue = github.read_issue(plan.upstream_repo, number)
+            except github.GitHubError as error:
+                raise ExecutionError("reconcile", error.reason, index=index) from None
+            prepared[index] = _resolved(item, issue)
         fork = item.cluster.fork
         if (
             fork is not None
@@ -546,6 +552,28 @@ def _preflight(
             outcomes[index] = _Outcome("complete", "completed")
 
     return already_applied
+
+
+def _reconcile_then_preflight(
+    profile: Profile,
+    plan: ApprovedPlan,
+    prepared: list[_Checkpoint],
+    progress: _Progress,
+    outcomes: list[_Outcome],
+    *,
+    write: bool,
+) -> set[int]:
+    try:
+        _reconcile_remote(plan, prepared, progress, outcomes, write=write)
+    except ExecutionError as error:
+        if error.index:
+            # Confirm the reconciled prefix's local checkpoints even when later proof failed.
+            try:
+                _preflight(profile, plan, prepared[: error.index], progress, outcomes)
+            except ExecutionError as conflict:
+                _record_failure(prepared, outcomes, conflict)
+        raise
+    return _preflight(profile, plan, prepared, progress, outcomes)
 
 
 def _choose_fork(
@@ -757,6 +785,24 @@ def _execute_checkpoints(
         outcomes[index] = _Outcome("complete", "completed")
 
 
+def _record_failure(
+    prepared: list[_Checkpoint], outcomes: list[_Outcome], failure: ExecutionError
+) -> None:
+    item = prepared[failure.index]
+    partial = (
+        failure.replaced
+        or item.effect_url is not None
+        or (
+            item.fork is not None
+            and item.fork.disposition == "create"
+            and item.fork.url is not None
+        )
+    )
+    outcomes[failure.index] = _Outcome(
+        failure.stage, "partially_applied" if partial else "failed", failure.reason
+    )
+
+
 def _receipt(
     prepared: list[_Checkpoint],
     outcomes: list[_Outcome],
@@ -837,8 +883,7 @@ def execute_plan(profile: Profile, plan: ApprovedPlan, *, write: bool) -> dict[s
             _prepare_posts(profile, plan, prepared)
             pii_passed = True
             if not write:
-                _reconcile_remote(plan, prepared, progress, outcomes, write=False)
-                _preflight(profile, plan, prepared, progress, outcomes)
+                _reconcile_then_preflight(profile, plan, prepared, progress, outcomes, write=False)
                 _verify_targets(plan, prepared, progress)
                 _preflight_forks(profile, plan, prepared, progress)
                 outcomes = [_Outcome("preflight", "planned") for _ in prepared]
@@ -859,10 +904,11 @@ def execute_plan(profile: Profile, plan: ApprovedPlan, *, write: bool) -> dict[s
                 try:
                     with approval_lock(plan.log_path):
                         outcomes = [_Outcome("pending", "unattempted") for _ in prepared]
-                        prepared = [replace(item, fork=None) for item in prepared]
+                        prepared = [replace(item, issue=None, fork=None) for item in prepared]
                         progress = _load_progress(plan)
-                        _reconcile_remote(plan, prepared, progress, outcomes, write=True)
-                        already_applied = _preflight(profile, plan, prepared, progress, outcomes)
+                        already_applied = _reconcile_then_preflight(
+                            profile, plan, prepared, progress, outcomes, write=True
+                        )
                         _verify_targets(plan, prepared, progress)
                         _preflight_forks(profile, plan, prepared, progress)
                         _execute_checkpoints(
@@ -874,19 +920,7 @@ def execute_plan(profile: Profile, plan: ApprovedPlan, *, write: bool) -> dict[s
                     raise ExecutionError("lock", "lock_unavailable") from None
     except ExecutionError as failure:
         if outcomes:
-            item = prepared[failure.index]
-            partial = (
-                failure.replaced
-                or item.effect_url is not None
-                or (
-                    item.fork is not None
-                    and item.fork.disposition == "create"
-                    and item.fork.url is not None
-                )
-            )
-            outcomes[failure.index] = _Outcome(
-                failure.stage, "partially_applied" if partial else "failed", failure.reason
-            )
+            _record_failure(prepared, outcomes, failure)
         failure.receipt = _receipt(
             prepared,
             outcomes,
