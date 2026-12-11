@@ -126,13 +126,14 @@ def test_mirror_discovery_orders_distinct_matches(valid_profile_path: Path, fork
         _mirror(17, body=f"{UPSTREAM}#123"),
         _mirror(18, body="other-org/example-repo#12", title="[Upstream #12] conflicting"),
         _mirror(19, body=f"other-site/{UPSTREAM}#12 {UPSTREAM}#12suffix"),
-        _mirror(20, body=f"{_url(UPSTREAM, 12)}3 {_url(UPSTREAM, 12)}/extra"),
+        _mirror(20, body=f"{_url(UPSTREAM, 12)}4 {_url(UPSTREAM, 12)}/extra"),
         _mirror(21, body=_url(UPSTREAM, 12).replace("/issues/", "/pull/")),
         _mirror(22, body=f"{UPSTREAM}#12", pull_request={}),
         _mirror(23, body="Bare reference #12"),
         _mirror(24, body=_url("other-org/example-repo", 12)),
     ]
-    pages = ([seven, legacy, *other], [high, two, seven])
+    repeated = {**seven, "html_url": _url(FORK.upper(), 15)}
+    pages = ([seven, legacy, *other], [high, two, repeated])
     targets = f"{MAX_NUMBER}, 12,1,12,123,11,123,10"
     _fork_pages(fork_gh, *pages)
     result = _mirror_cli(valid_profile_path, "--upstream-numbers", targets)

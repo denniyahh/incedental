@@ -757,23 +757,8 @@ def test_pii_check_requires_file(valid_profile_path: Path) -> None:
     assert error.value.code == 1
 
 
-@pytest.mark.parametrize(
-    "name",
-    [
-        "check-fork-mirrors",
-    ],
-)
-def test_subcommand_stub_runs_after_profile_load(
-    name: str, valid_profile_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    assert main(["--config", str(valid_profile_path), name]) == 1
-    captured = capsys.readouterr()
-    assert captured.err == f"incedental: {name}: not implemented yet\n"
-    assert captured.out == ""
-
-
 @pytest.mark.parametrize("name", SUBCOMMANDS)
-def test_stub_not_reached_when_profile_is_malformed(
+def test_subcommand_stub_not_reached_when_profile_is_malformed(
     name: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     path = _write_text_profile(tmp_path, TRAILING_COMMA_JSON)
@@ -784,6 +769,8 @@ def test_stub_not_reached_when_profile_is_malformed(
         argv.append(str(tmp_path / "draft.md"))
     if name == "execute":
         argv += ["--plan", str(tmp_path / "plan.json")]
+    if name == "check-fork-mirrors":
+        argv += ["--upstream-numbers", "12"]
     assert main(argv) == 2
     assert "not implemented yet" not in capsys.readouterr().err
 

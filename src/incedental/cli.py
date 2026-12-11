@@ -12,6 +12,7 @@ from incedental.cluster import cluster_output
 from incedental.config import Profile, ProfileError, ProfileReadError, load_profile
 from incedental.execution_plan import load_approved_plan
 from incedental.executor import ExecutionError, execute_plan
+from incedental.github import GitHubError, find_mirrors, list_issues, parse_issue_numbers
 from incedental.models import ExitCode
 from incedental.parser import (
     MAX_LOG_BYTES,
@@ -68,6 +69,7 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", required=True)
     commands = {name: subparsers.add_parser(name, color=False) for name in SUBCOMMANDS}
     commands["pii-check"].add_argument("file", metavar="FILE")
+    commands["check-fork-mirrors"].add_argument("--upstream-numbers", required=True, metavar="CSV")
     commands["apply-status"].add_argument("--updates", required=True, metavar="PATH")
     commands["apply-status"].add_argument("--write", action="store_true")
     commands["execute"].add_argument("--plan", required=True, metavar="PATH")
@@ -144,6 +146,51 @@ def _run_render_template(profile: Profile) -> int:
     return ExitCode.OK
 
 
+def _run_check_fork_mirrors(profile: Profile, csv_numbers: str) -> int:
+    try:
+        numbers = parse_issue_numbers(csv_numbers)
+    except GitHubError as error:
+        sys.stderr.write(f"incedental: check-fork-mirrors: {error.reason}\n")
+        return ExitCode.VALIDATION
+
+    output: dict[str, object] = {
+        "schema_version": 1,
+        "fork_repo": profile.fork_repo,
+        "skipped": profile.fork_repo is None,
+        "mirrors": {},
+        "missing": [],
+        "ambiguous": {},
+    }
+    exit_code = ExitCode.OK
+    if profile.fork_repo is not None:
+        try:
+            issues = list_issues(profile.fork_repo)
+        except GitHubError as error:
+            output.update(missing=None, reason=error.reason)
+            exit_code = ExitCode.RUNTIME
+        else:
+            mirrors: dict[int, dict[str, object]] = {}
+            missing: list[int] = []
+            ambiguous: dict[int, list[str]] = {}
+            for number, candidates in find_mirrors(issues, profile.upstream_repo, numbers).items():
+                if not candidates:
+                    missing.append(number)
+                elif len(candidates) == 1:
+                    issue = candidates[0]
+                    mirrors[number] = {
+                        "fork_number": issue.number,
+                        "url": issue.url,
+                        "state": issue.state.upper(),
+                    }
+                else:
+                    ambiguous[number] = [issue.url for issue in candidates]
+            output.update(mirrors=mirrors, missing=missing, ambiguous=ambiguous)
+            if ambiguous:
+                exit_code = ExitCode.VALIDATION
+    sys.stdout.write(json.dumps(output, ensure_ascii=True) + "\n")
+    return exit_code
+
+
 def _run_execute(profile: Profile, plan_path: str, *, write: bool) -> int:
     try:
         plan = load_approved_plan(Path(plan_path), profile)
@@ -203,7 +250,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_render_template(profile)
     if args.command == "pii-check":
         return _run_pii_check(profile, args.file)
-    if args.command == "execute":
-        return _run_execute(profile, args.plan, write=args.write)
-    sys.stderr.write(f"incedental: {args.command}: not implemented yet\n")
-    return ExitCode.RUNTIME
+    if args.command == "check-fork-mirrors":
+        return _run_check_fork_mirrors(profile, args.upstream_numbers)
+    return _run_execute(profile, args.plan, write=args.write)

@@ -6,14 +6,21 @@ import json
 import os
 import re
 import subprocess
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 from incedental.execution_plan import has_operation_marker
 from incedental.pii import ScanSubject
 
 _TIMEOUT = 30
+MAX_ISSUE_NUMBER = 9223372036854775807
 _ISSUE_URL = re.compile(r"https://github\.com/([^/]+/[^/]+)/issues/([1-9][0-9]{0,18})")
+_MIRROR_REFERENCE = re.compile(
+    r"(?<![\w./%+-])(?ai:https://github\.com/([a-z0-9-]+/[a-z0-9_.-]+)/issues/"
+    r"|([a-z0-9-]+/[a-z0-9_.-]+)#)([1-9][0-9]{0,18})(?![\w/%?#-]|\.[\w.])"
+)
+_LEGACY_MIRROR_TITLE = re.compile(r"\[Upstream #([1-9][0-9]{0,18})\]")
+_CSV_ISSUE_NUMBER = re.compile(r"[0-9]{1,19}")
 _COMMENT_ID = re.compile(r"[1-9][0-9]{0,18}")
 _API_ISSUE_URL = re.compile(
     r"https://api\.github\.com/repos/([^/]+/[^/]+)/issues/([1-9][0-9]{0,18})"
@@ -68,9 +75,23 @@ def issue_url(repo: str, number: int) -> str:
 def issue_number(url: str, repo: str) -> int:
     """Accept only a canonical GitHub issue URL scoped to the expected repo."""
     match = _ISSUE_URL.fullmatch(url)
-    if match is None or match[1].casefold() != repo.casefold():
+    if match is None or match[1].casefold() != repo.casefold() or int(match[2]) > MAX_ISSUE_NUMBER:
         raise GitHubError("unexpected_issue_identity")
     return int(match[2])
+
+
+def parse_issue_numbers(csv_numbers: str) -> tuple[int, ...]:
+    """Parse a CSV of positive issue IDs, retaining their first appearance."""
+    numbers: dict[int, None] = {}
+    for part in csv_numbers.split(","):
+        part = part.strip()
+        if _CSV_ISSUE_NUMBER.fullmatch(part) is None:
+            raise GitHubError("invalid_upstream_numbers")
+        number = int(part)
+        if not 1 <= number <= MAX_ISSUE_NUMBER:
+            raise GitHubError("invalid_upstream_numbers")
+        numbers[number] = None
+    return tuple(numbers)
 
 
 def comment_id(url: str, repo: str, number: int) -> int:
@@ -237,6 +258,31 @@ def list_issues(repo: str) -> tuple[Issue, ...]:
             if prior != issue:
                 raise GitHubError("gh_conflicting_listing")
     return tuple(items.values())
+
+
+def mirror_references(issue: Issue, upstream_repo: str) -> set[int]:
+    """Extract exact upstream issue references, falling back to an uncontradicted legacy title."""
+    upstream = upstream_repo.lower()
+    qualified = {
+        ((match[1] or match[2]).lower(), int(match[3]))
+        for text in (issue.title, issue.body)
+        for match in _MIRROR_REFERENCE.finditer(text)
+    }
+    references = {number for repo, number in qualified if repo == upstream}
+    if not qualified and (legacy := _LEGACY_MIRROR_TITLE.match(issue.title)) is not None:
+        references.add(int(legacy[1]))
+    return {number for number in references if number <= MAX_ISSUE_NUMBER}
+
+
+def find_mirrors(
+    issues: Sequence[Issue], upstream_repo: str, numbers: Sequence[int]
+) -> dict[int, list[Issue]]:
+    """Resolve each requested upstream identity against a complete validated fork listing."""
+    matches: dict[int, list[Issue]] = {number: [] for number in numbers}
+    for issue in sorted(issues, key=lambda issue: issue.number):
+        for number in mirror_references(issue, upstream_repo) & matches.keys():
+            matches[number].append(issue)
+    return matches
 
 
 def _verify_issue_marker(issue: Issue, operation_id: str) -> Issue:
