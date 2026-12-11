@@ -465,8 +465,6 @@ def _reconcile_remote(
                 outcomes[index] = _Outcome("checkpoint", "partially_applied")
             if write and effect.url is None:
                 _persist(plan, progress, index, reason="fork_confirmation_not_saved")
-        if progress.checkpoint(index) == "completed":
-            outcomes[index] = _Outcome("complete", "completed")
 
 
 def _preflight(
@@ -860,13 +858,20 @@ def execute_plan(profile: Profile, plan: ApprovedPlan, *, write: bool) -> dict[s
                 except OSError:
                     raise ExecutionError("lock", "lock_unavailable") from None
     except ExecutionError as failure:
-        if outcomes and outcomes[failure.index].outcome != "completed":
-            outcome = (
-                "partially_applied"
-                if failure.replaced or outcomes[failure.index].outcome == "partially_applied"
-                else "failed"
+        if outcomes:
+            item = prepared[failure.index]
+            partial = (
+                failure.replaced
+                or item.effect_url is not None
+                or (
+                    item.fork is not None
+                    and item.fork.disposition == "create"
+                    and item.fork.url is not None
+                )
             )
-            outcomes[failure.index] = _Outcome(failure.stage, outcome, failure.reason)
+            outcomes[failure.index] = _Outcome(
+                failure.stage, "partially_applied" if partial else "failed", failure.reason
+            )
         failure.receipt = _receipt(
             prepared,
             outcomes,
