@@ -1,0 +1,204 @@
+"""Offline GitHub CLI controls for exhaustive fork mirror discovery."""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from test_execute import UPSTREAM
+from test_execute_remote import _calls
+
+FORK = "example-user/example-repo"
+LIST = f"repos/{FORK}/issues?state=all&per_page=100"
+GET = ["api", "--hostname", "github.com", "--method", "GET", "--paginate", "--slurp", LIST]
+MAX_NUMBER = 9223372036854775807
+
+_FORK_SCRIPT = """
+import json
+import os
+import sys
+from pathlib import Path
+
+root = Path(__file__).parent
+args = sys.argv[1:]
+fork = "example-user/example-repo"
+prefix = f"repos/{fork}/"
+if not args[-1].startswith(prefix):
+    os.execv(root / "upstream-gh", [str(root / "upstream-gh"), *args])
+assert os.environ.get("GH_PROMPT_DISABLED") == "1"
+assert not any(key in os.environ for key in ("GH_TOKEN", "GITHUB_TOKEN"))
+assert args == ["api", "--hostname", "github.com", "--method", "GET", "--paginate",
+                "--slurp", prefix + "issues?state=all&per_page=100"]
+assert not sys.stdin.buffer.read()
+with (root / "calls.jsonl").open("a") as calls:
+    calls.write(json.dumps([args, ""]) + "\\n")
+settings = json.loads((root / "fork-settings.json").read_bytes())
+print(json.dumps(settings["pages"]))
+if settings.get("fail"):
+    print("raw remote secret", file=sys.stderr)
+    sys.exit(1)
+"""
+
+
+@pytest.fixture
+def fork_gh(fake_gh: Path) -> Path:
+    gh = fake_gh / "gh"
+    gh.rename(fake_gh / "upstream-gh")
+    gh.write_text(f"#!{sys.executable}\n{_FORK_SCRIPT}", encoding="utf-8")
+    gh.chmod(0o700)
+    _fork_pages(fake_gh, [])
+    return fake_gh
+
+
+def _fork_pages(root: Path, *pages: object, **settings: object) -> None:
+    (root / "fork-settings.json").write_text(json.dumps({"pages": pages, **settings}))
+
+
+def _url(repo: str, number: int) -> str:
+    return f"https://github.com/{repo}/issues/{number}"
+
+
+def _mirror(
+    number: int, *, body: str = "", title: str = "Synthetic mirror", **fields: object
+) -> dict:
+    return {
+        "number": number,
+        "state": "closed",
+        "html_url": _url(FORK, number),
+        "body": body,
+        "title": title,
+        **fields,
+    }
+
+
+def _mirror_cli(profile: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-m", "incedental", "--config", str(profile), "check-fork-mirrors", *args],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=8,
+    )
+
+
+def test_mirror_fake_gh_control(fork_gh: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GH_PROMPT_DISABLED", "1")
+    mirror = _mirror(4, body=_url(UPSTREAM, 12))
+    _fork_pages(fork_gh, [], [mirror])
+    result = subprocess.run(
+        [str(fork_gh / "gh"), *GET],
+        capture_output=True,
+        check=False,
+        timeout=3,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == [[], [mirror]]
+
+
+def test_mirror_cli_finds_closed_match_on_later_page(
+    valid_profile_path: Path, fork_gh: Path
+) -> None:
+    _fork_pages(
+        fork_gh,
+        [_mirror(9, body=f"{UPSTREAM}#123")],
+        [_mirror(4, body=f"Upstream: {_url(UPSTREAM.upper(), 12)}")],
+    )
+    result = _mirror_cli(valid_profile_path, "--upstream-numbers", "12")
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        "schema_version": 1,
+        "fork_repo": FORK,
+        "skipped": False,
+        "mirrors": {"12": {"fork_number": 4, "url": _url(FORK, 4), "state": "CLOSED"}},
+        "missing": [],
+        "ambiguous": {},
+    }
+    assert _calls(fork_gh) == [[GET, ""]]
+
+
+def test_mirror_discovery_orders_distinct_matches(valid_profile_path: Path, fork_gh: Path) -> None:
+    legacy = _mirror(1, title="[Upstream #1] Synthetic issue")
+    high = _mirror(50, body=f"({UPSTREAM.upper()}#{MAX_NUMBER})")
+    two = _mirror(9, body=f"Ref {UPSTREAM}#12.")
+    seven = _mirror(15, body=_url(UPSTREAM, 12))
+    other = [
+        _mirror(17, body=f"{UPSTREAM}#123"),
+        _mirror(18, body="other-org/example-repo#12", title="[Upstream #12] conflicting"),
+        _mirror(19, body=f"other-site/{UPSTREAM}#12 {UPSTREAM}#12suffix"),
+        _mirror(20, body=f"{_url(UPSTREAM, 12)}3 {_url(UPSTREAM, 12)}/extra"),
+        _mirror(21, body=_url(UPSTREAM, 12).replace("/issues/", "/pull/")),
+        _mirror(22, body=f"{UPSTREAM}#12", pull_request={}),
+        _mirror(23, body="Bare reference #12"),
+        _mirror(24, body=_url("other-org/example-repo", 12)),
+    ]
+    pages = ([seven, legacy, *other], [high, two, seven])
+    targets = f"{MAX_NUMBER}, 12,1,12,123,11,123,10"
+    _fork_pages(fork_gh, *pages)
+    result = _mirror_cli(valid_profile_path, "--upstream-numbers", targets)
+    assert result.returncode == 2, result.stderr
+    data = json.loads(result.stdout)
+    assert list(data["mirrors"]) == [str(MAX_NUMBER), "1", "123"]
+    assert data["missing"] == [11, 10]
+    assert data["ambiguous"] == {"12": [_url(FORK, 9), _url(FORK, 15)]}
+    _fork_pages(fork_gh, *(list(reversed(page)) for page in reversed(pages)))
+    reordered = _mirror_cli(valid_profile_path, "--upstream-numbers", targets)
+    assert reordered.returncode == result.returncode
+    assert reordered.stdout == result.stdout
+
+
+@pytest.mark.parametrize("fault", ["late_failure", "bad_row", "malformed_page"])
+def test_mirror_failed_listing_is_unknown(
+    valid_profile_path: Path, fork_gh: Path, fault: str
+) -> None:
+    clean = _mirror(4, body=_url(UPSTREAM, 12))
+    _fork_pages(fork_gh, [clean], [])
+    control = _mirror_cli(valid_profile_path, "--upstream-numbers", "1,12")
+    assert control.returncode == 0, control.stderr
+    assert json.loads(control.stdout)["missing"] == [1]
+    page = (
+        [dict(clean, body=123)] if fault == "bad_row" else {} if fault == "malformed_page" else []
+    )
+    _fork_pages(fork_gh, [clean], page, fail=fault == "late_failure")
+    failed = _mirror_cli(valid_profile_path, "--upstream-numbers", "1,12")
+    assert failed.returncode == 1
+    data = json.loads(failed.stdout)
+    assert data["missing"] is None
+    assert data["mirrors"] == data["ambiguous"] == {}
+    assert data["reason"] in {"gh_failed", "gh_invalid_issue", "gh_incomplete_listing"}
+    assert "raw remote secret" not in failed.stdout + failed.stderr
+
+
+@pytest.mark.parametrize(
+    "csv",
+    ["", "1,", ",12", "1,,2", "+1", "-1", "\uff11", "0", "0" * 20, str(MAX_NUMBER + 1), "9" * 70],
+)
+def test_mirror_rejects_bad_csv_before_listing(
+    valid_profile_path: Path, fork_gh: Path, csv: str
+) -> None:
+    denied = _mirror_cli(valid_profile_path, f"--upstream-numbers={csv}")
+    assert denied.returncode == 2
+    assert not denied.stdout
+    assert _calls(fork_gh) == []
+
+
+def test_mirror_requires_csv_and_skips_without_fork(
+    valid_profile_path: Path, fork_gh: Path
+) -> None:
+    missing_argument = _mirror_cli(valid_profile_path)
+    assert missing_argument.returncode == 1
+    assert "required: --upstream-numbers" in missing_argument.stderr
+    profile = json.loads(valid_profile_path.read_bytes())
+    profile.pop("fork_repo")
+    valid_profile_path.write_text(json.dumps(profile))
+    skipped = _mirror_cli(valid_profile_path, "--upstream-numbers", "1,1")
+    assert skipped.returncode == 0, skipped.stderr
+    assert json.loads(skipped.stdout) == {
+        "schema_version": 1,
+        "fork_repo": None,
+        "skipped": True,
+        "mirrors": {},
+        "missing": [],
+        "ambiguous": {},
+    }
+    assert _calls(fork_gh) == []
