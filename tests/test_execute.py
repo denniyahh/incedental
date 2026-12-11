@@ -53,7 +53,7 @@ def test_link_only_cli_preview_then_write(
         ),
         encoding="utf-8",
     )
-    anchor = f"2026-01-01:{heading_hash('example tool')}"
+    anchor = f"2026-01-01:{heading_hash('2026-01-01 example tool')}"
     document: dict[str, object] = {
         "schema_version": 1,
         "approval_id": "0123456789abcdef0123456789abcdef",
@@ -97,7 +97,7 @@ def test_link_only_cli_preview_then_write(
     assert receipt["dry_run"] is False
     assert receipt["results"][0]["outcome"] == "completed"
     assert (
-        b"Status: upstreamed (https://github.com/example-org/example-repo/issues/42)"
+        b"- **Status:** upstreamed (https://github.com/example-org/example-repo/issues/42)"
         in log.read_bytes()
     )
     assert gh_calls == []
