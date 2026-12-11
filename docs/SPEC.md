@@ -39,7 +39,7 @@ Append-only incident logs (such as `~/.config/agents/gsd-manual-fix-incidents.md
 
 3. **Optional personal fork mirroring (`fork_repo`)**
    - When `fork_repo` is configured (e.g. `denniyahh/gsd-core`), create a corresponding tracking issue in `fork_repo` linked to the upstream issue URL and incident log entry dates, tagged with configured labels (`dogfooding`, `bug`/`enhancement`, `ready-to-fix`/`needs-repro`).
-   - Query `gh issue list --repo <fork_repo> --state all` before creating to guarantee **idempotency** (reuse/update an existing fork mirror matching `upstream_repo#NNN` rather than creating duplicates).
+   - Read every page of open and closed fork issues before creating. Reuse a unique match, report competing matches, and stop if the listing fails or is incomplete.
    - If `fork_repo` is omitted from the profile, skip mirroring cleanly (supports projects owned directly without a fork).
 
 ### Non-Functional & Safety Requirements
@@ -47,7 +47,7 @@ Append-only incident logs (such as `~/.config/agents/gsd-manual-fix-incidents.md
 - **Code quality**: Type hints on all public functions/methods, `ruff check` + `ruff format`, `mypy --strict`, and `pytest` unit/integration tests (with negative controls for PII checks, parser edge cases, and atomic writes).
 - **Dry-run by default**: No GitHub mutation (`gh issue create`/`comment`) or log write occurs without `--write` after explicit operator approval.
 - **Per-cluster batch approval gate**: Operator reviews a compact table (`cluster_id | entries | verdict | upstream_action | fork_action`) and can approve all or selectively (`approve 1,3,5; skip 2`).
-- **Deterministic PII & leak guard**: Every upstream draft/comment is scanned before presentation and before execution against configured `pii_patterns` plus built-in home-directory regexes (`/(home|Users)/[^/\s]+`), failing closed on any hit.
+- **Deterministic PII & leak guard**. Scan upstream drafts, evidence comments and fork mirror payloads before presentation and again before execution. Use configured `pii_patterns` and built-in private-path and secret rules. Any finding blocks execution.
 - **Lossless atomic log updates**: Only targeted `Status:` lines are rewritten (via `tempfile` + `os.replace`); all surrounding prose, formatting, and history remain byte-for-byte untouched.
 
 ---
@@ -105,10 +105,14 @@ Invoked as `incedental --config <profile.json> <subcommand>` (or `python -m ince
 | `parse` | Parse `log_path` into structured JSON entries with stable anchors (`date + heading hash`), `status_kind`, `inline_urls`, and normalized `version`. | No |
 | `cluster` | Separate already-linked entries and group remaining `open` entries into deduplicated candidate clusters (zero LLM cost). | No |
 | `render-template` | Extract required sections from `issue_template` (or fallback) to scaffold an upstream issue draft. | No |
-| `pii-check <file>` | Scan a draft/plan against `pii_patterns` + generic home-path/secret regexes; exit non-zero on hits. | No |
-| `check-fork-mirrors --upstream-numbers <csv>` | Query `fork_repo` via `gh` to report which upstream issues already have fork mirrors. | No |
+| `pii-check <file>` | Scan the payload-only draft against `pii_patterns` and built-in private-path and secret rules. Findings produce exit `2`. | No |
+| `check-fork-mirrors --upstream-numbers <csv>` | Report unique matches, confirmed absences and competing fork mirrors from every issue page and state. | No |
 | `apply-status --updates <json> [--write]` | Atomically update targeted `Status:` lines in `log_path` (dry-run diff by default). | Only with `--write` |
-| `execute --plan <approved-plan.json> [--write]` | Run `pii-check`, execute approved upstream creates/comments, create/link fork mirrors (idempotently), and call `apply-status --write`. | Only with `--write` |
+| `execute --plan <approved-plan.json> [--write]` | Validate the local approval and scan its outbound payloads. Preview by default. Apply approved effects and checkpoint each successful cluster with `--write`. | Only with `--write` |
+
+`check-fork-mirrors` takes one or more comma-separated ASCII decimal issue numbers in the range `1` through `9223372036854775807`. It trims whitespace and keeps the first appearance of each numeric ID. Mirror references can use the canonical upstream issue URL or a bounded `owner/repo#NNN` reference, with case-insensitive repository identity. A legacy title starting with `[Upstream #NNN]` counts in the absence of a qualified issue reference. Pull request records are excluded.
+
+The JSON report carries `schema_version: 1`, `fork_repo`, `skipped`, `mirrors`, `missing` and `ambiguous`. `mirrors` maps upstream IDs to `fork_number`, `url` and `state` (`OPEN` or `CLOSED`). `missing` lists upstream IDs with a verified absence. `ambiguous` maps upstream IDs to candidate URLs in ascending fork issue number. Each collection follows the first-request order. Without a configured fork, the report has `skipped: true`, `fork_repo: null` and empty collections. An incomplete or failed lookup has empty mappings, `missing: null`, a fixed `reason`, and exit `1`. Ambiguity or invalid CSV returns exit `2`. A successful report returns exit `0`. Missing required CLI arguments return exit `1`.
 
 ---
 
@@ -119,8 +123,53 @@ Shipped in `skills/incident-triage/SKILL.md` (installable/symlinkable into `~/.g
 1. **Stage 1 — Parse & Cluster**: Run `incedental --config <profile> cluster`.
 2. **Stage 2 — Codebase Accuracy Verification**: Fetch `base_ref` in `local_checkout` and fan out parallel read-only verification agents across clusters. Every verdict must cite `file:line` or a fixing commit/PR.
 3. **Stage 3 — Upstream Duplicate Search**: Search `upstream_repo` (open + closed) via `gh search issues`; assign `CREATE_NEW`, `ADD_EVIDENCE (#NNN)` (only if materially new), or `LINK_ONLY (#NNN)`.
-4. **Stage 4 — Draft, PII Check & Batch Approval Gate**: Render upstream drafts against `issue_template`, run `pii-check` and `check-fork-mirrors`, and present a single compact approval table to the operator.
-5. **Stage 5 — Execute & Sync**: After explicit operator approval (`approve all` or selective cluster IDs), run `incedental --config <profile> execute --plan <approved.json> --write`.
+4. **Stage 4 — Draft, PII check and batch approval**. Render upstream drafts against `issue_template`. Allocate operation IDs before review and include each marker in its payload. Prepare a JSON draft with the outbound destinations, known issue numbers, titles, bodies, evidence, labels and fork templates. Keep the private log path and local approval metadata in the approval envelope. Run `incedental --config <profile> pii-check <payload-only.json>` before presenting the reviewed payloads and approval table. Check mirrors for known upstream numbers and surface incomplete or competing results. Present each cluster's entries, verdict, proposed actions and any unresolved upstream URL to the operator for one explicit batch decision.
+5. **Stage 5 — Execute and checkpoint**. Materialize the local approval with only the selected clusters, in approved order, using the same reviewed payloads, targets, anchors and exact status expectations. Seal it as described below. Preview with `incedental --config <profile> execute --plan <approved-plan.json>` and inspect the receipt. Use the same approval with `--write` after the operator's explicit authorization. Obtain renewed approval if a bound field changes. Preserve the original approval and recovery state for retries.
+
+### Version 1 approval producer contract
+
+The UTF-8 JSON root has exactly `schema_version` (integer `1`), `approval_id`, `approval_digest`, `profile`, `upstream_repo`, `fork_repo`, `log_path` and `clusters`. Use a fresh opaque 32-character lowercase hexadecimal approval ID for each newly authorized document. `profile` is the configured profile name, and repository strings match that profile exactly. Use `null` for an unconfigured `fork_repo`. `log_path` is the canonical absolute path of the existing regular log file, equivalent to `Path(profile_log_path).resolve(strict=True)` after profile path expansion. The approval document is local and may contain this private path. `execute` preflights outbound strings and resolved substitutions and rejects the canonical log path in an outgoing payload.
+
+Each cluster has a unique nonempty `cluster_id`, an `upstream_action`, an `upstream_number`, a `fork_action`, a nonempty ordered `entry_anchors` array and `target_status_template` set to `upstreamed ({upstream_url})`. Each `entry_anchors` object contains `anchor` and `expected_status_raw`. Copy both from `parse`, including spelling, whitespace and any status notes. Anchors cannot overlap across clusters. Unrelated appended entries are allowed while the approved anchors and expected statuses still match.
+
+| Upstream action | `upstream_number` | Additional required fields and rules |
+|---|---|---|
+| `CREATE_NEW` | `null` | `draft_title`, `draft_body`, `upstream_operation_id`. `draft_labels` is an optional ordered array of exact label strings. |
+| `ADD_EVIDENCE` | Positive issue ID | `evidence_body`, with nonempty text before its marker, and `upstream_operation_id`. A fresh post requires an open verified issue. |
+| `LINK_ONLY` | Positive issue ID | No additional fields. An open or closed verified issue is accepted. |
+
+Known issue IDs must be JSON integers from `1` through `9223372036854775807`. For each potential post, allocate a distinct 32-character lowercase hexadecimal operation ID. Put `<!-- incedental-op:ID -->` on one standalone line in its body, substituting the exact ID. Each body has exactly one operation marker. Keep the marker and all literal content in the reviewed payload and seal them with the rest of the approval. Reject duplicate or unknown JSON keys and nonfinite numbers when producing the local document.
+
+`fork_action: SKIP` omits fork-specific fields. `fork_action: ENSURE_MIRROR` requires a configured `fork_repo`, `fork_label_group`, `fork_labels`, `fork_title`, `fork_body_template` and `fork_operation_id`. Use an existing profile label group. Form the exact ordered `fork_labels` by concatenating the configured `default` labels and then the selected group, including the group once when it is `default`, and deduplicate by first appearance. The fork labels must exist before a possible create. The executor does not add labels to the repository or edit a reused mirror.
+
+In `fork_body_template`, include the exact standalone line `Upstream: {upstream_url}` once and an `Incident dates: ` line listing distinct parsed ISO dates in `entry_anchors` order, separated by comma and space. Include the standalone fork marker. The only substitution is a canonical GitHub issue URL verified for the approved upstream repository. All other approved text is literal. The historical `CREATE_MIRROR` example maps to `ENSURE_MIRROR` when a complete lookup finds zero matches. The historical `UPDATE_MIRROR` example maps to `ENSURE_MIRROR` when a unique match can be reused. Both cases use `ENSURE_MIRROR` in approvals.
+
+After applying the operator's selection, compute `approval_digest` over every root field except `approval_digest` itself. Sort object keys and preserve array order. Use lowercase SHA-256 hex of the canonical UTF-8 JSON bytes. In Python, the recipe is:
+
+```python
+import hashlib
+import json
+
+unsigned = {key: value for key, value in approval.items() if key != "approval_digest"}
+canonical = json.dumps(
+    unsigned, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False
+).encode("utf-8")
+approval["approval_digest"] = hashlib.sha256(canonical).hexdigest()
+```
+
+The digest detects changes to the local document. The operator's explicit approval authorizes its use with `--write`. The [synthetic producer fixture](../tests/fixtures/approved-plan.json) uses `@log_path@`, `@entry_N@` and `@approval_digest@` as test values. Replace the path and anchors with the canonical log path and parsed anchors, then compute the digest. The [offline producer test](../tests/test_execute_fork.py) exercises the fixture through both CLI entry points.
+
+### Execution receipt and retry
+
+`execute` returns exit `0` on a successful preview or write. An unreadable approval or CLI usage failure returns exit `1`. A rejected approval, preflight failure or execution failure returns exit `2`. When execution can report per-cluster results, stdout is a single JSON object with `schema_version`, `dry_run`, `pii_passed`, `results`, `summary` and an optional `error` with `stage`, `reason` and optional `field`. A failure before the approval loads can report only on stderr. Diagnostics omit raw remote output and outbound payloads.
+
+Results follow approved cluster order. Each row has `cluster_id`, `action`, `fork_action`, `safe_url`, `planned_status`, `stage` and `outcome`. `safe_url` is a verified upstream issue URL or `null`. `planned_status` contains the literal `{upstream_url}` while a new upstream issue is unassigned. When applicable, a row also has `upstream_state` (`open` or `closed`), `operation_id`, `effect_url` for a verified upstream create or comment, and a fixed failure `reason`.
+
+`fork_disposition` is `skip`, `create`, `reuse` or `pending_upstream_identity` when the decision is available. `pending_upstream_identity` is used only for a new upstream issue whose identity has yet to be assigned. `fork_url` appears when a mirror is known. If the same upstream issue is covered by an earlier planned fork create, the later preview reports `reuse` with `fork_source_cluster_id` until the mirror URL is known. `fork_operation_id` identifies the approved mirror operation. Ambiguous rows include `fork_candidates`, with canonical URLs sorted by fork issue number, and block the batch before any post when detected in preflight.
+
+Successful preview rows have outcome `planned` and produce no lock, journal, remote post or log write. Actual outcomes counted in `summary` are `completed`, `partially_applied`, `failed` and `unattempted`. The executor stops on the first failure. A cluster with a confirmed upstream or fork post and an unfinished checkpoint is `partially_applied`. Checkpointing uses the expected raw status for each selected anchor and changes only those status lines. The per-log lock serializes local executions. Other actors can change GitHub state between API calls.
+
+The private recovery journal beside the log binds the approval digest to ordered checkpoints, pending post intents and verified remote results. Retry with the identical approval. The executor revalidates recorded results and checks for the exact marker before proceeding with any unconfirmed effect. A pending fork create also requires the expected upstream URL line on the marked mirror. If the result stays unresolved, inspect the intended repository or issue using the operation ID in the receipt. Keep the original approval and journal while resolving absent, competing or unreadable proof. An unresolved intent never authorizes a repeat post.
 
 ---
 

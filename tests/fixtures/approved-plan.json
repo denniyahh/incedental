@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "approval_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "approval_digest": "@approval_digest@",
+  "profile": "example-project",
+  "upstream_repo": "example-org/example-repo",
+  "fork_repo": "example-user/example-repo",
+  "log_path": "@log_path@",
+  "clusters": [
+    {
+      "cluster_id": "new-issue",
+      "upstream_action": "CREATE_NEW",
+      "upstream_number": null,
+      "draft_title": "Cache refresh drops the generated state",
+      "draft_body": "Re-running the sample refresh drops its state file.\n\n<!-- incedental-op:11111111111111111111111111111111 -->\n",
+      "draft_labels": ["bug"],
+      "upstream_operation_id": "11111111111111111111111111111111",
+      "fork_action": "ENSURE_MIRROR",
+      "fork_label_group": "bug",
+      "fork_labels": ["dogfooding", "needs, repro", "has \"quotes\""],
+      "fork_title": "Track the cache refresh problem",
+      "fork_body_template": "Upstream: {upstream_url}\nIncident dates: 2026-01-02, 2026-01-05\n\nTrack the upstream correction.\n\n<!-- incedental-op:22222222222222222222222222222222 -->\n",
+      "fork_operation_id": "22222222222222222222222222222222",
+      "entry_anchors": [
+        {"anchor": "@entry_2@", "expected_status_raw": "open"},
+        {"anchor": "@entry_1@", "expected_status_raw": "open (needs review)"},
+        {"anchor": "@entry_3@", "expected_status_raw": "open"}
+      ],
+      "target_status_template": "upstreamed ({upstream_url})"
+    },
+    {
+      "cluster_id": "existing-mirror",
+      "upstream_action": "LINK_ONLY",
+      "upstream_number": 12,
+      "fork_action": "ENSURE_MIRROR",
+      "fork_label_group": "bug",
+      "fork_labels": ["dogfooding", "needs, repro", "has \"quotes\""],
+      "fork_title": "Track the invalid config report",
+      "fork_body_template": "Upstream: {upstream_url}\nIncident dates: 2026-01-06\n\nTrack the upstream correction.\n\n<!-- incedental-op:33333333333333333333333333333333 -->\n",
+      "fork_operation_id": "33333333333333333333333333333333",
+      "entry_anchors": [{"anchor": "@entry_4@", "expected_status_raw": "open"}],
+      "target_status_template": "upstreamed ({upstream_url})"
+    },
+    {
+      "cluster_id": "evidence",
+      "upstream_action": "ADD_EVIDENCE",
+      "upstream_number": 24,
+      "evidence_body": "The sample also reproduces when a regenerated config is loaded twice.\n\n<!-- incedental-op:44444444444444444444444444444444 -->\n",
+      "upstream_operation_id": "44444444444444444444444444444444",
+      "fork_action": "SKIP",
+      "entry_anchors": [{"anchor": "@entry_5@", "expected_status_raw": "open"}],
+      "target_status_template": "upstreamed ({upstream_url})"
+    },
+    {
+      "cluster_id": "known-create",
+      "upstream_action": "LINK_ONLY",
+      "upstream_number": 35,
+      "fork_action": "ENSURE_MIRROR",
+      "fork_label_group": "default",
+      "fork_labels": ["dogfooding"],
+      "fork_title": "Track the missing cache state report",
+      "fork_body_template": "Upstream: {upstream_url}\nIncident dates: 2026-01-08\n\nTrack the upstream correction.\n\n<!-- incedental-op:55555555555555555555555555555555 -->\n",
+      "fork_operation_id": "55555555555555555555555555555555",
+      "entry_anchors": [{"anchor": "@entry_6@", "expected_status_raw": "open"}],
+      "target_status_template": "upstreamed ({upstream_url})"
+    }
+  ]
+}
