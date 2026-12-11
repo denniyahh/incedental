@@ -9,7 +9,12 @@ import subprocess
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
-from incedental.execution_plan import MAX_ISSUE_NUMBER, has_operation_marker
+from incedental.execution_plan import (
+    FORK_UPSTREAM_PREFIX,
+    MAX_ISSUE_NUMBER,
+    fork_header_lines,
+    has_operation_marker,
+)
 from incedental.pii import ScanSubject
 
 _TIMEOUT = 30
@@ -272,8 +277,25 @@ def list_labels(repo: str) -> frozenset[str]:
 
 
 def mirror_references(issue: Issue, upstream_repo: str) -> set[int]:
-    """Extract exact upstream issue references, falling back to an uncontradicted legacy title."""
+    """Resolve a declared upstream target or apply the legacy reference rules."""
     upstream = upstream_repo.lower()
+    declarations = fork_header_lines(issue.body, FORK_UPSTREAM_PREFIX.rstrip())
+    if declarations:
+        targets: set[tuple[str, int]] = set()
+        for declaration in declarations:
+            url = declaration.removeprefix(FORK_UPSTREAM_PREFIX)
+            match = _MIRROR_REFERENCE.fullmatch(url)
+            if match is None or match[1] is None:
+                raise GitHubError("invalid_mirror_reference")
+            repo, number = match[1], int(match[3])
+            if url != issue_url(repo, number) or number > MAX_ISSUE_NUMBER:
+                raise GitHubError("invalid_mirror_reference")
+            targets.add((repo.lower(), number))
+        if len(targets) != 1:
+            raise GitHubError("invalid_mirror_reference")
+        ((repo, number),) = targets
+        return {number} if repo == upstream else set()
+
     qualified = {
         ((match[1] or match[2]).lower(), int(match[3]))
         for text in (issue.title, issue.body)

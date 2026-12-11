@@ -164,7 +164,7 @@ def _run_check_fork_mirrors(profile: Profile, csv_numbers: str) -> int:
     exit_code = ExitCode.OK
     if profile.fork_repo is not None:
         try:
-            issues = list_issues(profile.fork_repo)
+            matches = find_mirrors(list_issues(profile.fork_repo), profile.upstream_repo, numbers)
         except GitHubError as error:
             output.update(missing=None, reason=error.reason)
             exit_code = ExitCode.RUNTIME
@@ -172,7 +172,7 @@ def _run_check_fork_mirrors(profile: Profile, csv_numbers: str) -> int:
             mirrors: dict[int, dict[str, object]] = {}
             missing: list[int] = []
             ambiguous: dict[int, list[str]] = {}
-            for number, candidates in find_mirrors(issues, profile.upstream_repo, numbers).items():
+            for number, candidates in matches.items():
                 if not candidates:
                     missing.append(number)
                 elif len(candidates) == 1:

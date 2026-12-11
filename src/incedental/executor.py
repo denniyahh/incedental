@@ -391,7 +391,9 @@ def _verify_targets(plan: ApprovedPlan, prepared: list[_Checkpoint], progress: _
 
 
 def _verify_created_mirror(issue: github.Issue, upstream_url: str) -> None:
-    if fork_header_lines(issue.body, FORK_UPSTREAM_PREFIX) != [FORK_UPSTREAM_PREFIX + upstream_url]:
+    if fork_header_lines(issue.body, FORK_UPSTREAM_PREFIX.rstrip()) != [
+        FORK_UPSTREAM_PREFIX + upstream_url
+    ]:
         raise github.GitHubError("unexpected_mirror_reference")
 
 
@@ -593,9 +595,9 @@ def _preflight_forks(
         for effect in progress.fork_effects.values():
             if effect.number in targets:
                 _add_confirmed_mirror(issues, repo, plan.upstream_repo, effect)
+        matches = github.find_mirrors(tuple(issues.values()), plan.upstream_repo, numbers)
     except github.GitHubError as error:
         raise ExecutionError("fork", error.reason, index=active[0][0]) from None
-    matches = github.find_mirrors(tuple(issues.values()), plan.upstream_repo, numbers)
     earlier_creates: dict[int, str] = {}
     available_labels = None
     for index, item, fork in active:
@@ -648,11 +650,11 @@ def _fresh_fork_candidates(
             if effect.number == upstream.number:
                 # A confirmed issue can lag behind the inventory or lose its reference.
                 _add_confirmed_mirror(issues, repo, upstream.repo, effect)
+        return github.find_mirrors(tuple(issues.values()), upstream.repo, (upstream.number,))[
+            upstream.number
+        ]
     except github.GitHubError as error:
         raise ExecutionError("fork", error.reason, index=index) from None
-    return github.find_mirrors(tuple(issues.values()), upstream.repo, (upstream.number,))[
-        upstream.number
-    ]
 
 
 def _execute_fork(
