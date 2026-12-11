@@ -1,10 +1,10 @@
 ---
 phase: 03-deterministic-intra-log-deduplication-clustering
-verified: 2026-12-10T22:06:44Z
+verified: 2026-12-11T22:17:50Z
 status: passed
 score: 12/12 must-haves verified
-covered_files: [".planning/phases/03-deterministic-intra-log-deduplication-clustering/03-01-PLAN.md", ".planning/phases/03-deterministic-intra-log-deduplication-clustering/03-01-SUMMARY.md", ".planning/phases/03-deterministic-intra-log-deduplication-clustering/03-02-PLAN.md", ".planning/phases/03-deterministic-intra-log-deduplication-clustering/03-02-SUMMARY.md", ".planning/phases/03-deterministic-intra-log-deduplication-clustering/03-03-PLAN.md", ".planning/phases/03-deterministic-intra-log-deduplication-clustering/03-03-SUMMARY.md", "pyproject.toml", "src/incedental/__main__.py", "src/incedental/cli.py", "src/incedental/cluster.py", "src/incedental/config.py", "src/incedental/models.py", "src/incedental/parser.py", "tests/conftest.py", "tests/test_cli.py", "tests/test_cluster.py"]
-covered_digest: "v4:sha256:c129333e5a25adceb0757bd95b7eb6d282fbd6b342ab2c8b11c636e9f2861b38"
+covered_files: [".planning/phases/03-deterministic-intra-log-deduplication-clustering/03-01-PLAN.md", ".planning/phases/03-deterministic-intra-log-deduplication-clustering/03-01-SUMMARY.md", ".planning/phases/03-deterministic-intra-log-deduplication-clustering/03-02-PLAN.md", ".planning/phases/03-deterministic-intra-log-deduplication-clustering/03-02-SUMMARY.md", ".planning/phases/03-deterministic-intra-log-deduplication-clustering/03-03-PLAN.md", ".planning/phases/03-deterministic-intra-log-deduplication-clustering/03-03-SUMMARY.md", "pyproject.toml", "src/incedental/__main__.py", "src/incedental/cli.py", "src/incedental/cluster.py", "src/incedental/config.py", "src/incedental/models.py", "src/incedental/parser.py", "tests/conftest.py", "tests/test_cli.py", "tests/test_cluster.py", "uv.lock"]
+covered_digest: "v4:sha256:ec5404534b74184dcbae85abfe7bc1515501d3a21e673127a664f21e7c1f82f1"
 behavior_unverified: 0
 overrides_applied: 0
 decision_coverage:
@@ -23,6 +23,20 @@ re_verification:
 ---
 
 # Phase 03 Verification Report
+
+## Re-verification on the Phase 05 branch
+
+Verified source revision `98ee96fd1522001cd88477575ff4f6b7ce4708b3` on `feature/phase-05`. All 12 Phase 03 must-haves still hold. Phase 05 added separate GitHub and execute commands and refactored the shared Markdown fence scanner. The `cluster` command still reaches the local parser and sends the parsed entries and profile threshold to `cluster_output`. The clustering implementation, clustering tests, package manifest, and lockfile match the prior verification baseline.
+
+| Requirement | Evidence at the verified revision |
+| --- | --- |
+| CLUST-01 | Both CLI entry points reconcile the reference-first partition and preserve the log. The local-only guard exercises deliberate disallowed reads, writes, socket calls, and subprocess calls. |
+| CLUST-02 | The normalized key, hot-file, bridge, and alias-only/recurrence controls pass. Membership changes alter the ID, and unrelated appends preserve existing IDs. Different process hash seeds produce identical CLI output. |
+| CLUST-03 | Numeric comparison, newest-member date and position, and threshold controls pass. A newest version equal to or above the threshold, an unknown newest version, or a missing threshold leaves the priority hint unset. |
+
+The clustering and CLI selection passed 126 tests. The Phase 01–02 regression gate passed 383 tests. Ruff lint and formatting and strict mypy passed. GSD verified 10/10 artifacts and 7/7 key links across the three plans. The security register shows zero open Phase 03 threats. The current automated TDD checkpoint found zero `type: tdd` plans because the plans declare `type: execute`. The three summaries and reachable commits retain the original RED and GREEN evidence.
+
+The full local collection finished in five groups with 754 passed and two live advisory-service tests skipped. The real Gitleaks controls were enabled. The review of the shared CLI and parser changes found no Phase 03 regression.
 
 ## Re-verification before Phase 05
 
