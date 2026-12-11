@@ -182,9 +182,12 @@ def load_approved_plan(path: Path, profile: Profile) -> ApprovedPlan:
         "upstream_repo",
         "fork_repo",
         "log_path",
+        "status_label",
         "clusters",
     }
-    if set(document) - {"status_label"} != expected_keys:
+    if "status_label" not in document:
+        raise _fail("approval status label is required")
+    if set(document) != expected_keys:
         raise _fail("approval contains missing or unknown fields")
     version = document["schema_version"]
     if type(version) is not int or version != 1:
@@ -207,7 +210,7 @@ def load_approved_plan(path: Path, profile: Profile) -> ApprovedPlan:
         raise _fail("approval upstream repository does not match profile")
     if document.get("fork_repo") != profile.fork_repo:
         raise _fail("approval fork repository does not match profile")
-    status_label = document.get("status_label", "Status")
+    status_label = document["status_label"]
     if not isinstance(status_label, str) or status_label != profile.fields[FieldRole.STATUS]:
         raise _fail("approval status label does not match profile")
     raw_path = document.get("log_path")
