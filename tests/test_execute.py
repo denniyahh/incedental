@@ -268,9 +268,12 @@ def test_execute_distinct_approvals_keep_independent_checkpoints(
     capsys.readouterr()
 
 
-def test_execute_same_id_with_changed_digest_is_refused(approval: _Approval) -> None:
+@pytest.mark.parametrize("clusters", [[_cluster(20, 2)], []], ids=["changed", "empty"])
+def test_execute_same_id_with_changed_digest_is_refused(
+    approval: _Approval, clusters: list[dict[str, object]]
+) -> None:
     assert main(approval.argv(write=True)) == 0
-    approval.save(clusters=[_cluster(20, 2)])
+    approval.save(clusters=clusters)
     inode = approval.log.stat().st_ino
     assert main(approval.argv(write=True)) == 2
     assert approval.log.stat().st_ino == inode
