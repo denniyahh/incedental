@@ -3,6 +3,7 @@
 import base64
 import csv
 import json
+import os
 import subprocess
 import sys
 import time
@@ -183,8 +184,6 @@ def test_late_argv_size_is_checked_before_first_post(
 ) -> None:
     if not sys.platform.startswith("linux"):
         pytest.skip("uses the Linux per-argument kernel limit")
-    import os
-
     count = os.sysconf("SC_PAGESIZE") * 32 // 2
     remote_approval.save(
         clusters=[_create(1), _create(2, title=("é" if oversize else "a") * count)]
@@ -200,6 +199,35 @@ def test_late_argv_size_is_checked_before_first_post(
                 "reason": "argv_too_large",
                 "field": "clusters[1].title",
             }
+        assert remote_approval.log.read_bytes() == original
+        assert remote_approval.files() == files
+    else:
+        assert (preview.returncode, result.returncode, len(_posts(fake_gh))) == (0, 0, 2)
+
+
+@pytest.mark.parametrize("extra_env", [False, True], ids=["fits", "environment-overflow"])
+def test_late_combined_argv_and_environment_budget(
+    remote_approval: _Approval, fake_gh: Path, extra_env: bool
+) -> None:
+    if not sys.platform.startswith("linux") or os.sysconf("SC_PAGESIZE") != 4096:
+        pytest.skip("uses the Linux stack-derived 128 KiB total argument limit")
+    second = {**_create(2, title="a" * 90_000), "draft_labels": ["b" * 32_000]}
+    remote_approval.save(clusters=[_create(1), second])
+    original, files = remote_approval.log.read_bytes(), remote_approval.files()
+    setup = (
+        "import os, resource; "
+        "_, hard_stack = resource.getrlimit(resource.RLIMIT_STACK); "
+        "resource.setrlimit(resource.RLIMIT_STACK, (512 * 1024, hard_stack)); "
+        f"os.environ['INCEDENTAL_SYNTHETIC_PADDING'] = 'c' * {16_384 if extra_env else 0}"
+    )
+    preview = _run(remote_approval, setup=setup)
+    result = _run(remote_approval, write=True, setup=setup)
+    if extra_env:
+        assert (preview.returncode, result.returncode, len(_posts(fake_gh))) == (2, 2, 0)
+        assert json.loads(result.stdout)["error"] == {
+            "stage": "transport",
+            "reason": "argv_too_large",
+        }
         assert remote_approval.log.read_bytes() == original
         assert remote_approval.files() == files
     else:
