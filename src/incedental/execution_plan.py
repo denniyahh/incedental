@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from incedental.config import Profile
+from incedental.models import FieldRole
 from incedental.parser import MAX_UPDATES_BYTES, InputError, InputReadError, read_input
 
 _APPROVAL_ID = re.compile(r"[0-9a-f]{32}\Z")
@@ -64,6 +65,7 @@ class ApprovedPlan:
     upstream_repo: str
     fork_repo: str | None
     log_path: Path
+    status_label: str
     clusters: tuple[ApprovedCluster, ...]
 
 
@@ -181,7 +183,7 @@ def load_approved_plan(path: Path, profile: Profile) -> ApprovedPlan:
         "log_path",
         "clusters",
     }
-    if set(document) != expected_keys:
+    if set(document) - {"status_label"} != expected_keys:
         raise _fail("approval contains missing or unknown fields")
     version = document["schema_version"]
     if type(version) is not int or version != 1:
@@ -204,6 +206,9 @@ def load_approved_plan(path: Path, profile: Profile) -> ApprovedPlan:
         raise _fail("approval upstream repository does not match profile")
     if document.get("fork_repo") != profile.fork_repo:
         raise _fail("approval fork repository does not match profile")
+    status_label = document.get("status_label", "Status")
+    if not isinstance(status_label, str) or status_label != profile.fields[FieldRole.STATUS]:
+        raise _fail("approval status label does not match profile")
     raw_path = document.get("log_path")
     if not isinstance(raw_path, str):
         raise _fail("log_path must be a string")
@@ -324,5 +329,6 @@ def load_approved_plan(path: Path, profile: Profile) -> ApprovedPlan:
         profile.upstream_repo,
         profile.fork_repo,
         log_path,
+        status_label,
         tuple(clusters),
     )

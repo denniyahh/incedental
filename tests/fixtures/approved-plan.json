@@ -6,6 +6,7 @@
   "upstream_repo": "example-org/example-repo",
   "fork_repo": "example-user/example-repo",
   "log_path": "@log_path@",
+  "status_label": "Status",
   "clusters": [
     {
       "cluster_id": "new-issue",
