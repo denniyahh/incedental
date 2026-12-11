@@ -427,8 +427,10 @@ def _reconcile_remote(
     prepared: list[_Checkpoint],
     progress: _Progress,
     outcomes: list[_Outcome],
-) -> set[int]:
-    recovered: set[int] = set()
+    *,
+    write: bool,
+) -> None:
+    """Verify known effects and save new confirmations when called under the write lock."""
     for index, item in enumerate(prepared[: len(progress.checkpoints)]):
         operation = item.cluster.upstream_operation_id
         if operation is not None:
@@ -446,9 +448,9 @@ def _reconcile_remote(
                 raise ExecutionError("reconcile", error.reason, index=index) from None
             prepared[index] = _resolved(item, issue, effect_url)
             progress.effects[operation] = effect_url
-            if recorded is None:
-                recovered.add(index)
             outcomes[index] = _Outcome("checkpoint", "partially_applied")
+            if write and recorded is None:
+                _persist(plan, progress, index, reason="confirmation_not_saved")
         fork = item.cluster.fork
         if (
             fork is not None
@@ -459,13 +461,12 @@ def _reconcile_remote(
             mirror = _reconcile_fork(plan, item, effect, fork.operation_id, index)
             prepared[index] = replace(item, fork=_ForkDecision(effect.disposition, mirror.url))
             progress.fork_effects[fork.operation_id] = replace(effect, url=mirror.url)
-            if effect.url is None:
-                recovered.add(index)
             if effect.disposition == "create":
                 outcomes[index] = _Outcome("checkpoint", "partially_applied")
+            if write and effect.url is None:
+                _persist(plan, progress, index, reason="fork_confirmation_not_saved")
         if progress.checkpoint(index) == "completed":
             outcomes[index] = _Outcome("complete", "completed")
-    return recovered
 
 
 def _preflight(
@@ -711,7 +712,6 @@ def _execute_checkpoints(
     progress: _Progress,
     already_applied: set[int],
     outcomes: list[_Outcome],
-    recovered: set[int],
 ) -> None:
     for index, checkpoint in enumerate(prepared):
         if progress.checkpoint(index) == "completed":
@@ -746,8 +746,6 @@ def _execute_checkpoints(
                 progress.effects[operation] = effect_url
                 outcomes[index] = _Outcome("checkpoint", "partially_applied")
                 _persist(plan, progress, index, reason="confirmation_not_saved")
-        elif index in recovered:
-            _persist(plan, progress, index, reason="confirmation_not_saved")
         _execute_fork(profile, plan, prepared, progress, outcomes, index)
         applied = index in already_applied or _apply_checkpoint(profile, plan, checkpoint, index)
         progress.checkpoints[index] = "completed"
@@ -835,7 +833,7 @@ def execute_plan(profile: Profile, plan: ApprovedPlan, *, write: bool) -> dict[s
             _prepare_posts(profile, plan, prepared)
             pii_passed = True
             if not write:
-                _reconcile_remote(plan, prepared, progress, outcomes)
+                _reconcile_remote(plan, prepared, progress, outcomes, write=False)
                 _preflight(profile, plan, prepared, progress, outcomes)
                 _verify_targets(plan, prepared, progress)
                 _preflight_forks(profile, plan, prepared, progress)
@@ -850,12 +848,12 @@ def execute_plan(profile: Profile, plan: ApprovedPlan, *, write: bool) -> dict[s
                         outcomes = [_Outcome("pending", "unattempted") for _ in prepared]
                         prepared = [replace(item, fork=None) for item in prepared]
                         progress = _load_progress(plan)
-                        recovered = _reconcile_remote(plan, prepared, progress, outcomes)
+                        _reconcile_remote(plan, prepared, progress, outcomes, write=True)
                         already_applied = _preflight(profile, plan, prepared, progress, outcomes)
                         _verify_targets(plan, prepared, progress)
                         _preflight_forks(profile, plan, prepared, progress)
                         _execute_checkpoints(
-                            profile, plan, prepared, progress, already_applied, outcomes, recovered
+                            profile, plan, prepared, progress, already_applied, outcomes
                         )
                 except JournalError as error:
                     raise ExecutionError("lock", str(error)) from None

@@ -299,6 +299,7 @@ def test_recovered_upstream_url_survives_failed_checkpoint_preflight(
     assert state["checkpoints"] == ["pending"]
     assert state["upstream_effects"][OP]["url"] == row["effect_url"]
     remote_approval.log.write_bytes(original)
+    _settings(fake_gh, incomplete=True)
     assert _run(remote_approval, write=True).returncode == 0
     assert len(_posts(fake_gh)) == 1
 

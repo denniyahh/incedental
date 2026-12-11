@@ -314,6 +314,7 @@ def test_recovered_fork_url_survives_failed_checkpoint_preflight(
     assert state["checkpoints"] == ["pending"]
     assert state["fork_effects"][FORK_OP]["url"] == row["fork_url"] == _url(FORK, 401)
     fork_approval.log.write_bytes(original)
+    _fork_pages(fork_gh, [], labels=LABELS, fail=True)
     assert _rows(_run(fork_approval, write=True))[0]["outcome"] == "completed"
     assert len(_fork_posts(fork_gh)) == 1
 
