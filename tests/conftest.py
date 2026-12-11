@@ -31,6 +31,30 @@ issue_url = f"https://github.com/{repo}/issues"
 api_url = f"https://api.github.com/repos/{repo}/issues"
 remote = root / "remote.json"
 issues = json.loads(remote.read_bytes())
+comment_file = root / "comments.json"
+comments = json.loads(comment_file.read_bytes())
+
+
+def finish(item):
+    if delay := settings.get("delay"):
+        time.sleep(delay)
+    if settings.get("edit_log") and settings.get("edit_on", args[1]) == args[1]:
+        path = root.parent / "incidents.md"
+        before = path.read_bytes()
+        old, new = settings["edit_log"]
+        path.write_bytes(before.replace(old.encode(), new.encode(), 1))
+    reply = settings.get("reply")
+    if reply == "lost":
+        sys.exit(0)
+    if reply == "error":
+        print("raw planted secret", file=sys.stderr)
+        sys.exit(1)
+    url = item["html_url"]
+    if reply == "wrong_repo":
+        url = url.replace(repo, "other-org/other-repo")
+    if reply == "wrong_parent":
+        url = url.replace("/issues/42#", "/issues/43#")
+    print(url)
 
 if args[:2] == ["issue", "create"]:
     assert args[2] == f"--repo=github.com/{repo}"
@@ -42,23 +66,17 @@ if args[:2] == ["issue", "create"]:
                 body=body.decode(), title=args[3].removeprefix("--title="))
     issues.append(item)
     remote.write_text(json.dumps(issues))
-    if delay := settings.get("delay"):
-        time.sleep(delay)
-    if settings.get("edit_log"):
-        path = root.parent / "incidents.md"
-        before = path.read_bytes()
-        old, new = settings["edit_log"]
-        path.write_bytes(before.replace(old.encode(), new.encode(), 1))
-    reply = settings.get("reply")
-    if reply == "lost":
-        sys.exit(0)
-    if reply == "error":
-        print("raw planted secret", file=sys.stderr)
-        sys.exit(1)
-    if reply == "wrong_repo":
-        print(f"https://github.com/other-org/other-repo/issues/{number}")
-    else:
-        print(item["html_url"])
+    finish(item)
+elif args[:2] == ["issue", "comment"]:
+    number = int(args[2])
+    assert args[3:] == [f"--repo=github.com/{repo}", "--body-file", "-"]
+    assert any(issue["number"] == number and issue["state"] == "open" for issue in issues)
+    comment_id = 201 + len(comments)
+    item = dict(id=comment_id, html_url=f"{issue_url}/{number}#issuecomment-{comment_id}",
+                issue_url=f"{api_url}/{number}", body=body.decode())
+    comments.append(item)
+    comment_file.write_text(json.dumps(comments))
+    finish(item)
 elif args[:5] == ["api", "--hostname", "github.com", "--method", "GET"]:
     prefix = f"repos/{repo}/issues"
     endpoint = args[-1]
@@ -68,10 +86,29 @@ elif args[:5] == ["api", "--hostname", "github.com", "--method", "GET"]:
             print(json.dumps([issues, {}]))
         else:
             print(json.dumps([settings.get("first_page", []), issues]))
+    elif endpoint.startswith(prefix + "/comments/"):
+        assert args[5:-1] == []
+        comment_id = int(endpoint.removeprefix(prefix + "/comments/"))
+        comment = next((row for row in comments if row["id"] == comment_id), None)
+        if comment is None:
+            sys.exit(1)
+        print(json.dumps(comment))
+    elif endpoint.startswith(prefix + "/") and endpoint.endswith("/comments?per_page=100"):
+        assert args[5:-1] == ["--paginate", "--slurp"]
+        number = int(endpoint.removeprefix(prefix + "/").removesuffix("/comments?per_page=100"))
+        parent = f"{api_url}/{number}"
+        rows = [row for row in comments if row["issue_url"] == parent]
+        if settings.get("incomplete"):
+            print(json.dumps([rows, {}]))
+        else:
+            print(json.dumps([settings.get("first_comments_page", []), rows]))
     elif endpoint.startswith(prefix + "/"):
         assert args[5:-1] == []
         number = int(endpoint.removeprefix(prefix + "/"))
         issue = next((row for row in issues if row["number"] == number), None)
+        if issue is None and settings.get("default_issue"):
+            issue = dict(number=number, state="open", html_url=f"{issue_url}/{number}",
+                         body="", title="Synthetic linked issue")
         if issue is None:
             sys.exit(1)
         print(json.dumps(issue))
@@ -90,7 +127,12 @@ def fake_gh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     gh = root / "gh"
     gh.write_text(f"#!{sys.executable}\n{_GH_SCRIPT}", encoding="utf-8")
     gh.chmod(0o700)
-    for file, initial in (("settings.json", "{}"), ("remote.json", "[]"), ("calls.jsonl", "")):
+    for file, initial in (
+        ("settings.json", "{}"),
+        ("remote.json", "[]"),
+        ("comments.json", "[]"),
+        ("calls.jsonl", ""),
+    ):
         (root / file).write_text(initial, encoding="utf-8")
     monkeypatch.setenv("PATH", os.pathsep.join((str(root), os.environ.get("PATH", ""))))
     monkeypatch.setenv("INCEDENTAL_FAKE_GH", str(root))

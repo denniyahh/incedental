@@ -33,6 +33,16 @@ def _create(entry: int, *, body: str = BODY, title: str = TITLE) -> dict[str, ob
     }
 
 
+def _evidence(entry: int, *, number: int = 42, body: str = BODY) -> dict[str, object]:
+    operation = f"{entry:032x}"
+    return {
+        **_cluster(number, entry),
+        "upstream_action": "ADD_EVIDENCE",
+        "evidence_body": body.replace(OP, operation),
+        "upstream_operation_id": operation,
+    }
+
+
 @pytest.fixture
 def remote_approval(tmp_path: Path, valid_profile_path: Path, fake_gh: Path) -> _Approval:
     log = tmp_path / "incidents.md"
@@ -379,3 +389,91 @@ def test_create_competing_approval_copies_post_once(
     assert remote_approval.log.read_bytes() == PREFIX + _entry(1, _status(101)) + _entry(
         2
     ) + _entry(3)
+
+
+def test_evidence_cli_recovers_comment_after_lost_reply(
+    remote_approval: _Approval, fake_gh: Path
+) -> None:
+    _seed_issues(fake_gh, _issue(42), _issue(43))
+    remote_approval.save(clusters=[_evidence(1)])
+    original = remote_approval.log.read_bytes()
+    listing = remote_approval.files()
+    preview = _run(remote_approval)
+    assert remote_approval.files() == listing
+    assert _posts(fake_gh) == []
+    _settings(fake_gh, reply="lost")
+    first = _run(remote_approval, write=True)
+    assert remote_approval.log.read_bytes() == original
+    _seed_issues(fake_gh, _issue(42, state="closed"), _issue(43))
+    second = _run(remote_approval, write=True)
+
+    assert second.returncode == 0, f"lost evidence reply was not recovered: {second.stderr}"
+    assert preview.returncode == 0, preview.stderr
+    assert (
+        json.loads(preview.stdout)["results"][0]["safe_url"]
+        == f"https://github.com/{UPSTREAM}/issues/42"
+    )
+    assert first.returncode != 0
+    attempt = json.loads(first.stdout)["results"][0]
+    assert attempt["operation_id"] == f"{1:032x}"
+    outcome = json.loads(second.stdout)["results"][0]
+    assert outcome["outcome"] == "completed"
+    assert outcome["upstream_state"] == "closed"
+    assert outcome["effect_url"] == f"https://github.com/{UPSTREAM}/issues/42#issuecomment-201"
+    (post,) = _posts(fake_gh)
+    assert post[0] == [
+        "issue",
+        "comment",
+        "42",
+        f"--repo=github.com/{UPSTREAM}",
+        "--body-file",
+        "-",
+    ]
+    assert base64.b64decode(post[1]) == BODY.replace(OP, f"{1:032x}").encode("utf-8")
+    assert remote_approval.log.read_bytes() == PREFIX + _entry(1, _status(42)) + _entry(2) + _entry(
+        3
+    )
+
+
+def test_evidence_batch_preserves_order_after_cas_failure(
+    remote_approval: _Approval, fake_gh: Path
+) -> None:
+    _seed_issues(fake_gh, _issue(42))
+    remote_approval.save(clusters=[_create(1), _evidence(2), _create(3)])
+    _settings(
+        fake_gh,
+        edit_on="comment",
+        edit_log=[_entry(2).decode(), _entry(2, "racing change").decode()],
+    )
+    first = _run(remote_approval, write=True)
+    assert first.returncode != 0
+    assert first.stdout, f"failed execution should return an ordered receipt: {first.stderr}"
+    result = json.loads(first.stdout)
+    assert [row["outcome"] for row in result["results"]] == [
+        "completed",
+        "partially_applied",
+        "unattempted",
+    ]
+    assert result["summary"] == {
+        "completed": 1,
+        "partially_applied": 1,
+        "failed": 0,
+        "unattempted": 1,
+    }
+    assert (
+        result["results"][1]["effect_url"]
+        == f"https://github.com/{UPSTREAM}/issues/42#issuecomment-201"
+    )
+    assert result["results"][1]["stage"] == "checkpoint"
+    assert remote_approval.log.read_bytes() == (
+        PREFIX + _entry(1, _status(102)) + _entry(2, "racing change") + _entry(3)
+    )
+    assert [call[0][1] for call in _posts(fake_gh)] == ["create", "comment"]
+
+    _settings(fake_gh)
+    remote_approval.log.write_bytes(PREFIX + _entry(1, _status(102)) + _entry(2) + _entry(3))
+    assert _run(remote_approval, write=True).returncode == 0
+    assert [call[0][1] for call in _posts(fake_gh)] == ["create", "comment", "create"]
+    assert remote_approval.log.read_bytes() == (
+        PREFIX + _entry(1, _status(102)) + _entry(2, _status(42)) + _entry(3, _status(103))
+    )
