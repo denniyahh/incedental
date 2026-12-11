@@ -305,7 +305,8 @@ def _scan_outbound(
         findings = scan_strings(subjects, profile.pii_patterns)
     except ScanError:
         raise ExecutionError("pii", "scanner_failed", index=index) from None
-    if findings or any(str(log_path) in subject.text for subject in subjects):
+    private_paths = {str(profile.log_path), str(log_path)}
+    if findings or any(path in subject.text for subject in subjects for path in private_paths):
         raise ExecutionError("pii", "pii_rejected", index=index)
 
 
