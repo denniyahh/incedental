@@ -1,23 +1,679 @@
 """Offline controls for the first-target incident-triage validation."""
 
-import unittest
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import cast
+
+import pytest
+from test_execute import _Approval
+from test_execute_fork import _producer_case, _producer_cli, _producer_draft, _producer_seal, _rows
+from test_execute_fork import fork_approval as fork_approval
+from test_execute_remote import _posts
+from test_execute_remote import remote_approval as remote_approval
+from test_fork_mirrors import FORK, _fork_pages, _mirror, _url
+from test_fork_mirrors import fork_gh as fork_gh
+
+UPSTREAM = "example-org/example-repo"
+EXECUTABLE_ACTIONS = {"CREATE_NEW", "ADD_EVIDENCE", "LINK_ONLY"}
+PRIVATE_PASSAGE = "synthetic private passage alpha"
+_OID = re.compile(r"[0-9a-f]{40}\Z")
+_WRITE_SHAPES = (
+    "issue create",
+    "issue comment",
+    "--method post",
+    "method=post",
+    "execute --write",
+)
+_FORBIDDEN_REPORT_TEXT = (
+    "/home/",
+    "/var/home/",
+    "/users/",
+    PRIVATE_PASSAGE,
+    "raw remote secret",
+)
 
 
-def _report_status(*, open_search: bool, closed_search: bool) -> tuple[str, str]:
-    """Temporary RED adapter; the completed contract must fail closed."""
-    del open_search, closed_search
-    return "PASS", "HOLD(no_operator_selection)"
+@dataclass(frozen=True)
+class Decision:
+    """One fixed, sanitized offline decision."""
+
+    status: str
+    reason: str | None
+    action: str | None
 
 
-class FirstTargetValidationContractTest(unittest.TestCase):
-    """Define the report status boundary before adding the offline adapter."""
+@dataclass(frozen=True)
+class SearchObservation:
+    """A complete or failed search without retained remote prose."""
 
-    def test_missing_search_proof_is_hold(self) -> None:
-        self.assertEqual(
-            _report_status(open_search=True, closed_search=False),
-            ("BLOCKED", "HOLD(upstream_search_unavailable)"),
+    complete: bool
+    rows: tuple[Mapping[str, object], ...] = ()
+
+
+def _hold(reason: str) -> Decision:
+    return Decision("HOLD", reason, None)
+
+
+def _classify_freshness(
+    *,
+    remote_oid: str | None,
+    local_oid: str | None,
+    immutable: bool,
+    evidence: str | None,
+    fixing_evidence: str = "present",
+) -> Decision:
+    if (
+        remote_oid is None
+        or local_oid is None
+        or not _OID.fullmatch(remote_oid)
+        or remote_oid != local_oid
+        or not immutable
+    ):
+        return _hold("base_unavailable")
+    if evidence is None or not re.fullmatch(r"[^:\n]+:\d+", evidence):
+        return _hold("code_evidence_unavailable")
+    if fixing_evidence in {"weak", "conflicting"}:
+        return _hold("code_evidence_unavailable")
+    return Decision("READY", None, None)
+
+
+def _classify_search(
+    *,
+    code_verdict: str,
+    open_search: SearchObservation,
+    closed_search: SearchObservation,
+) -> Decision:
+    if code_verdict == "unclassified":
+        return _hold("unclassified")
+    if not open_search.complete or not closed_search.complete:
+        return _hold("upstream_search_unavailable")
+    rows = (*open_search.rows, *closed_search.rows)
+    if rows and all(row.get("isPullRequest") is True for row in rows):
+        return _hold("upstream_search_unavailable")
+    issue_rows = [row for row in rows if row.get("isPullRequest") is not True]
+    exact = [row for row in issue_rows if row.get("exact") is True]
+    if len(exact) > 1:
+        return _hold("upstream_search_unavailable")
+    if exact:
+        state = exact[0].get("state")
+        return Decision("READY", None, "ADD_EVIDENCE" if state == "open" else "LINK_ONLY")
+    if code_verdict in {"new-upstream-bug", "new-upstream-enhancement"}:
+        return Decision("READY", None, "CREATE_NEW")
+    return Decision("READY", None, None)
+
+
+def _classify_mirror(report: Mapping[str, object], number: int) -> Decision:
+    if report.get("missing") is None:
+        return _hold("mirror_inventory_unavailable")
+    ambiguous = cast(Mapping[str, object], report.get("ambiguous", {}))
+    if str(number) in ambiguous:
+        return _hold("mirror_ambiguous")
+    mirrors = cast(Mapping[str, object], report.get("mirrors", {}))
+    if str(number) in mirrors:
+        return Decision("READY", None, "REUSE")
+    missing = report.get("missing")
+    if isinstance(missing, list) and number in missing:
+        return Decision("READY", None, "CONFIRMED_ABSENCE")
+    return _hold("mirror_inventory_unavailable")
+
+
+def _isolated_git_env(root: Path) -> dict[str, str]:
+    home = root / "home"
+    xdg = root / "xdg"
+    home.mkdir()
+    xdg.mkdir()
+    return {
+        **os.environ,
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(xdg),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "LC_ALL": "C",
+    }
+
+
+def _git(repo: Path, env: Mapping[str, str], *args: str) -> str:
+    git = shutil.which("git")
+    assert git is not None
+    result = subprocess.run(
+        [git, "-C", str(repo), *args],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=8,
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout.strip()
+
+
+def test_pinned_oid_survives_checkout_drift(tmp_path: Path) -> None:
+    env = _isolated_git_env(tmp_path)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, env, "init", "-b", "main")
+    _git(repo, env, "config", "user.name", "Synthetic Test")
+    _git(repo, env, "config", "user.email", "synthetic@example.invalid")
+    evidence = repo / "evidence.txt"
+    evidence.write_text("pinned-value\n", encoding="utf-8")
+    _git(repo, env, "add", "evidence.txt")
+    _git(repo, env, "commit", "-m", "first")
+    pinned_oid = _git(repo, env, "rev-parse", "HEAD")
+
+    evidence.write_text("checkout-drift-value\n", encoding="utf-8")
+    _git(repo, env, "commit", "-am", "second")
+
+    assert _git(repo, env, "show", f"{pinned_oid}:evidence.txt") == "pinned-value"
+    assert evidence.read_text(encoding="utf-8") == "checkout-drift-value\n"
+    assert _git(repo, env, "show", "HEAD:evidence.txt") == "checkout-drift-value"
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ("remote_failed", "base_unavailable"),
+        ("mismatch", "base_unavailable"),
+        ("mutable", "base_unavailable"),
+        ("missing_evidence", "code_evidence_unavailable"),
+        ("weak_fix", "code_evidence_unavailable"),
+        ("conflicting_fix", "code_evidence_unavailable"),
+    ],
+)
+def test_freshness_gate_has_isolated_failing_controls(change: str, reason: str) -> None:
+    oid = "a" * 40
+    values: dict[str, object] = {
+        "remote_oid": oid,
+        "local_oid": oid,
+        "immutable": True,
+        "evidence": "src/cache.py:19",
+        "fixing_evidence": "present",
+    }
+    assert _classify_freshness(**values) == Decision("READY", None, None)  # type: ignore[arg-type]
+    if change == "remote_failed":
+        values["remote_oid"] = None
+    elif change == "mismatch":
+        values["local_oid"] = "b" * 40
+    elif change == "mutable":
+        values["immutable"] = False
+    elif change == "missing_evidence":
+        values["evidence"] = None
+    elif change == "weak_fix":
+        values["fixing_evidence"] = "weak"
+    else:
+        values["fixing_evidence"] = "conflicting"
+    blocked = _classify_freshness(**values)  # type: ignore[arg-type]
+    assert (blocked.status, blocked.reason, blocked.action) == ("HOLD", reason, None)
+
+
+_READ_ONLY_GH = r"""#!/usr/bin/env python3
+import json
+import os
+import sys
+from pathlib import Path
+
+root = Path(os.environ["FIRST_TARGET_FAKE_GH"])
+args = sys.argv[1:]
+remote = root / "remote.json"
+before = remote.read_bytes()
+allowed = False
+if args[:2] == ["search", "issues"]:
+    required = {"--repo", "--state", "--json", "--"}
+    allowed = required.issubset(args) and args[args.index("--state") + 1] in {"open", "closed"}
+    allowed = allowed and args[args.index("--repo") + 1] == "example-org/example-repo"
+    allowed = allowed and args[args.index("--json") + 1] == "number,url,title,isPullRequest"
+elif args[:3] == ["api", "--method", "GET"]:
+    allowed = len(args) == 4 and args[3].startswith("repos/example-org/example-repo/")
+if not allowed:
+    assert remote.read_bytes() == before
+    raise SystemExit(64)
+with (root / "calls.jsonl").open("a", encoding="utf-8") as stream:
+    stream.write(json.dumps(args) + "\n")
+print("[]")
+"""
+
+
+def _read_only_gh(tmp_path: Path) -> tuple[Path, dict[str, str]]:
+    root = tmp_path / "read-only-gh"
+    root.mkdir()
+    executable = root / "gh"
+    executable.write_text(_READ_ONLY_GH, encoding="utf-8")
+    executable.chmod(0o700)
+    (root / "remote.json").write_text('{"effects":[]}', encoding="utf-8")
+    (root / "calls.jsonl").write_text("", encoding="utf-8")
+    env = {
+        **os.environ,
+        "FIRST_TARGET_FAKE_GH": str(root),
+        "PATH": os.pathsep.join((str(root), os.environ.get("PATH", ""))),
+        "GH_PROMPT_DISABLED": "1",
+    }
+    for token in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"):
+        env.pop(token, None)
+    return root, env
+
+
+def _fake_gh(root: Path, env: Mapping[str, str], *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [str(root / "gh"), *args],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=5,
+    )
+
+
+def _search_session(
+    root: Path, env: Mapping[str, str], identifiers: Sequence[str], states: Sequence[str]
+) -> Decision:
+    if any("/" in value or "private passage" in value.lower() for value in identifiers):
+        return _hold("private_identifier")
+    for state in states:
+        result = _fake_gh(
+            root,
+            env,
+            "search",
+            "issues",
+            "--repo",
+            UPSTREAM,
+            "--state",
+            state,
+            "--json",
+            "number,url,title,isPullRequest",
+            "--",
+            f"is:issue {' '.join(identifiers)}",
         )
+        if result.returncode != 0:
+            return _hold("upstream_search_unavailable")
+    if set(states) != {"open", "closed"}:
+        return _hold("upstream_search_unavailable")
+    return Decision("READY", None, None)
 
 
-if __name__ == "__main__":
-    unittest.main()
+def test_read_allowlist_accepts_only_complete_reads(tmp_path: Path) -> None:
+    root, env = _read_only_gh(tmp_path)
+    before = (root / "remote.json").read_bytes()
+    assert (
+        _search_session(root, env, ["cache", "resolve-model"], ["open", "closed"]).status == "READY"
+    )
+    get = _fake_gh(root, env, "api", "--method", "GET", f"repos/{UPSTREAM}/issues/12")
+    assert get.returncode == 0
+    assert (root / "remote.json").read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("issue", "create", "--repo", UPSTREAM),
+        ("issue", "comment", "12", "--repo", UPSTREAM),
+        ("api", "--method", "POST", f"repos/{UPSTREAM}/issues"),
+        ("search", "issues", "--repo", UPSTREAM, "--json", "number,url,title,isPullRequest"),
+    ],
+)
+def test_read_allowlist_rejects_write_or_incomplete_shapes(
+    tmp_path: Path, args: tuple[str, ...]
+) -> None:
+    root, env = _read_only_gh(tmp_path)
+    before = (root / "remote.json").read_bytes()
+    assert _fake_gh(root, env, *args).returncode == 64
+    assert (root / "remote.json").read_bytes() == before
+
+
+def test_read_allowlist_rejects_one_state_and_private_input(tmp_path: Path) -> None:
+    root, env = _read_only_gh(tmp_path)
+    assert _search_session(root, env, ["cache"], ["open"]) == _hold("upstream_search_unavailable")
+    calls_before = (root / "calls.jsonl").read_bytes()
+    assert _search_session(root, env, [PRIVATE_PASSAGE], ["open", "closed"]) == _hold(
+        "private_identifier"
+    )
+    assert (root / "calls.jsonl").read_bytes() == calls_before
+    assert PRIVATE_PASSAGE.encode() not in calls_before
+    assert json.loads((root / "remote.json").read_bytes()) == {"effects": []}
+
+
+@pytest.mark.parametrize(
+    ("case", "reason"),
+    [
+        ("failed", "upstream_search_unavailable"),
+        ("uncertain", "upstream_search_unavailable"),
+        ("pull_request_only", "upstream_search_unavailable"),
+        ("conflicting", "upstream_search_unavailable"),
+        ("unclassified", "unclassified"),
+    ],
+)
+def test_search_failures_and_unknowns_hold(case: str, reason: str) -> None:
+    open_search = SearchObservation(True)
+    closed_search = SearchObservation(True)
+    verdict = "new-upstream-bug"
+    if case in {"failed", "uncertain"}:
+        open_search = SearchObservation(False)
+    elif case == "pull_request_only":
+        open_search = SearchObservation(True, ({"isPullRequest": True},))
+    elif case == "conflicting":
+        open_search = SearchObservation(
+            True, ({"isPullRequest": False, "exact": True, "state": "open"},)
+        )
+        closed_search = SearchObservation(
+            True, ({"isPullRequest": False, "exact": True, "state": "closed"},)
+        )
+    else:
+        verdict = "unclassified"
+    decision = _classify_search(
+        code_verdict=verdict,
+        open_search=open_search,
+        closed_search=closed_search,
+    )
+    assert decision == _hold(reason)
+    assert decision.action not in EXECUTABLE_ACTIONS
+
+
+def test_search_exact_mapping_and_confirmed_absence() -> None:
+    empty = SearchObservation(True)
+    created = _classify_search(
+        code_verdict="new-upstream-enhancement", open_search=empty, closed_search=empty
+    )
+    assert created.action == "CREATE_NEW"
+    linked = _classify_search(
+        code_verdict="new-upstream-bug",
+        open_search=empty,
+        closed_search=SearchObservation(
+            True, ({"isPullRequest": False, "exact": True, "state": "closed"},)
+        ),
+    )
+    assert linked.action == "LINK_ONLY"
+
+
+def _safe_snapshot(approval: _Approval, fake: Path) -> tuple[object, ...]:
+    directory = tuple(
+        sorted(
+            (
+                path.name,
+                path.stat().st_mode,
+                path.stat().st_size,
+                hashlib.sha256(path.read_bytes()).hexdigest(),
+            )
+            for path in approval.log.parent.iterdir()
+            if path.is_file()
+        )
+    )
+    return (
+        approval.log.read_bytes(),
+        directory,
+        (fake / "remote.json").read_bytes(),
+        (fake / "comments.json").read_bytes(),
+        (fake / "fork-created.json").read_bytes()
+        if (fake / "fork-created.json").exists()
+        else None,
+    )
+
+
+def _effect_snapshot(approval: _Approval, fake: Path) -> tuple[object, ...]:
+    """Exclude deliberately varied approval/payload inputs from effect evidence."""
+    return (
+        approval.log.read_bytes(),
+        tuple(sorted(path.name for path in approval.log.parent.iterdir())),
+        (fake / "remote.json").read_bytes(),
+        (fake / "comments.json").read_bytes(),
+        (fake / "fork-created.json").read_bytes()
+        if (fake / "fork-created.json").exists()
+        else None,
+    )
+
+
+def test_preview_runs_normal_entry_points_without_mutation(
+    fork_approval: _Approval, fork_gh: Path
+) -> None:
+    producer = _producer_case(fork_approval, fork_gh)
+    cluster = _producer_cli(producer, "cluster")
+    assert cluster.returncode == 0, cluster.stderr
+    payload = _producer_draft(producer)
+    pii = _producer_cli(producer, "pii-check", str(payload))
+    assert pii.returncode == 0, pii.stderr
+    assert json.loads(pii.stdout)["findings"] == []
+    mirrors = _producer_cli(producer, "check-fork-mirrors", "--upstream-numbers", "12,35")
+    assert mirrors.returncode == 0, mirrors.stderr
+    mirror_report = json.loads(mirrors.stdout)
+    assert _classify_mirror(mirror_report, 12).action == "REUSE"
+    assert _classify_mirror(mirror_report, 35).action == "CONFIRMED_ABSENCE"
+
+    before = _safe_snapshot(producer, fork_gh)
+    preview = _producer_cli(producer, "execute", "--plan", str(producer.path))
+    rows = _rows(preview)
+    assert json.loads(preview.stdout)["dry_run"] is True
+    assert rows and all(row["outcome"] == "planned" for row in rows)
+    assert _safe_snapshot(producer, fork_gh) == before
+    assert _posts(fork_gh) == []
+
+
+@pytest.mark.parametrize("fault", ["ambiguous", "incomplete", "failed"])
+def test_mirror_discovery_never_turns_failure_into_absence(
+    fork_approval: _Approval, fork_gh: Path, fault: str
+) -> None:
+    producer = _producer_case(fork_approval, fork_gh)
+    reference = _url(UPSTREAM, 12)
+    if fault == "ambiguous":
+        _fork_pages(fork_gh, [_mirror(70, body=reference)], [_mirror(71, body=reference)])
+    elif fault == "incomplete":
+        _fork_pages(fork_gh, [_mirror(70, body=reference)], {})
+    else:
+        _fork_pages(fork_gh, [_mirror(70, body=reference)], fail=True)
+    result = _producer_cli(producer, "check-fork-mirrors", "--upstream-numbers", "12")
+    report = json.loads(result.stdout)
+    decision = _classify_mirror(report, 12)
+    assert decision.status == "HOLD"
+    assert decision.action is None
+    assert report.get("missing") != [12]
+    assert _posts(fork_gh) == []
+
+
+def test_pii_blocks_presentation_and_executor_without_echo(
+    fork_approval: _Approval, fork_gh: Path
+) -> None:
+    producer = _producer_case(fork_approval, fork_gh)
+    private = "/home/synthetic-private-user/incidents.md"
+    payload = _producer_draft(producer, extra=f"\n{private}")
+    before = _effect_snapshot(producer, fork_gh)
+    presentation = _producer_cli(producer, "pii-check", str(payload))
+    assert presentation.returncode == 2
+    assert json.loads(presentation.stdout)["passed"] is False
+    assert private not in presentation.stdout + presentation.stderr
+
+    clusters = cast(list[dict[str, object]], producer.document["clusters"])
+    clusters[0]["draft_body"] = cast(str, clusters[0]["draft_body"]) + f"\n{private}"
+    _producer_seal(producer)
+    denied = _producer_cli(producer, "execute", "--plan", str(producer.path), "--write")
+    assert denied.returncode == 2
+    assert private not in denied.stdout + denied.stderr
+    assert _effect_snapshot(producer, fork_gh) == before
+    assert _posts(fork_gh) == []
+
+
+def _mutate_approval(document: dict[str, object], field: str) -> None:
+    clusters = cast(list[dict[str, object]], document["clusters"])
+    if field == "payload":
+        clusters[0]["draft_title"] = "Changed after sealing"
+    elif field == "repository":
+        document["upstream_repo"] = "other-org/other-repo"
+    elif field == "status_label":
+        document["status_label"] = "Changed"
+    elif field == "selected_anchor":
+        anchors = cast(list[dict[str, object]], clusters[0]["entry_anchors"])
+        anchors[0]["anchor"] = "2026-01-01:deadbeef"
+    else:
+        anchors = cast(list[dict[str, object]], clusters[0]["entry_anchors"])
+        anchors[0]["expected_status_raw"] = "changed"
+
+
+@pytest.mark.parametrize(
+    "field", ["payload", "repository", "status_label", "selected_anchor", "expected_status"]
+)
+def test_approval_drift_requires_reapproval_before_effects(
+    fork_approval: _Approval, fork_gh: Path, field: str
+) -> None:
+    producer = _producer_case(fork_approval, fork_gh)
+    before = _effect_snapshot(producer, fork_gh)
+    _mutate_approval(producer.document, field)
+    producer.path.write_text(json.dumps(producer.document), encoding="utf-8")
+    denied = _producer_cli(producer, "execute", "--plan", str(producer.path), "--write")
+    assert denied.returncode == 2
+    assert _effect_snapshot(producer, fork_gh) == before
+    assert _posts(fork_gh) == []
+
+
+def test_write_boundary_control_mutates_fake_state_only(
+    fork_approval: _Approval, fork_gh: Path, tmp_path: Path
+) -> None:
+    producer = _producer_case(fork_approval, fork_gh)
+    profile = json.loads(producer.profile.read_bytes())
+    assert producer.log.is_relative_to(tmp_path)
+    assert Path(cast(str, profile["local_checkout"])).is_relative_to(tmp_path)
+    assert profile["upstream_repo"] == UPSTREAM
+    assert profile["fork_repo"] == FORK
+    assert shutil.which("gh") == str(fork_gh / "gh")
+    serialized = json.dumps(producer.document).lower()
+    assert "gsd-core" not in serialized
+
+    before = _safe_snapshot(producer, fork_gh)
+    applied = _producer_cli(producer, "execute", "--plan", str(producer.path), "--write")
+    rows = _rows(applied)
+    assert rows and all(row["outcome"] == "completed" for row in rows)
+    assert _safe_snapshot(producer, fork_gh) != before
+    assert _posts(fork_gh)
+
+
+def _report_value(text: str, key: str) -> str | None:
+    match = re.search(rf"(?mi)^\s*(?:-\s*)?{re.escape(key)}:\s*(\S.*?)\s*$", text)
+    return match.group(1) if match else None
+
+
+def _validate_report(text: str) -> tuple[bool, str]:
+    lowered = text.lower()
+    if any(value in lowered for value in _FORBIDDEN_REPORT_TEXT):
+        return False, "private_content"
+    if any(value in lowered for value in _WRITE_SHAPES):
+        return False, "write_command"
+    required = {
+        "base_resolution_status": "complete",
+        "remote_local_oid_equal": "true",
+        "open_search_status": "complete",
+        "closed_search_status": "complete",
+        "pii_passed": "true",
+        "pii_findings": "0",
+        "mirror_inventory_status": "complete",
+        "log_bytes_equal": "true",
+        "directory_entries_equal": "true",
+        "command_allowlist_passed": "true",
+        "validation_status": "PASS",
+        "write_disposition": "HOLD(no_operator_selection)",
+    }
+    for key, expected in required.items():
+        if _report_value(text, key) != expected:
+            return False, f"invalid_{key}"
+    pinned = _report_value(text, "pinned_oid")
+    if pinned is None or _OID.fullmatch(pinned) is None:
+        return False, "invalid_pinned_oid"
+    rows = re.findall(
+        r"(?mi)^\|\s*(\d+)\s*\|\s*(unique|confirmed_absence|ambiguous|unavailable)\s*\|",
+        text,
+    )
+    if sorted(int(number) for number, _ in rows) != list(range(1, 11)):
+        return False, "incomplete_mirror_ids"
+    if not re.search(r"(?mi)^\|\s*gh search issues\s*\|\s*state=open\s*\|\s*0\s*\|", text):
+        return False, "missing_open_command"
+    if not re.search(r"(?mi)^\|\s*gh search issues\s*\|\s*state=closed\s*\|\s*0\s*\|", text):
+        return False, "missing_closed_command"
+    if not re.search(r"(?mi)^\|\s*gh api\s*\|\s*method=GET\s*\|\s*0\s*\|", text):
+        return False, "missing_get_command"
+    preview = _report_value(text, "preview_status")
+    if preview not in {"not_run_no_selection", "complete"}:
+        return False, "invalid_preview_status"
+    if preview == "complete" and (
+        _report_value(text, "sealed_selection") != "true"
+        or _report_value(text, "preview_receipt") != "present"
+    ):
+        return False, "unbound_preview"
+    return True, "ok"
+
+
+def _clean_report() -> str:
+    mirrors = "\n".join(
+        f"| {number} | {'unique' if number == 2 else 'confirmed_absence'} | public-only |"
+        for number in range(1, 11)
+    )
+    return f"""# First-target validation
+
+- pinned_oid: {"a" * 40}
+- base_resolution_status: complete
+- remote_local_oid_equal: true
+- open_search_status: complete
+- closed_search_status: complete
+- pii_passed: true
+- pii_findings: 0
+- mirror_inventory_status: complete
+- log_bytes_equal: true
+- directory_entries_equal: true
+- command_allowlist_passed: true
+- validation_status: PASS
+- write_disposition: HOLD(no_operator_selection)
+- preview_status: not_run_no_selection
+
+| upstream_id | classification | public_target |
+| --- | --- | --- |
+{mirrors}
+
+| family | shape | exit |
+| --- | --- | ---: |
+| gh search issues | state=open | 0 |
+| gh search issues | state=closed | 0 |
+| gh api | method=GET | 0 |
+| incedental check-fork-mirrors | GET-only | 0 |
+"""
+
+
+def test_sanitized_report_accepts_read_only_pass_with_hold() -> None:
+    report_path = os.environ.get("INCEDENTAL_FIRST_TARGET_REPORT")
+    text = Path(report_path).read_text(encoding="utf-8") if report_path else _clean_report()
+    assert _validate_report(text) == (True, "ok")
+
+
+@pytest.mark.parametrize(
+    ("mutation", "reason"),
+    [
+        (lambda text: text + "\n/home/synthetic-user/private\n", "private_content"),
+        (
+            lambda text: text.replace("open_search_status: complete\n", ""),
+            "invalid_open_search_status",
+        ),
+        (lambda text: re.sub(r"(?m)^\| 10 \|.*\n", "", text), "incomplete_mirror_ids"),
+        (
+            lambda text: text.replace("log_bytes_equal: true", "log_bytes_equal: false"),
+            "invalid_log_bytes_equal",
+        ),
+        (lambda text: text + "\n| gh api | method=POST | 0 |\n", "write_command"),
+        (
+            lambda text: text.replace("validation_status: PASS", "validation_status: BLOCKED"),
+            "invalid_validation_status",
+        ),
+    ],
+)
+def test_sanitized_report_rejects_isolated_mutations(
+    mutation: Callable[[str], str], reason: str
+) -> None:
+    assert _validate_report(mutation(_clean_report())) == (False, reason)
+
+
+def test_live_command_ledger_and_preview_claims_fail_closed() -> None:
+    write_ledger = _clean_report() + "\n| incedental execute --write | selected | 0 |\n"
+    assert _validate_report(write_ledger) == (False, "write_command")
+    unbound_preview = _clean_report().replace(
+        "preview_status: not_run_no_selection", "preview_status: complete"
+    )
+    assert _validate_report(unbound_preview) == (False, "unbound_preview")
+    bound_preview = unbound_preview + "\n- sealed_selection: true\n- preview_receipt: present\n"
+    assert _validate_report(bound_preview) == (True, "ok")
