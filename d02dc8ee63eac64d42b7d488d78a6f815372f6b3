@@ -1,0 +1,4 @@
+external-code-review: 2026-12-12T11:33:16Z
+lanes: claude, pi
+report: .planning/reviews/phase-06-external/SUMMARY.md
+status: findings_open
