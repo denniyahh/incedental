@@ -1,0 +1,6 @@
+external-code-review: 2026-12-12T13:10:15Z
+lanes: claude
+model: claude-fable-5-2
+effort: medium
+report: .planning/reviews/phase-06-fable/SUMMARY.md
+status: findings_open
