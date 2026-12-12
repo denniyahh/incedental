@@ -4,36 +4,36 @@ verified: 2026-12-12T13:45:07Z
 status: passed
 score: 28/28 must-haves verified
 covered_files:
-  - .planning/phases/05-github-cli-wrapper-plan-executor-unified-cli/05-01-PLAN.md
-  - .planning/phases/05-github-cli-wrapper-plan-executor-unified-cli/05-01-SUMMARY.md
-  - .planning/phases/05-github-cli-wrapper-plan-executor-unified-cli/05-02-PLAN.md
-  - .planning/phases/05-github-cli-wrapper-plan-executor-unified-cli/05-02-SUMMARY.md
-  - .planning/phases/05-github-cli-wrapper-plan-executor-unified-cli/05-03-PLAN.md
-  - .planning/phases/05-github-cli-wrapper-plan-executor-unified-cli/05-03-SUMMARY.md
-  - docs/SPEC.md
-  - pyproject.toml
-  - src/incedental/__main__.py
-  - src/incedental/cli.py
-  - src/incedental/config.py
-  - src/incedental/execution_plan.py
-  - src/incedental/executor.py
-  - src/incedental/github.py
-  - src/incedental/journal.py
-  - src/incedental/parser.py
-  - src/incedental/pii.py
-  - tests/conftest.py
-  - tests/fixtures/approved-plan.json
-  - tests/test_apply_status.py
-  - tests/test_atomic_write.py
-  - tests/test_cli.py
-  - tests/test_execute.py
-  - tests/test_execute_fork.py
-  - tests/test_execute_remote.py
-  - tests/test_fork_mirrors.py
-  - tests/test_pii.py
-  - tests/test_write_guards.py
-  - uv.lock
-covered_digest: "v4:sha256:80c3d0ccbca491ab725b25dedcce7ab2eb6b32dd6ebf411f22cae5855aacacc9"
+  - ".planning/milestones/v1.0-phases/05-github-cli-wrapper-plan-executor-unified-cli/05-01-PLAN.md"
+  - ".planning/milestones/v1.0-phases/05-github-cli-wrapper-plan-executor-unified-cli/05-01-SUMMARY.md"
+  - ".planning/milestones/v1.0-phases/05-github-cli-wrapper-plan-executor-unified-cli/05-02-PLAN.md"
+  - ".planning/milestones/v1.0-phases/05-github-cli-wrapper-plan-executor-unified-cli/05-02-SUMMARY.md"
+  - ".planning/milestones/v1.0-phases/05-github-cli-wrapper-plan-executor-unified-cli/05-03-PLAN.md"
+  - ".planning/milestones/v1.0-phases/05-github-cli-wrapper-plan-executor-unified-cli/05-03-SUMMARY.md"
+  - "docs/SPEC.md"
+  - "pyproject.toml"
+  - "src/incedental/__main__.py"
+  - "src/incedental/cli.py"
+  - "src/incedental/config.py"
+  - "src/incedental/execution_plan.py"
+  - "src/incedental/executor.py"
+  - "src/incedental/github.py"
+  - "src/incedental/journal.py"
+  - "src/incedental/parser.py"
+  - "src/incedental/pii.py"
+  - "tests/conftest.py"
+  - "tests/fixtures/approved-plan.json"
+  - "tests/test_apply_status.py"
+  - "tests/test_atomic_write.py"
+  - "tests/test_cli.py"
+  - "tests/test_execute.py"
+  - "tests/test_execute_fork.py"
+  - "tests/test_execute_remote.py"
+  - "tests/test_fork_mirrors.py"
+  - "tests/test_pii.py"
+  - "tests/test_write_guards.py"
+  - "uv.lock"
+covered_digest: "v4:sha256:04905f39b738266bd0359c8eccc45cf5a4589e07fc3088e7476b18fa93aac804"
 behavior_unverified: 0
 overrides_applied: 0
 decision_coverage:

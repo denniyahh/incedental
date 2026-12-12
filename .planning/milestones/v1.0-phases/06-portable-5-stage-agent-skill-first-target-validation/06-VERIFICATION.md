@@ -4,51 +4,51 @@ verified: 2026-12-12T13:40:52Z
 status: passed
 score: 18/18 must-haves verified
 covered_files:
-  - .planning/phases/06-portable-5-stage-agent-skill-first-target-validation/06-01-PLAN.md
-  - .planning/phases/06-portable-5-stage-agent-skill-first-target-validation/06-01-SUMMARY.md
-  - .planning/phases/06-portable-5-stage-agent-skill-first-target-validation/06-02-PLAN.md
-  - .planning/phases/06-portable-5-stage-agent-skill-first-target-validation/06-02-SUMMARY.md
-  - .planning/phases/06-portable-5-stage-agent-skill-first-target-validation/06-03-PLAN.md
-  - .planning/phases/06-portable-5-stage-agent-skill-first-target-validation/06-03-SUMMARY.md
-  - .planning/phases/06-portable-5-stage-agent-skill-first-target-validation/06-CONTEXT.md
-  - .planning/phases/06-portable-5-stage-agent-skill-first-target-validation/06-FIRST-TARGET-VALIDATION.md
-  - .planning/phases/06-portable-5-stage-agent-skill-first-target-validation/06-RE-REVIEW.md
-  - .planning/phases/06-portable-5-stage-agent-skill-first-target-validation/06-REVIEW-FIX.md
-  - .planning/phases/06-portable-5-stage-agent-skill-first-target-validation/06-REVIEW.md
-  - .planning/phases/06-portable-5-stage-agent-skill-first-target-validation/06-SECURITY.md
-  - .planning/phases/06-portable-5-stage-agent-skill-first-target-validation/06-VALIDATION.md
-  - .planning/reviews/phase-06-external/GAP-FIX.md
-  - .planning/reviews/phase-06-external/SUMMARY.md
-  - .planning/reviews/phase-06-external/claude.md
-  - .planning/reviews/phase-06-external/deepseek.md
-  - .planning/reviews/phase-06-fable/GAP-FIX.md
-  - .planning/reviews/phase-06-fable/SUMMARY.md
-  - .planning/reviews/phase-06-fable/claude-fable.md
-  - docs/SPEC.md
-  - profiles/gsd-core.example.json
-  - pyproject.toml
-  - skills/incident-triage/SKILL.md
-  - src/incedental/__main__.py
-  - src/incedental/cli.py
-  - src/incedental/config.py
-  - src/incedental/execution_plan.py
-  - src/incedental/executor.py
-  - src/incedental/github.py
-  - src/incedental/journal.py
-  - src/incedental/parser.py
-  - src/incedental/pii.py
-  - tests/conftest.py
-  - tests/fixtures/approved-plan.json
-  - tests/test_execute.py
-  - tests/test_execute_fork.py
-  - tests/test_execute_remote.py
-  - tests/test_first_target_validation.py
-  - tests/test_fork_mirrors.py
-  - tests/test_gsd_core_profile.py
-  - tests/test_pii.py
-  - tests/test_skill_contract.py
-  - uv.lock
-covered_digest: "v4:sha256:4fc943359377a88910c8f11d1220ca7f9bcfaf8163e10c1071bf57efb01c499f"
+  - ".planning/milestones/v1.0-phases/06-portable-5-stage-agent-skill-first-target-validation/06-01-PLAN.md"
+  - ".planning/milestones/v1.0-phases/06-portable-5-stage-agent-skill-first-target-validation/06-01-SUMMARY.md"
+  - ".planning/milestones/v1.0-phases/06-portable-5-stage-agent-skill-first-target-validation/06-02-PLAN.md"
+  - ".planning/milestones/v1.0-phases/06-portable-5-stage-agent-skill-first-target-validation/06-02-SUMMARY.md"
+  - ".planning/milestones/v1.0-phases/06-portable-5-stage-agent-skill-first-target-validation/06-03-PLAN.md"
+  - ".planning/milestones/v1.0-phases/06-portable-5-stage-agent-skill-first-target-validation/06-03-SUMMARY.md"
+  - ".planning/milestones/v1.0-phases/06-portable-5-stage-agent-skill-first-target-validation/06-CONTEXT.md"
+  - ".planning/milestones/v1.0-phases/06-portable-5-stage-agent-skill-first-target-validation/06-FIRST-TARGET-VALIDATION.md"
+  - ".planning/milestones/v1.0-phases/06-portable-5-stage-agent-skill-first-target-validation/06-RE-REVIEW.md"
+  - ".planning/milestones/v1.0-phases/06-portable-5-stage-agent-skill-first-target-validation/06-REVIEW-FIX.md"
+  - ".planning/milestones/v1.0-phases/06-portable-5-stage-agent-skill-first-target-validation/06-REVIEW.md"
+  - ".planning/milestones/v1.0-phases/06-portable-5-stage-agent-skill-first-target-validation/06-SECURITY.md"
+  - ".planning/milestones/v1.0-phases/06-portable-5-stage-agent-skill-first-target-validation/06-VALIDATION.md"
+  - ".planning/reviews/phase-06-external/GAP-FIX.md"
+  - ".planning/reviews/phase-06-external/SUMMARY.md"
+  - ".planning/reviews/phase-06-external/claude.md"
+  - ".planning/reviews/phase-06-external/deepseek.md"
+  - ".planning/reviews/phase-06-fable/GAP-FIX.md"
+  - ".planning/reviews/phase-06-fable/SUMMARY.md"
+  - ".planning/reviews/phase-06-fable/claude-fable.md"
+  - "docs/SPEC.md"
+  - "profiles/gsd-core.example.json"
+  - "pyproject.toml"
+  - "skills/incident-triage/SKILL.md"
+  - "src/incedental/__main__.py"
+  - "src/incedental/cli.py"
+  - "src/incedental/config.py"
+  - "src/incedental/execution_plan.py"
+  - "src/incedental/executor.py"
+  - "src/incedental/github.py"
+  - "src/incedental/journal.py"
+  - "src/incedental/parser.py"
+  - "src/incedental/pii.py"
+  - "tests/conftest.py"
+  - "tests/fixtures/approved-plan.json"
+  - "tests/test_execute.py"
+  - "tests/test_execute_fork.py"
+  - "tests/test_execute_remote.py"
+  - "tests/test_first_target_validation.py"
+  - "tests/test_fork_mirrors.py"
+  - "tests/test_gsd_core_profile.py"
+  - "tests/test_pii.py"
+  - "tests/test_skill_contract.py"
+  - "uv.lock"
+covered_digest: "v4:sha256:1ed42477094352ab536272a9344bafbdc6410b75adc845a22cdebd76fb588c90"
 behavior_unverified: 0
 overrides_applied: 0
 decision_coverage:

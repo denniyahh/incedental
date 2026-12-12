@@ -23,7 +23,7 @@ Turn noisy, append-only incident logs into verified, deduplicated, PII-free upst
 
 ### Active
 
-All current roadmap requirements have been verified.
+Incedental v1.0 is archived with all 19 milestone requirements verified. The next milestone has no active requirements yet.
 
 ### Out of Scope
 
@@ -34,7 +34,7 @@ All current roadmap requirements have been verified.
 ## Context
 
 - Full design, profile schema, CLI interface, and suggested build order are documented in `docs/SPEC.md`.
-- The first real-world target is `open-gsd/gsd-core` at `upstream/next` with personal fork `denniyahh/gsd-core`. The Phase 06 revalidation parsed 232 incident entries, identified 168 open unlinked clusters, and verified all ten baseline fork mirrors. [Live validation ledger](phases/06-portable-5-stage-agent-skill-first-target-validation/06-FIRST-TARGET-VALIDATION.md)
+- The first real-world target is `open-gsd/gsd-core` at `upstream/next` with personal fork `denniyahh/gsd-core`. The Phase 06 revalidation parsed 232 incident entries, identified 168 open unlinked clusters, and verified all ten baseline fork mirrors. [Live validation ledger](milestones/v1.0-phases/06-portable-5-stage-agent-skill-first-target-validation/06-FIRST-TARGET-VALIDATION.md)
 - Host environment has Python 3.15.2 and `uv` 0.13.10 installed on immutable Fedora Kinoite.
 
 ## Constraints
@@ -83,4 +83,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-12-12 after Phase 06*
+*Last updated: 2026-12-12 after archiving milestone v1.0*

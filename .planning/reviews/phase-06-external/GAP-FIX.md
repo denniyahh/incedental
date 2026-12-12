@@ -25,4 +25,4 @@ The offline fixture remains available for contract testing. It cannot substitute
 - The 95-test focus run accepted the refreshed live ledger with 26 passing subtests. The live run separately recorded 37 profile-aware report tests passing and zero findings for the exact payload and report. The skill and runtime content at observed `cd5ca80` match `82a7017`.
 - Ruff, formatting, strict mypy and Git diff checks passed. Graphify refreshed the local structural index.
 
-[Original external review](SUMMARY.md) · [Refreshed live ledger](../../phases/06-portable-5-stage-agent-skill-first-target-validation/06-FIRST-TARGET-VALIDATION.md)
+[Original external review](SUMMARY.md) · [Refreshed live ledger](../../milestones/v1.0-phases/06-portable-5-stage-agent-skill-first-target-validation/06-FIRST-TARGET-VALIDATION.md)

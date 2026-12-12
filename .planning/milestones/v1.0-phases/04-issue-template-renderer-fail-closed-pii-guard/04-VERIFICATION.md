@@ -4,31 +4,31 @@ verified: 2026-12-11T22:24:11Z
 status: passed
 score: 11/11 must-haves verified
 covered_files:
-  - .planning/phases/04-issue-template-renderer-fail-closed-pii-guard/04-01-PLAN.md
-  - .planning/phases/04-issue-template-renderer-fail-closed-pii-guard/04-01-SUMMARY.md
-  - .planning/phases/04-issue-template-renderer-fail-closed-pii-guard/04-02-PLAN.md
-  - .planning/phases/04-issue-template-renderer-fail-closed-pii-guard/04-02-SUMMARY.md
-  - .planning/phases/04-issue-template-renderer-fail-closed-pii-guard/04-03-PLAN.md
-  - .planning/phases/04-issue-template-renderer-fail-closed-pii-guard/04-03-SUMMARY.md
-  - .planning/phases/04-issue-template-renderer-fail-closed-pii-guard/04-04-PLAN.md
-  - .planning/phases/04-issue-template-renderer-fail-closed-pii-guard/04-04-SUMMARY.md
-  - .planning/phases/04-issue-template-renderer-fail-closed-pii-guard/04-CONTEXT.md
-  - .planning/phases/04-issue-template-renderer-fail-closed-pii-guard/04-REVIEW-DISPOSITION.md
-  - .planning/phases/04-issue-template-renderer-fail-closed-pii-guard/04-REVIEW.md
-  - pyproject.toml
-  - src/incedental/cli.py
-  - src/incedental/config.py
-  - src/incedental/parser.py
-  - src/incedental/pii.py
-  - src/incedental/template.py
-  - tests/test_atomic_write.py
-  - tests/test_cli.py
-  - tests/test_parser_entries.py
-  - tests/test_pii.py
-  - tests/test_template.py
-  - tests/test_write_guards.py
-  - uv.lock
-covered_digest: "v4:sha256:30c5f29455d626536f59a45627862f5beca19aae7b03b475c7276eaddfc29002"
+  - ".planning/milestones/v1.0-phases/04-issue-template-renderer-fail-closed-pii-guard/04-01-PLAN.md"
+  - ".planning/milestones/v1.0-phases/04-issue-template-renderer-fail-closed-pii-guard/04-01-SUMMARY.md"
+  - ".planning/milestones/v1.0-phases/04-issue-template-renderer-fail-closed-pii-guard/04-02-PLAN.md"
+  - ".planning/milestones/v1.0-phases/04-issue-template-renderer-fail-closed-pii-guard/04-02-SUMMARY.md"
+  - ".planning/milestones/v1.0-phases/04-issue-template-renderer-fail-closed-pii-guard/04-03-PLAN.md"
+  - ".planning/milestones/v1.0-phases/04-issue-template-renderer-fail-closed-pii-guard/04-03-SUMMARY.md"
+  - ".planning/milestones/v1.0-phases/04-issue-template-renderer-fail-closed-pii-guard/04-04-PLAN.md"
+  - ".planning/milestones/v1.0-phases/04-issue-template-renderer-fail-closed-pii-guard/04-04-SUMMARY.md"
+  - ".planning/milestones/v1.0-phases/04-issue-template-renderer-fail-closed-pii-guard/04-CONTEXT.md"
+  - ".planning/milestones/v1.0-phases/04-issue-template-renderer-fail-closed-pii-guard/04-REVIEW-DISPOSITION.md"
+  - ".planning/milestones/v1.0-phases/04-issue-template-renderer-fail-closed-pii-guard/04-REVIEW.md"
+  - "pyproject.toml"
+  - "src/incedental/cli.py"
+  - "src/incedental/config.py"
+  - "src/incedental/parser.py"
+  - "src/incedental/pii.py"
+  - "src/incedental/template.py"
+  - "tests/test_atomic_write.py"
+  - "tests/test_cli.py"
+  - "tests/test_parser_entries.py"
+  - "tests/test_pii.py"
+  - "tests/test_template.py"
+  - "tests/test_write_guards.py"
+  - "uv.lock"
+covered_digest: "v4:sha256:809540bd30bf31b94a90ec69739092488bc6acf1b01cece453fa8c6621e8c8f2"
 behavior_unverified: 0
 overrides_applied: 0
 re_verification:

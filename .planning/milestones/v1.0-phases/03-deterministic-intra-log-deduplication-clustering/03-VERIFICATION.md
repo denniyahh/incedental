@@ -3,8 +3,25 @@ phase: 03-deterministic-intra-log-deduplication-clustering
 verified: 2026-12-11T22:17:50Z
 status: passed
 score: 12/12 must-haves verified
-covered_files: [".planning/phases/03-deterministic-intra-log-deduplication-clustering/03-01-PLAN.md", ".planning/phases/03-deterministic-intra-log-deduplication-clustering/03-01-SUMMARY.md", ".planning/phases/03-deterministic-intra-log-deduplication-clustering/03-02-PLAN.md", ".planning/phases/03-deterministic-intra-log-deduplication-clustering/03-02-SUMMARY.md", ".planning/phases/03-deterministic-intra-log-deduplication-clustering/03-03-PLAN.md", ".planning/phases/03-deterministic-intra-log-deduplication-clustering/03-03-SUMMARY.md", "pyproject.toml", "src/incedental/__main__.py", "src/incedental/cli.py", "src/incedental/cluster.py", "src/incedental/config.py", "src/incedental/models.py", "src/incedental/parser.py", "tests/conftest.py", "tests/test_cli.py", "tests/test_cluster.py", "uv.lock"]
-covered_digest: "v4:sha256:ec5404534b74184dcbae85abfe7bc1515501d3a21e673127a664f21e7c1f82f1"
+covered_files:
+  - ".planning/milestones/v1.0-phases/03-deterministic-intra-log-deduplication-clustering/03-01-PLAN.md"
+  - ".planning/milestones/v1.0-phases/03-deterministic-intra-log-deduplication-clustering/03-01-SUMMARY.md"
+  - ".planning/milestones/v1.0-phases/03-deterministic-intra-log-deduplication-clustering/03-02-PLAN.md"
+  - ".planning/milestones/v1.0-phases/03-deterministic-intra-log-deduplication-clustering/03-02-SUMMARY.md"
+  - ".planning/milestones/v1.0-phases/03-deterministic-intra-log-deduplication-clustering/03-03-PLAN.md"
+  - ".planning/milestones/v1.0-phases/03-deterministic-intra-log-deduplication-clustering/03-03-SUMMARY.md"
+  - "pyproject.toml"
+  - "src/incedental/__main__.py"
+  - "src/incedental/cli.py"
+  - "src/incedental/cluster.py"
+  - "src/incedental/config.py"
+  - "src/incedental/models.py"
+  - "src/incedental/parser.py"
+  - "tests/conftest.py"
+  - "tests/test_cli.py"
+  - "tests/test_cluster.py"
+  - "uv.lock"
+covered_digest: "v4:sha256:99f74ddd78fc0fe7d50cc52c92132b6ea1d863a0dc96414298356675291103e9"
 behavior_unverified: 0
 overrides_applied: 0
 decision_coverage:

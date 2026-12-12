@@ -23,4 +23,4 @@ The live run used the exact signed skill and code at `b3b6cf4` and a disposable 
 - The full locked replay at signed `b3b6cf4` exited zero with 861 passes, four opt-in skips and 51 passing subtests. Its first run recorded one eight-second timeout in the unchanged surrogate fork-preflight test. The case passed in isolation before the full rerun.
 - The write-boundary and selected-preview tests run against local fixtures. The live run stopped before operator selection or execution.
 
-[Original Fable assessment](SUMMARY.md) · [Live validation](../../phases/06-portable-5-stage-agent-skill-first-target-validation/06-FIRST-TARGET-VALIDATION.md)
+[Original Fable assessment](SUMMARY.md) · [Live validation](../../milestones/v1.0-phases/06-portable-5-stage-agent-skill-first-target-validation/06-FIRST-TARGET-VALIDATION.md)

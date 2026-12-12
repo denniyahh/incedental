@@ -1,18 +1,18 @@
 ---
 gsd_state_version: "1.0"
-current_phase: 06
-status: completed
-stopped_at: Phase 06 complete — all phases complete
-last_updated: "2026-12-12T12:31:11.604Z"
+milestone: v1.0
+status: Awaiting next milestone
+stopped_at: Milestone v1.0 archived — awaiting next milestone
+last_updated: "2026-12-12T13:58:39.905Z"
 last_activity: 2026-12-12
-last_activity_desc: Phase 06 complete
-state_head: 20c16ae6ae095618d6b2155d71ffe27e96b4666c
+last_activity_desc: Milestone v1.0 completed and archived
+state_head: dfcd75d7342155c95083a1a01ccd018ddc3c9a61
 progress:
-  total_phases: 7
+  total_phases: 0
   completed_phases: 7
   total_plans: 34
   completed_plans: 34
-  percent: 100
+current_phase: null
 ---
 
 # Project State
@@ -22,16 +22,14 @@ progress:
 See: .planning/PROJECT.md (updated 2026-12-12)
 
 **Core value:** Turn noisy, append-only incident logs into verified, deduplicated, PII-free upstream GitHub issues and idempotent fork mirrors with zero accidental mutations or leaks.
-**Current focus:** All roadmap phases verified. The milestone is ready for closeout.
+**Current focus:** Planning the next milestone.
 
 ## Current Position
 
-Phase: 06
-Plan: 3 of 3 complete
-Status: All phases complete
-Last activity: 2026-12-12 — Phase 06 complete
-
-Progress: [██████████] 100% (7 of 7 phases complete)
+Phase: Milestone v1.0 complete
+Plan: —
+Status: Awaiting next milestone
+Last activity: 2026-12-12 — Milestone v1.0 completed and archived
 
 ## Performance Metrics
 
@@ -92,7 +90,7 @@ Recent decisions affecting current work:
 
 - [Phase 05] The producer seals the exact status label, selected anchors, destinations, and approved payloads. Unbound envelopes need a fresh approval and digest.
 - [Phase 05] The executor records GitHub intent before writes, verifies recovery identities, and checkpoints clusters in approved order.
-- [Phase 05] Live GitHub permissions and first-target validation are Phase 6 work. [Phase 05 verification](phases/05-github-cli-wrapper-plan-executor-unified-cli/05-VERIFICATION.md)
+- [Phase 05] Live GitHub permissions and first-target validation are Phase 6 work. [Phase 05 verification](milestones/v1.0-phases/05-github-cli-wrapper-plan-executor-unified-cli/05-VERIFICATION.md)
 
 - [Phase 04.1]: Use staged Gitleaks scanning and preserve existing Git hook configuration.
 - [Phase 04.1]: Advisory findings are successful only after complete lock coverage is verified. CI runs the wrapper with managed Python 3.15.2.
@@ -165,6 +163,10 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-12T12:31:10.026Z
-Stopped at: Phase 06 complete — all phases complete
+Last session: 2026-12-12T13:58:39.772Z
+Stopped at: Milestone v1.0 archived — awaiting next milestone
 Resume file: None
+
+## Operator Next Steps
+
+- Start the next milestone with $gsd-new-milestone
