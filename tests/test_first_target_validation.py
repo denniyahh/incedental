@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
@@ -24,13 +25,6 @@ UPSTREAM = "example-org/example-repo"
 EXECUTABLE_ACTIONS = {"CREATE_NEW", "ADD_EVIDENCE", "LINK_ONLY"}
 PRIVATE_PASSAGE = "synthetic private passage alpha"
 _OID = re.compile(r"[0-9a-f]{40}\Z")
-_WRITE_SHAPES = (
-    "issue create",
-    "issue comment",
-    "--method post",
-    "method=post",
-    "execute --write",
-)
 _FORBIDDEN_REPORT_TEXT = (
     "/home/",
     "/var/home/",
@@ -592,12 +586,96 @@ def _report_value(text: str, key: str) -> str | None:
     return match.group(1) if match else None
 
 
+_ALLOWED_COMMAND_ROWS = {
+    ("git clone", "public-read into restricted scratch", "0"),
+    ("incedental parse", "local-read", "0"),
+    ("incedental cluster", "local-read", "0"),
+    ("incedental render-template", "local-read", "0"),
+    ("incedental pii-check", "local-read", "0"),
+    ("gh auth status", "read", "0"),
+    ("gh api", "method=GET", "0"),
+    ("gh search issues", "state=open", "0"),
+    ("gh search issues", "state=closed", "0"),
+    ("incedental check-fork-mirrors", "GET-only", "0"),
+}
+
+
+def _markdown_rows(text: str) -> tuple[tuple[str, ...], ...]:
+    rows: list[tuple[str, ...]] = []
+    for line in text.splitlines():
+        if not line.lstrip().startswith("|"):
+            continue
+        cells = tuple(cell.strip() for cell in line.strip().strip("|").split("|"))
+        if not cells or all(re.fullmatch(r":?-+:?", cell) for cell in cells):
+            continue
+        rows.append(cells)
+    return tuple(rows)
+
+
+def _command_tokens(row: Sequence[str]) -> list[str]:
+    try:
+        return [token.lower() for token in shlex.split(" ".join(row[:2]))]
+    except ValueError:
+        return []
+
+
+def _is_write_command(row: Sequence[str]) -> bool:
+    tokens = _command_tokens(row)
+    if "--write" in tokens:
+        return True
+    if any(
+        tokens[index : index + 3] in (["gh", "issue", "create"], ["gh", "issue", "comment"])
+        for index in range(max(0, len(tokens) - 2))
+    ):
+        return True
+    for index in range(max(0, len(tokens) - 1)):
+        if tokens[index : index + 2] != ["gh", "api"]:
+            continue
+        tail = tokens[index + 2 :]
+        for position, token in enumerate(tail):
+            if token in {"-x", "--method"} and position + 1 < len(tail):
+                return tail[position + 1] != "get"
+            for prefix in ("-x=", "-x", "--method=", "method="):
+                if token.startswith(prefix) and token != prefix:
+                    return token.removeprefix(prefix) != "get"
+    return False
+
+
+def _validate_command_ledger(text: str) -> tuple[bool, str]:
+    section = re.search(
+        r"(?ms)^## Read command ledger\s*$\n(.*?)(?=^##\s|\Z)",
+        text,
+    )
+    if section is None:
+        return False, "missing_command_ledger"
+    ledger_rows = [
+        row for row in _markdown_rows(section.group(1)) if row[:3] != ("family", "shape", "exit")
+    ]
+    for row in _markdown_rows(text):
+        if _is_write_command(row):
+            return False, "write_command"
+        if (
+            row
+            and re.match(r"^(?:git|gh|incedental)\b", row[0], re.IGNORECASE)
+            and (len(row) < 3 or tuple(row[:3]) not in _ALLOWED_COMMAND_ROWS)
+        ):
+            return False, "unknown_command"
+    if not ledger_rows or any(
+        len(row) < 3 or tuple(row[:3]) not in _ALLOWED_COMMAND_ROWS for row in ledger_rows
+    ):
+        return False, "unknown_command"
+    if _report_value(text, "mutation-shaped command count") != "0":
+        return False, "invalid_mutation_command_count"
+    return True, "ok"
+
+
 def _validate_report(text: str) -> tuple[bool, str]:
     lowered = text.lower()
     if any(value in lowered for value in _FORBIDDEN_REPORT_TEXT):
         return False, "private_content"
-    if any(value in lowered for value in _WRITE_SHAPES):
-        return False, "write_command"
+    command_result = _validate_command_ledger(text)
+    if not command_result[0]:
+        return command_result
     required = {
         "base_resolution_status": "complete",
         "remote_local_oid_equal": "true",
@@ -662,9 +740,13 @@ def _clean_report() -> str:
 - write_disposition: HOLD(no_operator_selection)
 - preview_status: not_run_no_selection
 
+## Mirror inventory
+
 | fork_issue | classification | upstream_issue |
 | --- | --- | --- |
 {mirrors}
+
+## Read command ledger
 
 | family | shape | exit |
 | --- | --- | ---: |
@@ -672,6 +754,8 @@ def _clean_report() -> str:
 | gh search issues | state=closed | 0 |
 | gh api | method=GET | 0 |
 | incedental check-fork-mirrors | GET-only | 0 |
+
+- mutation-shaped command count: 0
 """
 
 
@@ -720,3 +804,26 @@ def test_live_command_ledger_and_preview_claims_fail_closed() -> None:
     assert _validate_report(unbound_preview) == (False, "unbound_preview")
     bound_preview = unbound_preview + "\n- sealed_selection: true\n- preview_receipt: present\n"
     assert _validate_report(bound_preview) == (True, "ok")
+
+
+@pytest.mark.parametrize(
+    ("row", "reason"),
+    [
+        (
+            '| incedental execute | incedental --config "$PROFILE" execute '
+            '--plan "$APPROVAL" --write | 0 |',
+            "write_command",
+        ),
+        ("| gh api | -X POST repos/example/issues | 0 |", "write_command"),
+        ("| gh api | -XPOST repos/example/issues | 0 |", "write_command"),
+        ("| gh api | --method POST repos/example/issues | 0 |", "write_command"),
+        ("| gh api | --method=POST repos/example/issues | 0 |", "write_command"),
+        ("| curl | public-read | 0 |", "unknown_command"),
+    ],
+)
+def test_command_ledger_rejects_write_aliases_and_unknown_rows(row: str, reason: str) -> None:
+    report = _clean_report().replace(
+        "- mutation-shaped command count: 0",
+        f"{row}\n\n- mutation-shaped command count: 0",
+    )
+    assert _validate_report(report) == (False, reason)
