@@ -2,6 +2,7 @@
 
 import json
 import re
+import shlex
 import unittest
 from pathlib import Path
 
@@ -24,7 +25,9 @@ SOURCE_VERDICTS = (
     "needs-human-repro",
 )
 UPSTREAM_ACTIONS = ("CREATE_NEW", "ADD_EVIDENCE", "LINK_ONLY")
+SEARCH_FIELDS = "number,url,title,state,isPullRequest"
 REQUIRED_COMMANDS = (
+    'incedental --config "$PROFILE" parse',
     'incedental --config "$PROFILE" cluster',
     'incedental --config "$PROFILE" render-template',
     'incedental --config "$PROFILE" pii-check "$PAYLOAD_ONLY"',
@@ -41,14 +44,13 @@ GUARDS = {
         "Accept only revision-relative `file:line` evidence or a fixing commit/PR whose fix "
         "is proven present at the pinned OID."
     ),
-    "open search": (
-        "Run a separate repository-scoped open search with `gh search issues --repo "
-        '"$UPSTREAM_REPO" --state open -- "is:issue $IDENTIFIERS"`.'
-    ),
-    "closed search": (
-        "Run a separate repository-scoped closed search with `gh search issues --repo "
-        '"$UPSTREAM_REPO" --state closed -- "is:issue $IDENTIFIERS"`.'
-    ),
+    "upstream remote match": "Require the remote's GitHub owner and repository to match",
+    "explicit fork choice": "Set `fork_repo` to the intended fork, or to `null` to skip mirroring.",
+    "search saturation": "Treat a result with 100 rows as saturated and incomplete.",
+    "refreshed issue state": "Reconcile the current state with a direct read of that exact issue.",
+    "deferred new mirror": "Record `pending_upstream_identity` for preview.",
+    "review exact payloads": "Have the operator inspect each exact screened payload",
+    "literal raw statuses": "Copy the matched `status_raw` verbatim into `expected_status_raw`.",
     "unavailable routes to HOLD": (
         "Route every failed, incomplete, uncertain, or conflicting lookup to "
         "`HOLD(upstream_search_unavailable)` and keep it out of executable selection."
@@ -94,6 +96,29 @@ def _between(text: str, start: str, end: str) -> str:
     return body
 
 
+def _assert_search_commands(text: str) -> None:
+    stage = _between(text, STAGES[2], STAGES[3])
+    commands = [shlex.split(command) for command in re.findall(r"gh search issues [^`\n]+", stage)]
+    assert commands == [
+        [
+            "gh",
+            "search",
+            "issues",
+            "--repo",
+            "$UPSTREAM_REPO",
+            "--state",
+            state,
+            "--limit",
+            "100",
+            "--json",
+            SEARCH_FIELDS,
+            "--",
+            "is:issue $IDENTIFIER",
+        ]
+        for state in ("open", "closed")
+    ]
+
+
 def _assert_contract(text: str) -> None:
     assert text.startswith("---\nname: incident-triage\n")
     frontmatter = _between(text, "---\n", "\n---")
@@ -106,6 +131,7 @@ def _assert_contract(text: str) -> None:
         assert command in text
     for guard in GUARDS.values():
         assert guard in text
+    _assert_search_commands(text)
 
     verdicts = tuple(
         re.findall(
@@ -124,7 +150,12 @@ def _assert_contract(text: str) -> None:
     assert "`ADD_EVIDENCE (#NNN)` requires an open exact match and materially new evidence." in text
     assert "`LINK_ONLY (#NNN)` accepts an open or closed exact match." in text
     assert "HOLD(no_operator_selection)" in text
-    assert "Phase 06 live proof must never run the write form" in text
+    assert "A read-only validation run must never invoke the write form." in text
+    review_stage = _between(text, STAGES[3], STAGES[4])
+    scan = review_stage.index("Scan the exact marker-bearing payload-only JSON")
+    inspect = review_stage.index(GUARDS["review exact payloads"])
+    select = review_stage.index("The operator may explicitly select")
+    assert scan < inspect < select
 
     review_header = (
         "cluster | entry_count | evidence | verdict | upstream_action | fork_action | "
@@ -153,6 +184,18 @@ class SkillContractTests(unittest.TestCase):
 
     def test_skill_orders_the_complete_five_stage_workflow(self) -> None:
         _assert_contract(self._skill())
+
+    def test_duplicate_search_requires_both_bounded_structured_commands(self) -> None:
+        skill = self._skill()
+        _assert_search_commands(skill)
+        for change in (
+            "--state closed",
+            "--limit 100",
+            f"--json {SEARCH_FIELDS}",
+            '--repo "$UPSTREAM_REPO"',
+        ):
+            with self.subTest(change=change), self.assertRaises(AssertionError):
+                _assert_search_commands(skill.replace(change, "", 1))
 
     def test_each_safety_guard_has_an_isolated_failing_mutation(self) -> None:
         skill = self._skill()

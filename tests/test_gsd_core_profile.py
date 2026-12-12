@@ -67,13 +67,13 @@ class GsdCoreProfileTests(unittest.TestCase):
             root = Path(directory)
             home = root / "home"
             home.mkdir()
-            log = root / "incidents.md"
+            log = home / "incidents.md"
             log.write_text("# Incidents\n", encoding="utf-8")
-            checkout = root / "checkout"
+            checkout = home / "checkout"
             (checkout / ".github" / "ISSUE_TEMPLATE").mkdir(parents=True)
             adapted = copy.deepcopy(document)
-            adapted["log_path"] = str(log)
-            adapted["local_checkout"] = str(checkout)
+            adapted["log_path"] = "~/incidents.md"
+            adapted["local_checkout"] = "~/checkout"
             adapted_path = root / "gsd-core.json"
             adapted_path.write_text(json.dumps(adapted), encoding="utf-8")
             script = """
@@ -99,6 +99,7 @@ print(json.dumps({
 """
             environment = os.environ.copy()
             environment["HOME"] = str(home)
+            environment["USERPROFILE"] = str(home)
             result = subprocess.run(
                 [sys.executable, "-c", script, str(adapted_path)],
                 cwd=ROOT,
