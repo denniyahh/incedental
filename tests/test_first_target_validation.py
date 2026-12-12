@@ -584,6 +584,8 @@ def _validate_report(text: str) -> tuple[bool, str]:
     )
     if sorted(int(number) for number, _ in rows) != list(range(1, 11)):
         return False, "incomplete_mirror_ids"
+    if any(classification != "unique" for _, classification in rows):
+        return False, "mirror_not_unique"
     if not re.search(r"(?mi)^\|\s*gh search issues\s*\|\s*state=open\s*\|\s*0\s*\|", text):
         return False, "missing_open_command"
     if not re.search(r"(?mi)^\|\s*gh search issues\s*\|\s*state=closed\s*\|\s*0\s*\|", text):
@@ -602,10 +604,7 @@ def _validate_report(text: str) -> tuple[bool, str]:
 
 
 def _clean_report() -> str:
-    mirrors = "\n".join(
-        f"| {number} | {'unique' if number == 2 else 'confirmed_absence'} | public-only |"
-        for number in range(1, 11)
-    )
+    mirrors = "\n".join(f"| {number} | unique | {6000 + number} |" for number in range(1, 11))
     return f"""# First-target validation
 
 - pinned_oid: {"a" * 40}
@@ -623,7 +622,7 @@ def _clean_report() -> str:
 - write_disposition: HOLD(no_operator_selection)
 - preview_status: not_run_no_selection
 
-| upstream_id | classification | public_target |
+| fork_issue | classification | upstream_issue |
 | --- | --- | --- |
 {mirrors}
 
@@ -651,6 +650,10 @@ def test_sanitized_report_accepts_read_only_pass_with_hold() -> None:
             "invalid_open_search_status",
         ),
         (lambda text: re.sub(r"(?m)^\| 10 \|.*\n", "", text), "incomplete_mirror_ids"),
+        (
+            lambda text: text.replace("| 2 | unique |", "| 2 | confirmed_absence |"),
+            "mirror_not_unique",
+        ),
         (
             lambda text: text.replace("log_bytes_equal: true", "log_bytes_equal: false"),
             "invalid_log_bytes_equal",
