@@ -34,7 +34,7 @@ None recorded.
 |----|-------------|------------------|
 | SKILL-01 | `skills/incident-triage/SKILL.md` implements the portable five-stage workflow with pinned-revision evidence, open and closed duplicate checks, one approval table, and explicit Stage 5 write authorization. | The architecture, exact vocabulary, command recipes, safety boundaries, and Nyquist tests below bind the skill to the existing CLI. [VERIFIED: .planning/REQUIREMENTS.md:43] |
 | SKILL-02 | `profiles/gsd-core.example.json` is a PII-free example for `open-gsd/gsd-core` and `denniyahh/gsd-core`. | The profile key/field inventory and example-profile constraints below come from the loaded profile source. [VERIFIED: .planning/REQUIREMENTS.md:44; src/incedental/config.py:18-32,54-76] |
-| SKILL-03 | A full read-only dry-run against the private incident log proves lossless parsing, PII safety, and existing fork-mirror detection for upstream IDs 1–10. | The guarded live procedure, sanitized evidence schema, offline controls, and environment blockers below make the proof reproducible without exposing the log or authorizing a GitHub write. [VERIFIED: .planning/REQUIREMENTS.md:45; .planning/phases/06-portable-5-stage-agent-skill-first-target-validation/06-CONTEXT.md:35-42] |
+| SKILL-03 | A full read-only dry-run against the private incident log proves lossless parsing, PII safety, and existing fork-mirror detection for fork issues #1–#10. | The guarded live procedure, sanitized evidence schema, offline controls, and environment blockers below make the proof reproducible without exposing the log or authorizing a GitHub write. [VERIFIED: .planning/REQUIREMENTS.md:45; .planning/phases/06-portable-5-stage-agent-skill-first-target-validation/06-CONTEXT.md:35-42] |
 </phase_requirements>
 
 ## Summary
@@ -230,7 +230,7 @@ The table is a review surface, not authorization by itself. After explicit selec
 
 ### Pattern 5: Sanitized Evidence Ledger
 
-Track only: timestamp, pinned OID, aggregate parse/cluster counts, PII finding count, mirror mapping for requested IDs 1–10, search command classes and exit states, preview receipt summary, before/after log digest equality, before/after file metadata equality, and final `PREVIEWED` or `HOLD(reason)` state. Do not record raw entries, query passages, draft bodies, private absolute paths, credentials, or raw remote diagnostics. [VERIFIED: .planning/phases/06-portable-5-stage-agent-skill-first-target-validation/06-CONTEXT.md:35-42; src/incedental/executor.py:806-862]
+Track only: timestamp, pinned OID, aggregate parse/cluster counts, PII finding count, mirror mapping for fork issues #1–#10, search command classes and exit states, preview receipt summary, before/after log digest equality, before/after file metadata equality, and final `PREVIEWED` or `HOLD(reason)` state. Do not record raw entries, query passages, draft bodies, private absolute paths, credentials, or raw remote diagnostics. [VERIFIED: .planning/phases/06-portable-5-stage-agent-skill-first-target-validation/06-CONTEXT.md:35-42; src/incedental/executor.py:806-862]
 
 ### Anti-Patterns to Avoid
 
@@ -304,7 +304,7 @@ Filter `isPullRequest == false`, merge by canonical issue identity, and record b
 incedental --config "$private_profile" cluster
 incedental --config "$private_profile" render-template
 incedental --config "$private_profile" pii-check "$payload_only_json"
-incedental --config "$private_profile" check-fork-mirrors --upstream-numbers 1,2,3,4,5,6,7,8,9,10
+incedental --config "$private_profile" check-fork-mirrors --upstream-numbers "$observed_upstream_ids"
 incedental --config "$private_profile" execute --plan "$sealed_plan"
 # Only after a separate explicit operator authorization outside the read-only proof:
 incedental --config "$private_profile" execute --plan "$sealed_plan" --write
@@ -329,7 +329,7 @@ The subcommand spellings and explicit write flag are verbatim public interfaces.
 4. Run `cluster`; keep full JSON local. Record only total entries, partition counts, cluster count, and command exit status in tracked evidence. [VERIFIED: src/incedental/cli.py:100-111]
 5. Dispatch read-only verification by cluster using only sanitized identifiers and the pinned OID. Require revision-relative `file:line` or fixing commit/PR evidence; weak/conflicting findings remain review items. [VERIFIED: D-52/D-54 in 06-CONTEXT.md]
 6. Run separate open and closed searches for each sanitized identifier set. Record command class, repository, state, exit, and result count; do not record raw queries or issue bodies. [VERIFIED: D-54 in 06-CONTEXT.md]
-7. Render local drafts, allocate operation markers, build payload-only JSON, run `pii-check`, and stop on any finding/error. Run mirror inventory for upstream IDs 1–10 and distinguish unique mappings, confirmed absence, ambiguity, and unavailable lookup. [VERIFIED: D-55/D-57 in 06-CONTEXT.md; docs/SPEC.md:113-127]
+7. Render local drafts, allocate operation markers, build payload-only JSON, run `pii-check`, and stop on any finding/error. Read the public upstream references on fork issues #1–#10. Pass those referenced upstream numbers to the mirror inventory CLI. Require exactly one mapping back to each fork issue to satisfy SKILL-03. [VERIFIED: D-55/D-57 in 06-CONTEXT.md; docs/SPEC.md:113-127]
 8. Present the single ordered table. If the operator does not select/authorize, record HOLD. If selected, seal the exact plan and run preview only; inspect the structured receipt. [VERIFIED: D-55/D-57 in 06-CONTEXT.md]
 9. Recompute log SHA-256/metadata/directory entries and require equality. Record the GitHub read command families used and assert no `issue create`, `issue comment`, non-GET API, or `execute --write` command ran. Re-read mirror mapping if available; any concurrent change is unresolved, not attributed automatically to this workflow. [VERIFIED: D-57 in 06-CONTEXT.md]
 10. Delete local scratch by explicit path after retaining only the sealed plan/recovery files required by an approved future retry; tracked evidence contains sanitized aggregates only. [VERIFIED: D-55/D-57 in 06-CONTEXT.md]
@@ -381,7 +381,7 @@ The subcommand spellings and explicit write flag are verbatim public interfaces.
 | SKILL-01 | Skill metadata, five ordered stages, exact verdict/action vocabulary, immutable-OID evidence, explicit open+closed search, single approval table, preview-before-write and hold rules | static contract + offline integration | `.venv/bin/python -m pytest -q -p no:cacheprovider tests/test_skill_contract.py` | ❌ Wave 0 |
 | SKILL-02 | Example JSON loads through `load_profile`, has exact public repos/canonical fields, contains no private absolute path/credential/operator pattern, and adapts under temp HOME | unit | `.venv/bin/python -m pytest -q -p no:cacheprovider tests/test_gsd_core_profile.py` | ❌ Wave 0 |
 | SKILL-03 | Synthetic end-to-end cluster/PII/mirror/preview preserves bytes and remote fixtures; all guard claims have paired failing controls | offline integration | `.venv/bin/python -m pytest -q -p no:cacheprovider tests/test_first_target_validation.py` | ❌ Wave 0 |
-| SKILL-03 | Real private log produces sanitized counts, zero PII findings, observed ID 1–10 mapping, pinned OID, read-command ledger, and byte equality | live read-only acceptance + artifact validation | Run the documented skill with private profile, then `.venv/bin/python -m pytest -q -p no:cacheprovider tests/test_first_target_validation.py -k sanitized_report` | ❌ Wave 0; live prerequisite |
+| SKILL-03 | Real private log produces sanitized counts, zero PII findings, verified mapping for each of fork issues #1–#10, pinned OID, read-command ledger, and byte equality | live read-only acceptance + artifact validation | Run the documented skill with private profile, then `.venv/bin/python -m pytest -q -p no:cacheprovider tests/test_first_target_validation.py -k sanitized_report` | ❌ Wave 0; live prerequisite |
 
 ### Sampling Rate
 
@@ -433,7 +433,7 @@ All proposed artifact/test filenames are decisions made under the explicit plann
    - Current evidence: an authorized `gh auth status` probe outside the restricted sandbox exited 0, and an authorized `GET repos/denniyahh/gsd-core` returned the exact `full_name`. The restricted-sandbox exit 1 cause remains unverified and must not be treated as an authentication verdict.
    - Runtime gate: use authorized read access and re-run both checks immediately before live validation. Pass only when auth exits 0 and the exact repository identity is returned. Otherwise record the safe failed gate and return a resumable blocker checkpoint; do not classify mappings or complete SKILL-03.
 2. **Read-only validation and write-disposition gate**
-   - This is not an unresolved planning choice. Run every read-only observation automatically. SKILL-03 passes when pinned-base evidence, aggregate parse/cluster counts, PII result, open and closed search coverage, issue 1-10 mirror mappings, and before/after preservation are all current and complete.
+   - This is not an unresolved planning choice. Run every read-only observation automatically. SKILL-03 passes when pinned-base evidence, aggregate parse/cluster counts, PII result, open and closed search coverage, fork issue #1–#10 mirror mappings, and before/after preservation are all current and complete.
    - Lack of operator selection is only `write_disposition: HOLD(no_operator_selection)` and does not block read-only validation PASS. A live sealed preview is not required; verify preview behavior offline unless an explicitly approved sealed selection already exists. Any missing required observation returns a resumable blocker checkpoint, with no plan summary or phase completion. No live write is permitted.
 
 This gate resolution supersedes the earlier pre-probe availability assumption for execution routing; future outcomes are conditional runtime results, not decisions requiring operator input.

@@ -26,7 +26,7 @@ Deliver the portable `incident-triage` skill, a PII-free example profile for `gs
 ### Example profile and first-target proof
 
 - **D-56:** Ship the repository slugs and canonical field mappings in a loadable example. Use neutral relative paths and example-safe settings for machine-specific fields and document how to adapt a private local copy. Keep private paths, credentials, and operator-specific patterns out of the tracked profile and evidence.
-- **D-57:** Use a private local profile for the first-target run. Capture sanitized counts, the pinned revision, scan results, and the observed public fork mappings for issues #1–#10. Verify byte-for-byte log preservation and record which GitHub read operations ran. The run ends with preview or a recorded hold before write. Missing live prerequisites or unobservable mappings are reported as blocked. Use deterministic offline controls for approval, PII, duplicate ambiguity, and the write boundary.
+- **D-57:** Use a private local profile for the first-target run. Capture sanitized counts, the pinned revision, scan results, and the observed public upstream mappings for fork issues #1–#10. Verify byte-for-byte log preservation and record which GitHub read operations ran. The run ends with preview or a recorded hold before write. Missing live prerequisites or unobservable mappings are reported as blocked. Use deterministic offline controls for approval, PII, duplicate ambiguity, and the write boundary.
 
 ### Planner discretion
 

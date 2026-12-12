@@ -41,7 +41,7 @@ Run the affected automated check after each task. Run the full suite after each 
 
 ## Manual-Only Verifications
 
-Run the first-target workflow with a private local profile. Record the pinned commit, aggregate counts, PII result, reported mappings for upstream IDs 1–10, the GitHub read operations, and equality of the original log bytes. Stop at preview or document the hold. Keep the raw log, drafts, and operator-specific configuration local.
+Run the first-target workflow with a private local profile. Record the pinned commit, aggregate counts, PII result, verified upstream mappings for fork issues #1–#10, the GitHub read operations, and equality of the original log bytes. Stop at preview or document the hold. Keep the raw log, drafts, and operator-specific configuration local.
 
 ## Validation Sign-Off
 
