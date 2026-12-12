@@ -147,7 +147,8 @@ print(json.dumps({
 
         missing_field = copy.deepcopy(document)
         fields = missing_field["fields"]
-        self.assertIsInstance(fields, dict)
+        if not isinstance(fields, dict):
+            self.fail("Expected fields to be a JSON object")
         del fields["recurrence"]
         self.assertEqual(_policy_problems(missing_field), ("fields: expected canonical mapping",))
 
