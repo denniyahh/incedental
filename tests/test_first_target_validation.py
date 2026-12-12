@@ -836,14 +836,20 @@ def _clean_report() -> str:
 """
 
 
-def test_sanitized_report_accepts_read_only_pass_with_hold() -> None:
+def _report_under_test() -> tuple[str, str, bool]:
     report_path = os.environ.get("INCEDENTAL_FIRST_TARGET_REPORT")
-    text = Path(report_path).read_text(encoding="utf-8") if report_path else _clean_report()
+    if report_path is None:
+        return _clean_report(), _OFFLINE_REVISION, False
     expected_revision = os.environ.get("INCEDENTAL_FIRST_TARGET_REVISION")
-    if report_path:
-        assert expected_revision is not None
-    else:
-        expected_revision = _OFFLINE_REVISION
+    assert expected_revision is not None, (
+        "INCEDENTAL_FIRST_TARGET_REVISION is required with INCEDENTAL_FIRST_TARGET_REPORT"
+    )
+    return Path(report_path).read_text(encoding="utf-8"), expected_revision, True
+
+
+def test_sanitized_report_accepts_read_only_pass_with_hold() -> None:
+    text, expected_revision, selected_actual = _report_under_test()
+    assert selected_actual is (os.environ.get("INCEDENTAL_FIRST_TARGET_REPORT") is not None)
     assert _validate_report(text, expected_revision=expected_revision) == (True, "ok")
 
 
@@ -858,8 +864,9 @@ def test_sanitized_report_accepts_read_only_pass_with_hold() -> None:
     ],
 )
 def test_report_requires_current_auth_stability_and_checkout_evidence(key: str) -> None:
-    report = re.sub(rf"(?m)^- {re.escape(key)}:.*\n", "", _clean_report())
-    assert _validate_report(report, expected_revision=_OFFLINE_REVISION) == (
+    text, expected_revision, _ = _report_under_test()
+    report = re.sub(rf"(?m)^- {re.escape(key)}:.*\n", "", text)
+    assert _validate_report(report, expected_revision=expected_revision) == (
         False,
         f"invalid_{key}",
     )
@@ -869,8 +876,10 @@ def test_report_requires_current_auth_stability_and_checkout_evidence(key: str) 
     ("mutation", "reason"),
     [
         (
-            lambda text: text.replace(
-                f"source_revision: {_OFFLINE_REVISION}", "source_revision: " + "0" * 40
+            lambda text: re.sub(
+                r"(?m)(^- source_revision:\s*)[0-9a-f]{40}$",
+                r"\g<1>" + "0" * 40,
+                text,
             ),
             "invalid_source_revision",
         ),
@@ -879,21 +888,21 @@ def test_report_requires_current_auth_stability_and_checkout_evidence(key: str) 
             "duplicate_validation_status",
         ),
         (
-            lambda text: text.replace(
-                "observed_at_utc: 2026-12-12T00:00:00Z", "observed_at_utc: yesterday"
+            lambda text: re.sub(r"(?m)(^- observed_at_utc:\s*).*$", r"\g<1>yesterday", text),
+            "invalid_observed_at_utc",
+        ),
+        (
+            lambda text: re.sub(r"(?m)^- observed_at_utc:.*\n", "", text),
+            "invalid_observed_at_utc",
+        ),
+        (
+            lambda text: re.sub(
+                r"(?m)^- log_byte_count_after:.*$", "- log_byte_count_after: 0", text
             ),
-            "invalid_observed_at_utc",
-        ),
-        (
-            lambda text: text.replace("- observed_at_utc: 2026-12-12T00:00:00Z\n", ""),
-            "invalid_observed_at_utc",
-        ),
-        (
-            lambda text: text.replace("- log_byte_count_after: 42", "- log_byte_count_after: 43"),
             "invalid_log_byte_count_before",
         ),
         (
-            lambda text: text.replace("- anchor_digest_after: " + "c" * 64 + "\n", ""),
+            lambda text: re.sub(r"(?m)^- anchor_digest_after:.*\n", "", text),
             "invalid_anchor_digest_before",
         ),
     ],
@@ -901,7 +910,8 @@ def test_report_requires_current_auth_stability_and_checkout_evidence(key: str) 
 def test_report_rejects_stale_conflicting_or_omitted_evidence(
     mutation: Callable[[str], str], reason: str
 ) -> None:
-    assert _validate_report(mutation(_clean_report()), expected_revision=_OFFLINE_REVISION) == (
+    text, expected_revision, _ = _report_under_test()
+    assert _validate_report(mutation(text), expected_revision=expected_revision) == (
         False,
         reason,
     )
@@ -919,20 +929,22 @@ def test_report_rejects_stale_conflicting_or_omitted_evidence(
     ],
 )
 def test_report_rejects_absolute_private_path_variants(private_path: str) -> None:
-    report = _clean_report() + f"\n- unexpected_local_path: {private_path}\n"
-    assert _validate_report(report, expected_revision=_OFFLINE_REVISION) == (
+    text, expected_revision, _ = _report_under_test()
+    report = text + f"\n- unexpected_local_path: {private_path}\n"
+    assert _validate_report(report, expected_revision=expected_revision) == (
         False,
         "private_content",
     )
 
 
 def test_report_allows_public_https_and_relative_file_line_evidence() -> None:
+    text, expected_revision, _ = _report_under_test()
     report = (
-        _clean_report() + "\n- public_evidence: "
+        text + "\n- public_evidence: "
         "https://github.com/open-gsd/gsd-core/blob/abc123/src/roadmap.cts#L2289\n"
         "- source_anchor: src/roadmap.cts:2289\n"
     )
-    assert _validate_report(report, expected_revision=_OFFLINE_REVISION) == (True, "ok")
+    assert _validate_report(report, expected_revision=expected_revision) == (True, "ok")
 
 
 @pytest.mark.parametrize(
@@ -962,27 +974,29 @@ def test_report_allows_public_https_and_relative_file_line_evidence() -> None:
 def test_sanitized_report_rejects_isolated_mutations(
     mutation: Callable[[str], str], reason: str
 ) -> None:
-    assert _validate_report(mutation(_clean_report()), expected_revision=_OFFLINE_REVISION) == (
+    text, expected_revision, _ = _report_under_test()
+    assert _validate_report(mutation(text), expected_revision=expected_revision) == (
         False,
         reason,
     )
 
 
 def test_live_command_ledger_and_preview_claims_fail_closed() -> None:
-    write_ledger = _clean_report() + "\n| incedental execute --write | selected | 0 |\n"
-    assert _validate_report(write_ledger, expected_revision=_OFFLINE_REVISION) == (
+    text, expected_revision, _ = _report_under_test()
+    write_ledger = text + "\n| incedental execute --write | selected | 0 |\n"
+    assert _validate_report(write_ledger, expected_revision=expected_revision) == (
         False,
         "write_command",
     )
-    unbound_preview = _clean_report().replace(
+    unbound_preview = text.replace(
         "preview_status: not_run_no_selection", "preview_status: complete"
     )
-    assert _validate_report(unbound_preview, expected_revision=_OFFLINE_REVISION) == (
+    assert _validate_report(unbound_preview, expected_revision=expected_revision) == (
         False,
         "unbound_preview",
     )
     bound_preview = unbound_preview + "\n- sealed_selection: true\n- preview_receipt: present\n"
-    assert _validate_report(bound_preview, expected_revision=_OFFLINE_REVISION) == (True, "ok")
+    assert _validate_report(bound_preview, expected_revision=expected_revision) == (True, "ok")
 
 
 @pytest.mark.parametrize(
@@ -1001,8 +1015,9 @@ def test_live_command_ledger_and_preview_claims_fail_closed() -> None:
     ],
 )
 def test_command_ledger_rejects_write_aliases_and_unknown_rows(row: str, reason: str) -> None:
-    report = _clean_report().replace(
+    text, expected_revision, _ = _report_under_test()
+    report = text.replace(
         "- mutation-shaped command count: 0",
         f"{row}\n\n- mutation-shaped command count: 0",
     )
-    assert _validate_report(report, expected_revision=_OFFLINE_REVISION) == (False, reason)
+    assert _validate_report(report, expected_revision=expected_revision) == (False, reason)
