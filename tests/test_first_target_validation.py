@@ -28,12 +28,12 @@ PRIVATE_PASSAGE = "synthetic private passage alpha"
 _OID = re.compile(r"[0-9a-f]{40}\Z")
 _OFFLINE_REVISION = "a" * 40
 _FORBIDDEN_REPORT_TEXT = (
-    "/home/",
-    "/var/home/",
-    "/users/",
     PRIVATE_PASSAGE,
     "raw remote secret",
 )
+_ABSOLUTE_POSIX_PATH = re.compile(r"(?<![A-Za-z0-9_:/])/(?:[^/\s]+/)*[^/\s]+")
+_ABSOLUTE_WINDOWS_PATH = re.compile(r"(?i)(?<![A-Za-z0-9_])[a-z]:[\\/][^\s]+")
+_UNC_PATH = re.compile(r"(?<!\\)\\\\[^\\\s]+\\[^\\\s]+")
 
 
 @dataclass(frozen=True)
@@ -675,9 +675,19 @@ def _validate_command_ledger(text: str) -> tuple[bool, str]:
     return True, "ok"
 
 
-def _validate_report(text: str, *, expected_revision: str) -> tuple[bool, str]:
+def _contains_private_report_content(text: str) -> bool:
     lowered = text.lower()
-    if any(value in lowered for value in _FORBIDDEN_REPORT_TEXT):
+    return (
+        any(value in lowered for value in _FORBIDDEN_REPORT_TEXT)
+        or "file://" in lowered
+        or _ABSOLUTE_POSIX_PATH.search(text) is not None
+        or _ABSOLUTE_WINDOWS_PATH.search(text) is not None
+        or _UNC_PATH.search(text) is not None
+    )
+
+
+def _validate_report(text: str, *, expected_revision: str) -> tuple[bool, str]:
+    if _contains_private_report_content(text):
         return False, "private_content"
     command_result = _validate_command_ledger(text)
     if not command_result[0]:
@@ -895,6 +905,34 @@ def test_report_rejects_stale_conflicting_or_omitted_evidence(
         False,
         reason,
     )
+
+
+@pytest.mark.parametrize(
+    "private_path",
+    [
+        "/opt/operator/private/run",
+        "/mnt/private/incidents.md",
+        r"C:\Users\operator\private\incidents.md",
+        "C:/Users/operator/private/incidents.md",
+        r"\\server\private\incidents.md",
+        "file:///srv/private/incidents.md",
+    ],
+)
+def test_report_rejects_absolute_private_path_variants(private_path: str) -> None:
+    report = _clean_report() + f"\n- unexpected_local_path: {private_path}\n"
+    assert _validate_report(report, expected_revision=_OFFLINE_REVISION) == (
+        False,
+        "private_content",
+    )
+
+
+def test_report_allows_public_https_and_relative_file_line_evidence() -> None:
+    report = (
+        _clean_report() + "\n- public_evidence: "
+        "https://github.com/open-gsd/gsd-core/blob/abc123/src/roadmap.cts#L2289\n"
+        "- source_anchor: src/roadmap.cts:2289\n"
+    )
+    assert _validate_report(report, expected_revision=_OFFLINE_REVISION) == (True, "ok")
 
 
 @pytest.mark.parametrize(
