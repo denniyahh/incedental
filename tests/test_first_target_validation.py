@@ -89,6 +89,7 @@ def _classify_search(
     code_verdict: str,
     open_search: SearchObservation,
     closed_search: SearchObservation,
+    material_evidence: str | None,
 ) -> Decision:
     if code_verdict == "unclassified":
         return _hold("unclassified")
@@ -103,7 +104,17 @@ def _classify_search(
         return _hold("upstream_search_unavailable")
     if exact:
         state = exact[0].get("state")
-        return Decision("READY", None, "ADD_EVIDENCE" if state == "open" else "LINK_ONLY")
+        if state != "open":
+            return Decision("READY", None, "LINK_ONLY")
+        if material_evidence is None:
+            return _hold("material_evidence_unavailable")
+        if material_evidence in {
+            "newer_affected_version",
+            "verified_path_or_verb",
+            "minimal_reproduction",
+        }:
+            return Decision("READY", None, "ADD_EVIDENCE")
+        return Decision("READY", None, "LINK_ONLY")
     if code_verdict in {"new-upstream-bug", "new-upstream-enhancement"}:
         return Decision("READY", None, "CREATE_NEW")
     return Decision("READY", None, None)
@@ -368,6 +379,7 @@ def test_search_failures_and_unknowns_hold(case: str, reason: str) -> None:
         code_verdict=verdict,
         open_search=open_search,
         closed_search=closed_search,
+        material_evidence="none",
     )
     assert decision == _hold(reason)
     assert decision.action not in EXECUTABLE_ACTIONS
@@ -376,7 +388,10 @@ def test_search_failures_and_unknowns_hold(case: str, reason: str) -> None:
 def test_search_exact_mapping_and_confirmed_absence() -> None:
     empty = SearchObservation(True)
     created = _classify_search(
-        code_verdict="new-upstream-enhancement", open_search=empty, closed_search=empty
+        code_verdict="new-upstream-enhancement",
+        open_search=empty,
+        closed_search=empty,
+        material_evidence="none",
     )
     assert created.action == "CREATE_NEW"
     linked = _classify_search(
@@ -385,8 +400,33 @@ def test_search_exact_mapping_and_confirmed_absence() -> None:
         closed_search=SearchObservation(
             True, ({"isPullRequest": False, "exact": True, "state": "closed"},)
         ),
+        material_evidence="none",
     )
     assert linked.action == "LINK_ONLY"
+
+
+@pytest.mark.parametrize(
+    ("material_evidence", "expected"),
+    [
+        (None, _hold("material_evidence_unavailable")),
+        ("none", Decision("READY", None, "LINK_ONLY")),
+        ("newer_affected_version", Decision("READY", None, "ADD_EVIDENCE")),
+        ("verified_path_or_verb", Decision("READY", None, "ADD_EVIDENCE")),
+        ("minimal_reproduction", Decision("READY", None, "ADD_EVIDENCE")),
+    ],
+)
+def test_open_exact_match_requires_material_evidence(
+    material_evidence: str | None, expected: Decision
+) -> None:
+    decision = _classify_search(
+        code_verdict="new-upstream-bug",
+        open_search=SearchObservation(
+            True, ({"isPullRequest": False, "exact": True, "state": "open"},)
+        ),
+        closed_search=SearchObservation(True),
+        material_evidence=material_evidence,
+    )
+    assert decision == expected
 
 
 def _safe_snapshot(approval: _Approval, fake: Path) -> tuple[object, ...]:
