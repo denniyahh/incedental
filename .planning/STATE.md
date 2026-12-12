@@ -1,0 +1,172 @@
+---
+gsd_state_version: "1.0"
+milestone: v1.0
+status: Awaiting next milestone
+stopped_at: Milestone v1.0 archived — awaiting next milestone
+last_updated: "2026-12-12T13:58:39.905Z"
+last_activity: 2026-12-12
+last_activity_desc: Milestone v1.0 completed and archived
+state_head: dfcd75d7342155c95083a1a01ccd018ddc3c9a61
+progress:
+  total_phases: 0
+  completed_phases: 7
+  total_plans: 34
+  completed_plans: 34
+current_phase: null
+---
+
+# Project State
+
+## Project Reference
+
+See: .planning/PROJECT.md (updated 2026-12-12)
+
+**Core value:** Turn noisy, append-only incident logs into verified, deduplicated, PII-free upstream GitHub issues and idempotent fork mirrors with zero accidental mutations or leaks.
+**Current focus:** Planning the next milestone.
+
+## Current Position
+
+Phase: Milestone v1.0 complete
+Plan: —
+Status: Awaiting next milestone
+Last activity: 2026-12-12 — Milestone v1.0 completed and archived
+
+## Performance Metrics
+
+**Velocity:**
+- Total plans completed: 34
+- Average duration: - min
+- Total execution time: 0.0 hours
+
+**By Phase:**
+
+| Phase | Plans | Total | Avg/Plan |
+|-------|-------|-------|----------|
+| 01 | 9 | - | - |
+| 02 | 9 | - | - |
+| 03 | 3 | - | - |
+| 04 | 4 | - | - |
+| 04.1 | 3 | - | - |
+| 05 | 3 | - | - |
+| 06 | 3 | - | - |
+
+**Recent Trend:**
+- Last 5 plans: none yet
+- Trend: -
+
+*Updated after each plan completion*
+**Per-Plan Metrics:**
+
+| Plan | Duration | Tasks | Files |
+|------|----------|-------|-------|
+| Phase 01 P01 | ~1h | 3 tasks | 8 files |
+| Phase 01 P02 | 4 min | 2 tasks | 5 files |
+| Phase 01 P03 | 6min | 2 tasks | 2 files |
+| Phase 01 P04 | 5min | 2 tasks | 2 files |
+| Phase 01 P05 | 6min | 2 tasks | 2 files |
+| Phase 1 P06 | 2min | 2 tasks | 2 files |
+| Phase 1 P07 | 3min | 2 tasks | 2 files |
+| Phase 1 P08 | 4min | 2 tasks | 2 files |
+| Phase 02 P01 | 5 min | 2 tasks | 8 files |
+| Phase 02 P02 | 3 min | 2 tasks | 2 files |
+| Phase 2 P03 | 5 min | 2 tasks | 2 files |
+| Phase 02 P04 | 3 min | 2 tasks | 2 files |
+| Phase 02 P05 | 3 min | 2 tasks | 6 files |
+| Phase 02 P06 | 4 min | 2 tasks | 2 files |
+| Phase 02 P07 | 3min | 2 tasks | 2 files |
+| Phase 02 P08 | 3 min | 2 tasks | 3 files |
+| Phase 02 P09 | 3min | 2 tasks | 3 files |
+
+## Accumulated Context
+
+### Decisions
+
+Decisions are logged in PROJECT.md Key Decisions table.
+Recent decisions affecting current work:
+
+- [Phase 06] Resolve a single upstream commit in a disposable checkout for all verification workers.
+- [Phase 06] Inspect the exact screened payload and ordered entry anchors before selection. Authorize writes separately after preview.
+- [Phase 06] Verify live payload and evidence privacy with the selected profile. Preserve the incident log and remote state during first-target validation.
+
+- [Phase 05] The producer seals the exact status label, selected anchors, destinations, and approved payloads. Unbound envelopes need a fresh approval and digest.
+- [Phase 05] The executor records GitHub intent before writes, verifies recovery identities, and checkpoints clusters in approved order.
+- [Phase 05] Live GitHub permissions and first-target validation are Phase 6 work. [Phase 05 verification](milestones/v1.0-phases/05-github-cli-wrapper-plan-executor-unified-cli/05-VERIFICATION.md)
+
+- [Phase 04.1]: Use staged Gitleaks scanning and preserve existing Git hook configuration.
+- [Phase 04.1]: Advisory findings are successful only after complete lock coverage is verified. CI runs the wrapper with managed Python 3.15.2.
+- [Phase 04.1]: Dependabot alerts are enabled. The default branch will activate the weekly GitHub Actions updates after landing.
+
+- [Phase 02]: The operator approved unindented headings, thematic breaks, and block quotes as field boundaries even without a blank line (D-19).
+
+- [Init]: Zero-dependency Python `>=3.15` stdlib CLI managed with `uv` + `uv_build`, delegating GitHub operations to authenticated `gh` CLI
+- [Init]: JSON profiles instead of YAML to keep `[project.dependencies]` empty
+- [Init]: Optional `fork_repo` with idempotent mirror detection and dry-run by default (`--write` gate)
+- [Phase 01]: Ruff excludes .planning/: ruff 0.17 formats Python blocks in Markdown, which put GSD planning docs under the ruff format --check code gate
+- [Phase 01]: Usage errors exit 1 via an ArgumentParser subclass; -h/--help keeps stdout and exit 0
+- [Phase 01]: Unreadable profile exits 1 (cannot read: strerror); non-UTF-8 and malformed JSON exit 2 with one D-14 line
+- [Phase 01]: load_profile stops at the first JSON syntax error (D-13); Plans 03-05 add collect-all validation at the same function
+- [Phase 01]: Profile schema problems are ordered: root type, duplicate keys, unknown keys, missing required keys, then per-key type/empty-string problems in schema order
+- [Phase 01]: Duplicate JSON keys are recorded by an object_pairs_hook and reported, never raised from the hook, keeping collect-all reporting
+- [Phase 01]: Format checks run only on values of the right type, so a wrong-type value yields one problem, not two
+- [Phase 01]: Field-role names match FieldRole values by exact code point; unknown roles in document order, then missing required roles
+- [Phase 01]: re.compile OverflowError (oversized repeat count) is reported as an invalid regular expression, like re.error
+- [Phase 01]: pii_patterns compile errors report index and position only ('pii_patterns[i]: does not compile at position N'); re.error.msg dropped because it quotes pattern fragments. Decided via devflow_ask by triage:jev (option position-only), commit ec7e3b8; supersedes 01-04-PLAN must_have wording.
+- [Phase 01]: Unexpandable ~user in log_path/local_checkout is a profile problem ('{key}: cannot expand ~ to a home directory'), not a crash
+- [Phase 01]: issue_template containment is lexical at load; Phase 4 render-template must resolve(strict=True) both paths and re-check containment (T-1-16)
+- [Phase 1]: 01-06: profile nesting and int-digit-limit errors exit 2 as '(root): JSON nesting is too deep' / '(root): integer literal is too long'; deeply nested pii_patterns report 'does not compile'
+- [Phase 1]: 01-07: kept ruff PEP 758 form 'except RuntimeError, ValueError:' over plan's parenthesised form (format gate wins)
+- [Phase 1]: 01-08: CR-01 closed by catching int() ValueError in _parse_version, not by bounding VERSION_PATTERN
+- [Phase 1]: 01-08: FutureWarning from re.compile promoted to a pattern problem so the verdict ignores warning filters
+- [Phase 02]: A leading U+FEFF is stripped from line 1 matching text only; line bytes keep it so reassembly stays byte-exact
+- [Phase 02]: 02-02: duplicate-anchor suffix counter keyed on base anchor (date:hash), so anchors stay unique even on an 8-hex collision
+- [Phase 02]: 02-02: fence opener/closer lines are fenced (never headings or field starts) but stay in the entry span
+- [Phase 2]: 02-03: blank line = spaces/tabs only; scan and field problems raised together in line order; shared-label check precedes decoding
+- [Phase 02]: 02-04: _upstream_refs takes the regex-escaped repo; parse_log escapes profile.upstream_repo once
+- [Phase 02]: 02-04: a JSON Version value that is not an object gives null package and norm
+- [Phase 02]: apply-status: any conflict empties the dry-run plan (applied_count 0, empty diff); diff headers use the log basename only
+- [Phase 2]: load_updates reuses config._ProfileObject and _json_type_name by import, so duplicate-key semantics are not forked
+- [Phase 02]: 02-07: duplicate_anchor counts any earlier update with the same anchor, even one that itself conflicted; detail names the first index
+- [Phase 02]: 02-07: plan_status_updates validates new_status itself (lone surrogate gives invalid_new_status) because Phase 5 execute bypasses the --updates loader
+- [Phase 02]: 02-08: apply_status_updates takes write as a required keyword, so library callers choose dry run or write explicitly
+- [Phase 02]: 02-08: --write skips the replace when the planned bytes equal the bytes read (same inode)
+- [Phase 02]: Plan 09: pre-replace re-read compares bytes first (stale_file), then st_nlink (hard_links)
+- [Phase 02]: Plan 09: only a directory fsync failure after os.replace sets LogWriteError.replaced
+
+### Pending Todos
+
+None yet.
+
+### Blockers/Concerns
+
+None yet.
+
+### Quick Tasks Completed
+
+| # | Description | Date | Commit | Directory |
+|---|-------------|------|--------|-----------|
+| 261204-row | Fix phase-1 external review defects in config.py and cli.py | 2026-12-04 | 0e1f4aa | [261204-row-fix-phase-1-external-review-defects-in-c](./quick/261204-row-fix-phase-1-external-review-defects-in-c/) |
+| 261210-l23 | Address scanner review findings | 2026-12-10 | 99d55b0 | [261210-l23-address-scanner-review-findings](./quick/261210-l23-address-scanner-review-findings/) |
+| 261210-lx5 | Require regular PII input at open | 2026-12-10 | 30b08f3 | [261210-lx5-require-regular-pii-input-at-open](./quick/261210-lx5-require-regular-pii-input-at-open/) |
+| 261210-n2e | Scan Markdown prose containing nonfinite tokens | 2026-12-10 | 073d257 | [261210-n2e-scan-markdown-prose-containing-nonfinite](./quick/261210-n2e-scan-markdown-prose-containing-nonfinite/) |
+
+### Roadmap Evolution
+
+- Phase 4.1 inserted after Phase 4: Supply-chain scanning: gitleaks pre-commit, pip-audit on push/PR and weekly, grouped weekly Dependabot for github-actions, each scanner proven with a planted control
+
+## Deferred Items
+
+Items acknowledged and deferred at milestone close, most recent first:
+
+| Category | Item | Status | Deferred At | Milestone |
+|----------|------|--------|-------------|-----------|
+| *(none)* | | | | |
+
+## Session Continuity
+
+Last session: 2026-12-12T13:58:39.772Z
+Stopped at: Milestone v1.0 archived — awaiting next milestone
+Resume file: None
+
+## Operator Next Steps
+
+- Start the next milestone with $gsd-new-milestone

@@ -1,0 +1,40 @@
+{
+  "name": "gsd-core",
+  "log_path": "~/.config/agents/incident-triage/gsd-core-incidents.md",
+  "upstream_repo": "open-gsd/gsd-core",
+  "fork_repo": "denniyahh/gsd-core",
+  "local_checkout": "~/src/gsd-core",
+  "base_ref": "upstream/next",
+  "issue_template": ".github/ISSUE_TEMPLATE/bug_report.yml",
+  "fork_labels": {
+    "default": [
+      "dogfooding"
+    ],
+    "bug": [
+      "bug",
+      "ready-to-fix"
+    ],
+    "enhancement": [
+      "enhancement",
+      "ready-to-fix"
+    ],
+    "needs_repro": [
+      "bug",
+      "needs-repro"
+    ]
+  },
+  "pii_patterns": [
+    "(?i)EXAMPLE-PRIVATE/",
+    "(?i)EXAMPLE-HOSTNAME"
+  ],
+  "min_version_for_active": "1.22.0",
+  "fields": {
+    "status": "Status",
+    "version": "GSD version",
+    "component": "Produced by",
+    "artifact": "Artifact",
+    "summary": "What was wrong",
+    "evidence": "Evidence",
+    "recurrence": "Recurrence"
+  }
+}

@@ -1,0 +1,6 @@
+.planning/state.json
+.planning/milestone.lock
+.gsd/
+__pycache__/
+.venv/
+dist/

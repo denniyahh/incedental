@@ -1,0 +1,7 @@
+# DevFlow settings for this project (see devflow docs/guides/configuration.md)
+# Phase worktrees fork from the branch that tracks .planning/;
+# a planning-free PR branch carries finished work to develop.
+base_branch = "workspace/denniyahh"
+
+[auto_answer]
+enabled = true

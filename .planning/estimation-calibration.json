@@ -1,0 +1,117 @@
+{
+  "schema_version": 1,
+  "samples": [
+    {
+      "estimateTokens": 45000,
+      "actualTokens": 11650
+    },
+    {
+      "estimateTokens": 75000,
+      "actualTokens": 3700
+    },
+    {
+      "estimateTokens": 65000,
+      "actualTokens": 3712
+    },
+    {
+      "estimateTokens": 60000,
+      "actualTokens": 3201
+    },
+    {
+      "estimateTokens": 60000,
+      "actualTokens": 3059
+    },
+    {
+      "estimateTokens": 30000,
+      "actualTokens": 1246
+    },
+    {
+      "estimateTokens": 20000,
+      "actualTokens": 488
+    },
+    {
+      "estimateTokens": 35000,
+      "actualTokens": 2287
+    },
+    {
+      "estimateTokens": 110000,
+      "actualTokens": 6443
+    },
+    {
+      "estimateTokens": 80000,
+      "actualTokens": 3540
+    },
+    {
+      "estimateTokens": 80000,
+      "actualTokens": 5444
+    },
+    {
+      "estimateTokens": 80000,
+      "actualTokens": 3568
+    },
+    {
+      "estimateTokens": 90000,
+      "actualTokens": 5040
+    },
+    {
+      "estimateTokens": 70000,
+      "actualTokens": 3742
+    },
+    {
+      "estimateTokens": 60000,
+      "actualTokens": 3550
+    },
+    {
+      "estimateTokens": 90000,
+      "actualTokens": 4138
+    },
+    {
+      "estimateTokens": 60000,
+      "actualTokens": 3753
+    },
+    {
+      "estimateTokens": 6800,
+      "actualTokens": 4139
+    },
+    {
+      "estimateTokens": 8100,
+      "actualTokens": 5003
+    },
+    {
+      "estimateTokens": 3100,
+      "actualTokens": 2407
+    },
+    {
+      "estimateTokens": 11000,
+      "actualTokens": 2868
+    },
+    {
+      "estimateTokens": 10000,
+      "actualTokens": 5809
+    },
+    {
+      "estimateTokens": 12000,
+      "actualTokens": 3596
+    },
+    {
+      "estimateTokens": 10000,
+      "actualTokens": 3168
+    },
+    {
+      "estimateTokens": 21000,
+      "actualTokens": 13063
+    },
+    {
+      "estimateTokens": 31000,
+      "actualTokens": 19091
+    },
+    {
+      "estimateTokens": 33000,
+      "actualTokens": 22135
+    },
+    {
+      "estimateTokens": 26000,
+      "actualTokens": 6770
+    }
+  ]
+}
