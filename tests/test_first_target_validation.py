@@ -22,11 +22,15 @@ from test_execute_remote import remote_approval as remote_approval
 from test_fork_mirrors import FORK, _fork_pages, _mirror, _url
 from test_fork_mirrors import fork_gh as fork_gh
 
+from incedental.pii import ScanError, ScanSubject, scan_strings
+
 UPSTREAM = "example-org/example-repo"
 EXECUTABLE_ACTIONS = {"CREATE_NEW", "ADD_EVIDENCE", "LINK_ONLY"}
 PRIVATE_PASSAGE = "synthetic private passage alpha"
 _OID = re.compile(r"[0-9a-f]{40}\Z")
 _OFFLINE_REVISION = "a" * 40
+_SEARCH_LIMIT = 100
+_SEARCH_FIELDS = "number,url,title,state,isPullRequest"
 _FORBIDDEN_REPORT_TEXT = (
     PRIVATE_PASSAGE,
     "raw remote secret",
@@ -95,12 +99,19 @@ def _classify_search(
     if rows and all(row.get("isPullRequest") is True for row in rows):
         return _hold("upstream_search_unavailable")
     issue_rows = [row for row in rows if row.get("isPullRequest") is not True]
-    exact = [row for row in issue_rows if row.get("exact") is True]
+    exact: set[tuple[int, str]] = set()
+    for row in issue_rows:
+        if row.get("exact") is not True:
+            continue
+        number, state = row.get("number"), row.get("state")
+        if type(number) is not int or number <= 0 or state not in ("open", "closed"):
+            return _hold("upstream_search_unavailable")
+        exact.add((number, state))
     if len(exact) > 1:
         return _hold("upstream_search_unavailable")
     if exact:
-        state = exact[0].get("state")
-        if state != "open":
+        _, state = next(iter(exact))
+        if state == "closed":
             return Decision("READY", None, "LINK_ONLY")
         if material_evidence is None:
             return _hold("material_evidence_unavailable")
@@ -222,6 +233,7 @@ def test_freshness_gate_has_isolated_failing_controls(change: str, reason: str) 
 _READ_ONLY_GH = r"""#!/usr/bin/env python3
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -230,11 +242,14 @@ args = sys.argv[1:]
 remote = root / "remote.json"
 before = remote.read_bytes()
 allowed = False
-if args[:2] == ["search", "issues"]:
-    required = {"--repo", "--state", "--json", "--"}
-    allowed = required.issubset(args) and args[args.index("--state") + 1] in {"open", "closed"}
-    allowed = allowed and args[args.index("--repo") + 1] == "example-org/example-repo"
-    allowed = allowed and args[args.index("--json") + 1] == "number,url,title,isPullRequest"
+if len(args) == 12 and args[:5] == [
+    "search", "issues", "--repo", "example-org/example-repo", "--state",
+]:
+    allowed = (
+        args[5] in {"open", "closed"}
+        and args[6:11] == ["--limit", "100", "--json", "number,url,title,state,isPullRequest", "--"]
+        and re.fullmatch(r"is:issue [A-Za-z0-9][A-Za-z0-9._-]*", args[11]) is not None
+    )
 elif args[:3] == ["api", "--method", "GET"]:
     allowed = len(args) == 4 and args[3].startswith("repos/example-org/example-repo/")
 if not allowed:
@@ -242,7 +257,8 @@ if not allowed:
     raise SystemExit(64)
 with (root / "calls.jsonl").open("a", encoding="utf-8") as stream:
     stream.write(json.dumps(args) + "\n")
-print("[]")
+response = root / "search.json"
+print(response.read_text() if args[:2] == ["search", "issues"] and response.exists() else "[]")
 """
 
 
@@ -279,27 +295,53 @@ def _fake_gh(root: Path, env: Mapping[str, str], *args: str) -> subprocess.Compl
 def _search_session(
     root: Path, env: Mapping[str, str], identifiers: Sequence[str], states: Sequence[str]
 ) -> Decision:
-    if any("/" in value or "private passage" in value.lower() for value in identifiers):
+    if not identifiers or any(
+        re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", value) is None
+        or value.casefold() in {"and", "or", "not"}
+        for value in identifiers
+    ):
         return _hold("private_identifier")
-    for state in states:
-        result = _fake_gh(
-            root,
-            env,
-            "search",
-            "issues",
-            "--repo",
-            UPSTREAM,
-            "--state",
-            state,
-            "--json",
-            "number,url,title,isPullRequest",
-            "--",
-            f"is:issue {' '.join(identifiers)}",
-        )
-        if result.returncode != 0:
-            return _hold("upstream_search_unavailable")
     if set(states) != {"open", "closed"}:
         return _hold("upstream_search_unavailable")
+    for identifier in identifiers:
+        for state in states:
+            result = _fake_gh(
+                root,
+                env,
+                "search",
+                "issues",
+                "--repo",
+                UPSTREAM,
+                "--state",
+                state,
+                "--limit",
+                str(_SEARCH_LIMIT),
+                "--json",
+                _SEARCH_FIELDS,
+                "--",
+                f"is:issue {identifier}",
+            )
+            if result.returncode != 0:
+                return _hold("upstream_search_unavailable")
+            try:
+                rows = json.loads(result.stdout)
+            except json.JSONDecodeError:
+                return _hold("upstream_search_unavailable")
+            if not isinstance(rows, list) or len(rows) >= _SEARCH_LIMIT:
+                return _hold("upstream_search_unavailable")
+            for row in rows:
+                if (
+                    not isinstance(row, dict)
+                    or type(row.get("number")) is not int
+                    or row["number"] <= 0
+                    or not isinstance(row.get("title"), str)
+                    or row.get("state") not in ("open", "closed")
+                    or type(row.get("isPullRequest")) is not bool
+                    or row.get("url")
+                    != f"https://github.com/{UPSTREAM}/"
+                    f"{'pull' if row['isPullRequest'] else 'issues'}/{row['number']}"
+                ):
+                    return _hold("upstream_search_unavailable")
     return Decision("READY", None, None)
 
 
@@ -344,6 +386,45 @@ def test_read_allowlist_rejects_one_state_and_private_input(tmp_path: Path) -> N
     assert json.loads((root / "remote.json").read_bytes()) == {"effects": []}
 
 
+@pytest.mark.parametrize("identifier", ["AND", "or", "Not"])
+def test_search_rejects_reserved_words_before_calling_gh(tmp_path: Path, identifier: str) -> None:
+    root, env = _read_only_gh(tmp_path)
+    assert _search_session(root, env, [identifier], ["open", "closed"]) == _hold(
+        "private_identifier"
+    )
+    assert (root / "calls.jsonl").read_bytes() == b""
+
+
+def test_search_holds_on_malformed_structured_result(tmp_path: Path) -> None:
+    root, env = _read_only_gh(tmp_path)
+    (root / "search.json").write_text('[{"number":12}]', encoding="utf-8")
+    assert _search_session(root, env, ["cache"], ["open", "closed"]) == _hold(
+        "upstream_search_unavailable"
+    )
+
+
+@pytest.mark.parametrize("count", (_SEARCH_LIMIT - 1, _SEARCH_LIMIT))
+def test_search_holds_at_the_result_bound(tmp_path: Path, count: int) -> None:
+    root, env = _read_only_gh(tmp_path)
+    rows = [
+        {
+            "number": number,
+            "url": f"https://github.com/{UPSTREAM}/issues/{number}",
+            "title": "cache",
+            "state": "open",
+            "isPullRequest": False,
+        }
+        for number in range(1, count + 1)
+    ]
+    (root / "search.json").write_text(json.dumps(rows), encoding="utf-8")
+    expected = (
+        _hold("upstream_search_unavailable")
+        if count == _SEARCH_LIMIT
+        else Decision("READY", None, None)
+    )
+    assert _search_session(root, env, ["cache"], ["open", "closed"]) == expected
+
+
 @pytest.mark.parametrize(
     ("case", "reason"),
     [
@@ -364,10 +445,10 @@ def test_search_failures_and_unknowns_hold(case: str, reason: str) -> None:
         open_search = SearchObservation(True, ({"isPullRequest": True},))
     elif case == "conflicting":
         open_search = SearchObservation(
-            True, ({"isPullRequest": False, "exact": True, "state": "open"},)
+            True, ({"isPullRequest": False, "exact": True, "number": 12, "state": "open"},)
         )
         closed_search = SearchObservation(
-            True, ({"isPullRequest": False, "exact": True, "state": "closed"},)
+            True, ({"isPullRequest": False, "exact": True, "number": 12, "state": "closed"},)
         )
     else:
         verdict = "unclassified"
@@ -394,11 +475,35 @@ def test_search_exact_mapping_and_confirmed_absence() -> None:
         code_verdict="new-upstream-bug",
         open_search=empty,
         closed_search=SearchObservation(
-            True, ({"isPullRequest": False, "exact": True, "state": "closed"},)
+            True, ({"isPullRequest": False, "exact": True, "number": 12, "state": "closed"},)
         ),
         material_evidence="none",
     )
     assert linked.action == "LINK_ONLY"
+
+
+@pytest.mark.parametrize(
+    ("second_row", "expected"),
+    [
+        ({"exact": True, "number": 12, "state": "open"}, Decision("READY", None, "LINK_ONLY")),
+        ({"exact": True, "number": 12}, _hold("upstream_search_unavailable")),
+        ({"exact": True, "number": 13, "state": "open"}, _hold("upstream_search_unavailable")),
+    ],
+)
+def test_search_reconciles_exact_matches_by_number_and_state(
+    second_row: Mapping[str, object],
+    expected: Decision,
+) -> None:
+    first = {"exact": True, "number": 12, "state": "open"}
+    assert (
+        _classify_search(
+            code_verdict="new-upstream-bug",
+            open_search=SearchObservation(True, (first, second_row)),
+            closed_search=SearchObservation(True),
+            material_evidence="none",
+        )
+        == expected
+    )
 
 
 @pytest.mark.parametrize(
@@ -417,7 +522,7 @@ def test_open_exact_match_requires_material_evidence(
     decision = _classify_search(
         code_verdict="new-upstream-bug",
         open_search=SearchObservation(
-            True, ({"isPullRequest": False, "exact": True, "state": "open"},)
+            True, ({"isPullRequest": False, "exact": True, "number": 12, "state": "open"},)
         ),
         closed_search=SearchObservation(True),
         material_evidence=material_evidence,
@@ -500,6 +605,7 @@ def test_mirror_discovery_never_turns_failure_into_absence(
     else:
         _fork_pages(fork_gh, [_mirror(70, body=reference)], fail=True)
     result = _producer_cli(producer, "check-fork-mirrors", "--upstream-numbers", "12")
+    assert result.returncode == (2 if fault == "ambiguous" else 1)
     report = json.loads(result.stdout)
     decision = _classify_mirror(report, 12)
     assert decision.status == "HOLD"
@@ -525,6 +631,7 @@ def test_pii_blocks_presentation_and_executor_without_echo(
     _producer_seal(producer)
     denied = _producer_cli(producer, "execute", "--plan", str(producer.path), "--write")
     assert denied.returncode == 2
+    assert json.loads(denied.stdout)["error"] == {"stage": "pii", "reason": "pii_rejected"}
     assert private not in denied.stdout + denied.stderr
     assert _effect_snapshot(producer, fork_gh) == before
     assert _posts(fork_gh) == []
@@ -558,6 +665,7 @@ def test_approval_drift_requires_reapproval_before_effects(
     producer.path.write_text(json.dumps(producer.document), encoding="utf-8")
     denied = _producer_cli(producer, "execute", "--plan", str(producer.path), "--write")
     assert denied.returncode == 2
+    assert "approval_digest does not match approval contents" in denied.stderr
     assert _effect_snapshot(producer, fork_gh) == before
     assert _posts(fork_gh) == []
 
@@ -592,8 +700,8 @@ def _report_values(text: str, key: str) -> tuple[str, ...]:
     return tuple(re.findall(rf"(?mi)^\s*(?:-\s*)?{re.escape(key)}:\s*(\S.*?)\s*$", text))
 
 
-_ALLOWED_COMMAND_ROWS = {
-    ("git clone", "public-read into restricted scratch", "0"),
+_PREVIEW_COMMAND = ("incedental execute", "sealed-preview", "0")
+_REQUIRED_COMMAND_ROWS = {
     ("incedental parse", "local-read", "0"),
     ("incedental cluster", "local-read", "0"),
     ("incedental render-template", "local-read", "0"),
@@ -604,6 +712,21 @@ _ALLOWED_COMMAND_ROWS = {
     ("gh search issues", "state=closed", "0"),
     ("incedental check-fork-mirrors", "GET-only", "0"),
 }
+_BASE_COMMAND_ROWS = {
+    ("git clone", "public-read into restricted scratch", "0"),
+    ("git ls-remote", "public-read", "0"),
+}
+_ALLOWED_COMMAND_ROWS = (
+    _REQUIRED_COMMAND_ROWS
+    | _BASE_COMMAND_ROWS
+    | {
+        _PREVIEW_COMMAND,
+        ("git rev-parse", "local-read", "0"),
+        ("git status", "local-read", "0"),
+        ("git symbolic-ref", "local-read", "0"),
+        ("git show", "local-read", "0"),
+    }
+)
 
 
 def _markdown_rows(text: str) -> tuple[tuple[str, ...], ...]:
@@ -648,42 +771,70 @@ def _is_write_command(row: Sequence[str]) -> bool:
 
 
 def _validate_command_ledger(text: str) -> tuple[bool, str]:
-    section = re.search(
+    sections = re.findall(
         r"(?ms)^## Read command ledger\s*$\n(.*?)(?=^##\s|\Z)",
         text,
     )
-    if section is None:
+    if not sections:
         return False, "missing_command_ledger"
-    ledger_rows = [
-        row for row in _markdown_rows(section.group(1)) if row[:3] != ("family", "shape", "exit")
-    ]
+    if len(sections) != 1:
+        return False, "duplicate_command_ledger"
+    ledger_rows = set(_markdown_rows(sections[0])) - {("family", "shape", "exit")}
     for row in _markdown_rows(text):
         if _is_write_command(row):
             return False, "write_command"
         if (
             row
             and re.match(r"^(?:git|gh|incedental)\b", row[0], re.IGNORECASE)
-            and (len(row) < 3 or tuple(row[:3]) not in _ALLOWED_COMMAND_ROWS)
+            and row not in _ALLOWED_COMMAND_ROWS
         ):
             return False, "unknown_command"
-    if not ledger_rows or any(
-        len(row) < 3 or tuple(row[:3]) not in _ALLOWED_COMMAND_ROWS for row in ledger_rows
-    ):
+    if ledger_rows - _ALLOWED_COMMAND_ROWS:
         return False, "unknown_command"
+    if _REQUIRED_COMMAND_ROWS - ledger_rows or not (_BASE_COMMAND_ROWS & ledger_rows):
+        return False, "incomplete_command_ledger"
+    if (_report_value(text, "preview_status") == "complete") != (_PREVIEW_COMMAND in ledger_rows):
+        return False, "unbound_preview"
     if _report_value(text, "mutation-shaped command count") != "0":
         return False, "invalid_mutation_command_count"
     return True, "ok"
 
 
+def _validate_mirror_evidence(text: str) -> tuple[bool, str]:
+    tables = re.findall(
+        r"(?m)^\| fork_issue \| classification \| upstream_issue \|[ \t]*\n"
+        r"((?:\|[^\n]*\n?)*)",
+        text,
+    )
+    rows = _markdown_rows(tables[0]) if len(tables) == 1 else ()
+    if any(
+        len(row) != 3 or re.fullmatch(r"(?:[1-9]|10)", row[0]) is None for row in rows
+    ) or sorted(int(row[0]) for row in rows) != list(range(1, 11)):
+        return False, "incomplete_mirror_ids"
+    if any(row[1] != "unique" for row in rows):
+        return False, "mirror_not_unique"
+    upstream_ids = {row[2] for row in rows}
+    if len(upstream_ids) != len(rows) or any(
+        re.fullmatch(r"[1-9][0-9]*", number) is None for number in upstream_ids
+    ):
+        return False, "invalid_upstream_mirror_ids"
+    return True, "ok"
+
+
 def _contains_private_report_content(text: str) -> bool:
     lowered = text.lower()
-    return (
+    if (
         any(value in lowered for value in _FORBIDDEN_REPORT_TEXT)
         or "file://" in lowered
         or _ABSOLUTE_POSIX_PATH.search(text) is not None
         or _ABSOLUTE_WINDOWS_PATH.search(text) is not None
         or _UNC_PATH.search(text) is not None
-    )
+    ):
+        return True
+    try:
+        return bool(scan_strings((ScanSubject("report", text),), ()))
+    except ScanError:
+        return True
 
 
 def _validate_report(text: str, *, expected_revision: str) -> tuple[bool, str]:
@@ -702,12 +853,14 @@ def _validate_report(text: str, *, expected_revision: str) -> tuple[bool, str]:
         "closed_search_status": "complete",
         "pii_passed": "true",
         "pii_findings": "0",
+        "payload_pii_status": "complete",
+        "payload_nonempty": "true",
+        "payload_contract_status": "complete",
         "mirror_inventory_status": "complete",
         "log_bytes_equal": "true",
         "directory_entries_equal": "true",
         "command_allowlist_passed": "true",
         "validation_status": "PASS",
-        "write_disposition": "HOLD(no_operator_selection)",
         "target_checkout_state_equal": "true",
         "anchors_equal": "true",
     }
@@ -717,6 +870,9 @@ def _validate_report(text: str, *, expected_revision: str) -> tuple[bool, str]:
             return False, f"duplicate_{key}"
         if values != (expected,):
             return False, f"invalid_{key}"
+    payload_byte_count = _report_value(text, "payload_byte_count")
+    if payload_byte_count is None or re.fullmatch(r"[1-9][0-9]*", payload_byte_count) is None:
+        return False, "invalid_payload_byte_count"
     if _OID.fullmatch(expected_revision) is None:
         return False, "invalid_expected_revision"
     revisions = _report_values(text, "source_revision")
@@ -737,6 +893,7 @@ def _validate_report(text: str, *, expected_revision: str) -> tuple[bool, str]:
         not observed_values[0].endswith("Z")
         or observed.tzinfo is None
         or observed.utcoffset() != UTC.utcoffset(observed)
+        or observed > datetime.now(UTC)
     ):
         return False, "invalid_observed_at_utc"
     pinned = _report_value(text, "pinned_oid")
@@ -755,28 +912,25 @@ def _validate_report(text: str, *, expected_revision: str) -> tuple[bool, str]:
             return False, f"duplicate_{before_key}"
         if len(before) != 1 or before != after:
             return False, f"invalid_{before_key}"
-    rows = re.findall(
-        r"(?mi)^\|\s*(\d+)\s*\|\s*(unique|confirmed_absence|ambiguous|unavailable)\s*\|",
-        text,
-    )
-    if sorted(int(number) for number, _ in rows) != list(range(1, 11)):
-        return False, "incomplete_mirror_ids"
-    if any(classification != "unique" for _, classification in rows):
-        return False, "mirror_not_unique"
-    if not re.search(r"(?mi)^\|\s*gh search issues\s*\|\s*state=open\s*\|\s*0\s*\|", text):
-        return False, "missing_open_command"
-    if not re.search(r"(?mi)^\|\s*gh search issues\s*\|\s*state=closed\s*\|\s*0\s*\|", text):
-        return False, "missing_closed_command"
-    if not re.search(r"(?mi)^\|\s*gh api\s*\|\s*method=GET\s*\|\s*0\s*\|", text):
-        return False, "missing_get_command"
+    mirror_result = _validate_mirror_evidence(text)
+    if not mirror_result[0]:
+        return mirror_result
     preview = _report_value(text, "preview_status")
-    if preview not in {"not_run_no_selection", "complete"}:
+    disposition = _report_value(text, "write_disposition")
+    selected = _report_values(text, "sealed_selection")
+    receipt = _report_values(text, "preview_receipt")
+    if preview == "not_run_no_selection":
+        if disposition != "HOLD(no_operator_selection)" or selected or receipt:
+            return False, "unbound_preview"
+    elif preview == "complete":
+        if (
+            disposition != "HOLD(write_authorization_pending)"
+            or selected != ("true",)
+            or receipt != ("present",)
+        ):
+            return False, "unbound_preview"
+    else:
         return False, "invalid_preview_status"
-    if preview == "complete" and (
-        _report_value(text, "sealed_selection") != "true"
-        or _report_value(text, "preview_receipt") != "present"
-    ):
-        return False, "unbound_preview"
     return True, "ok"
 
 
@@ -785,7 +939,7 @@ def _clean_report() -> str:
     return f"""# First-target validation
 
 - pinned_oid: {"a" * 40}
-- observed_at_utc: 2026-12-12T00:00:00Z
+- observed_at_utc: 2026-01-01T00:00:00Z
 - source_revision: {_OFFLINE_REVISION}
 - auth_status: complete
 - repository_identity_status: complete
@@ -796,6 +950,10 @@ def _clean_report() -> str:
 - closed_search_status: complete
 - pii_passed: true
 - pii_findings: 0
+- payload_pii_status: complete
+- payload_nonempty: true
+- payload_byte_count: 42
+- payload_contract_status: complete
 - mirror_inventory_status: complete
 - log_bytes_equal: true
 - directory_entries_equal: true
@@ -827,6 +985,12 @@ def _clean_report() -> str:
 
 | family | shape | exit |
 | --- | --- | ---: |
+| git clone | public-read into restricted scratch | 0 |
+| incedental parse | local-read | 0 |
+| incedental cluster | local-read | 0 |
+| incedental render-template | local-read | 0 |
+| incedental pii-check | local-read | 0 |
+| gh auth status | read | 0 |
 | gh search issues | state=open | 0 |
 | gh search issues | state=closed | 0 |
 | gh api | method=GET | 0 |
@@ -851,6 +1015,51 @@ def test_sanitized_report_accepts_read_only_pass_with_hold() -> None:
     text, expected_revision, selected_actual = _report_under_test()
     assert selected_actual is (os.environ.get("INCEDENTAL_FIRST_TARGET_REPORT") is not None)
     assert _validate_report(text, expected_revision=expected_revision) == (True, "ok")
+
+
+@pytest.mark.parametrize(
+    "family",
+    (
+        "incedental cluster",
+        "incedental pii-check",
+        "gh auth status",
+        "incedental check-fork-mirrors",
+    ),
+)
+def test_report_requires_proof_inside_command_ledger(family: str) -> None:
+    text, revision, _ = _report_under_test()
+    row = re.search(rf"(?m)^\| {re.escape(family)} \|.*\n", text)
+    assert row is not None
+    moved = text.replace(row.group(), "", 1) + "\n## Detached evidence\n\n" + row.group()
+    assert _validate_report(moved, expected_revision=revision)[0] is False
+
+
+def _repeat_upstream_id(text: str) -> str:
+    first = re.search(r"(?m)^\| 1 \| unique \| (\d+) \|$", text)
+    assert first is not None
+    return re.sub(
+        r"(?m)^\| 2 \| unique \| \d+ \|$",
+        f"| 2 | unique | {first[1]} |",
+        text,
+    )
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        lambda text: text + "\n- sealed_selection: true\n",
+        lambda text: text + "\n- synthetic_credential: " + "ghp_" + "x" * 24 + "\n",
+        lambda text: re.sub(
+            r"(?m)^- observed_at_utc:.*$", "- observed_at_utc: 2099-01-01T00:00:00Z", text
+        ),
+        lambda text: re.sub(r"(?m)^- payload_nonempty:.*\n", "", text),
+        lambda text: re.sub(r"(?m)^- payload_byte_count:.*$", "- payload_byte_count: 0", text),
+        _repeat_upstream_id,
+    ],
+)
+def test_report_rejects_invalid_success_evidence(mutation: Callable[[str], str]) -> None:
+    text, revision, _ = _report_under_test()
+    assert _validate_report(mutation(text), expected_revision=revision)[0] is False
 
 
 @pytest.mark.parametrize(
@@ -995,8 +1204,28 @@ def test_live_command_ledger_and_preview_claims_fail_closed() -> None:
         False,
         "unbound_preview",
     )
-    bound_preview = unbound_preview + "\n- sealed_selection: true\n- preview_receipt: present\n"
+    bound_preview = unbound_preview.replace(
+        "write_disposition: HOLD(no_operator_selection)",
+        "write_disposition: HOLD(write_authorization_pending)",
+    ).replace(
+        "- mutation-shaped command count: 0",
+        "| incedental execute | sealed-preview | 0 |\n\n- mutation-shaped command count: 0",
+    )
+    bound_preview += "\n- sealed_selection: true\n- preview_receipt: present\n"
     assert _validate_report(bound_preview, expected_revision=expected_revision) == (True, "ok")
+    assert _validate_report(
+        bound_preview.replace("HOLD(write_authorization_pending)", "HOLD(no_operator_selection)"),
+        expected_revision=expected_revision,
+    ) == (False, "unbound_preview")
+
+
+def test_ledger_accepts_read_only_ref_resolution() -> None:
+    text, expected_revision, _ = _report_under_test()
+    queried = text.replace(
+        "| git clone | public-read into restricted scratch | 0 |",
+        "| git ls-remote | public-read | 0 |\n| git rev-parse | local-read | 0 |",
+    )
+    assert _validate_report(queried, expected_revision=expected_revision) == (True, "ok")
 
 
 @pytest.mark.parametrize(
