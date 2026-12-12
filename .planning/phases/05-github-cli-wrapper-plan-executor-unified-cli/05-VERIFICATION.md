@@ -1,6 +1,6 @@
 ---
 phase: 05-github-cli-wrapper-plan-executor-unified-cli
-verified: 2026-12-11T21:18:31Z
+verified: 2026-12-12T13:45:07Z
 status: passed
 score: 28/28 must-haves verified
 covered_files:
@@ -33,7 +33,7 @@ covered_files:
   - tests/test_pii.py
   - tests/test_write_guards.py
   - uv.lock
-covered_digest: "v4:sha256:3977335600242941888e5647531fbadc70ff5a89c2843228ec55bc50642d5e7d"
+covered_digest: "v4:sha256:80c3d0ccbca491ab725b25dedcce7ab2eb6b32dd6ebf411f22cae5855aacacc9"
 behavior_unverified: 0
 overrides_applied: 0
 decision_coverage:
@@ -52,13 +52,13 @@ re_verification:
 
 ## Current-head stale-evidence refresh
 
-Verified the report's covered inputs at `ee6fa86c51e341f966fff072758a48fc3fa2ba3e`. Since the prior pass, only `tests/test_execute.py`, `tests/test_execute_remote.py`, `tests/test_execute_fork.py`, and `tests/test_fork_mirrors.py` changed. The exact diff adds strict collection/callable types, casts at decoded JSON boundaries, and typed wrappers that call the original journal, parser, scanner and executor functions directly after monkeypatching. No assertion, expected receipt, fake-GitHub observation, production file, public contract, or fixture changed.
+Verified the report's complete covered-file list at signed current HEAD `1f8397e2b2357a904a94ecc6ba0895ee64b2fc85`. Compared with the prior passed snapshot `63a9d1b5f2f0de982424307faa767de5558b898f`, the only changed covered input is `docs/SPEC.md`. The exact 12-line replacement is confined to Section 5's Phase 06 five-stage skill workflow: it documents the fixed bare-keyword search, pinned checkout, exact selection and separate authorization flow. The immediately following version-one approval producer contract — envelope fields, action rules, fork template and labels, canonical digest and receipt semantics consumed by Phase 05 — is unchanged.
 
-Fresh isolated controls passed for LINK_ONLY preview/write, upstream lost-reply recovery, fork preview/create, and ordered ambiguous mirror discovery. A parallel attempt to run the larger mixed producer control hit the managed sandbox's 9.8-second fake-process bound with no result; it is not counted as a pass. The current-head host offline gate independently returned exit 0 with 754 passed and two opt-in advisory-service skips. Real Gitleaks controls, Ruff lint/format, and strict mypy over all 39 `src` and `tests` files passed, directly exercising the issue #29 typing repair.
+All covered runtime, configuration, public API, fixture and Phase 05 test files are byte-identical to the prior pass. The parent-owned current focused regression run passed 15 binding, later-status preflight, producer and selective-application cases with 120 deselected. The locked suite at signed code tip `b3b6cf43ac8e18022b90ce409aef5fafe13eaa8a` passed 861 tests with four opt-in skips and 51 subtests; those inputs remain unchanged at current HEAD.
 
-Graphify's current branch graph (refreshed at this HEAD, with no `.needs_update` marker) traces `cli.main` to `execute_plan`, both the mirror CLI and executor to `find_mirrors`, and the executor's checkpoint/preflight calls. GSD still verifies all 13 declared artifacts; the three literal 05-01 links pass, while the six 05-02/05-03 literal path checks remain false negatives resolved by the current imports, call graph and offline process controls documented below. Changed-test scans found no debt markers, disabled tests, stubs or circular expected-value generation. Decision coverage remains 4/4.
+The previous artifact, wiring, anti-pattern, test-quality and 4/4 decision-coverage findings therefore carry forward without reinterpretation. The canonical fingerprint was recomputed over the original covered list; no Phase 06 planning or review artifact was added to Phase 05's evidence scope.
 
-**Verdict** Passed. All three roadmap criteria, 25 additional plan truths and four prohibitions have offline evidence. Initial verification against `feature/phase-05` at `37d8c8a4c80034ba0f14471082c08c29cc66651d`. A Git comparison against the tested implementation tip `cc9c9aa928ca78155392bd118948c6c1f32e45a9` returned an empty diff for `src/`, `tests/`, `docs/SPEC.md`, `pyproject.toml` and `uv.lock`.
+**Verdict** Passed. All three roadmap criteria, 25 additional plan truths and four prohibitions retain offline evidence. The Phase 05 implementation and producer contract are unchanged; the sole covered-file drift describes the downstream Phase 06 workflow without altering Phase 05 behavior or accepted input.
 
 The roadmap goal is to detect personal-fork mirrors idempotently, preview full triage plans, and safely execute approved upstream and fork actions with per-cluster log checkpointing. Phase 06 owns first-target validation with live GitHub and the real incident log. [Roadmap](../../ROADMAP.md)
 
