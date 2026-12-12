@@ -22,6 +22,7 @@ from test_execute_remote import remote_approval as remote_approval
 from test_fork_mirrors import FORK, _fork_pages, _mirror, _url
 from test_fork_mirrors import fork_gh as fork_gh
 
+from incedental.config import load_profile
 from incedental.pii import ScanError, ScanSubject, scan_strings
 
 UPSTREAM = "example-org/example-repo"
@@ -821,7 +822,7 @@ def _validate_mirror_evidence(text: str) -> tuple[bool, str]:
     return True, "ok"
 
 
-def _contains_private_report_content(text: str) -> bool:
+def _contains_private_report_content(text: str, pii_patterns: Sequence[str]) -> bool:
     lowered = text.lower()
     if (
         any(value in lowered for value in _FORBIDDEN_REPORT_TEXT)
@@ -832,13 +833,15 @@ def _contains_private_report_content(text: str) -> bool:
     ):
         return True
     try:
-        return bool(scan_strings((ScanSubject("report", text),), ()))
+        return bool(scan_strings((ScanSubject("report", text),), pii_patterns))
     except ScanError:
         return True
 
 
-def _validate_report(text: str, *, expected_revision: str) -> tuple[bool, str]:
-    if _contains_private_report_content(text):
+def _validate_report(
+    text: str, *, expected_revision: str, pii_patterns: Sequence[str] = ()
+) -> tuple[bool, str]:
+    if _contains_private_report_content(text, pii_patterns):
         return False, "private_content"
     command_result = _validate_command_ledger(text)
     if not command_result[0]:
@@ -1014,7 +1017,24 @@ def _report_under_test() -> tuple[str, str, bool]:
 def test_sanitized_report_accepts_read_only_pass_with_hold() -> None:
     text, expected_revision, selected_actual = _report_under_test()
     assert selected_actual is (os.environ.get("INCEDENTAL_FIRST_TARGET_REPORT") is not None)
-    assert _validate_report(text, expected_revision=expected_revision) == (True, "ok")
+    profile_path = os.environ.get("INCEDENTAL_FIRST_TARGET_PROFILE")
+    patterns = load_profile(Path(profile_path)).pii_patterns if profile_path else ()
+    assert _validate_report(text, expected_revision=expected_revision, pii_patterns=patterns) == (
+        True,
+        "ok",
+    )
+
+
+def test_report_rejects_a_profile_specific_private_marker() -> None:
+    marker = "fictional-operated-node.invalid"
+    text, revision, _ = _report_under_test()
+    changed = text + f"\n- synthetic_note: {marker}\n"
+    patterns = (re.escape(marker),)
+    assert _validate_report(text, expected_revision=revision, pii_patterns=patterns) == (True, "ok")
+    assert _validate_report(changed, expected_revision=revision, pii_patterns=patterns) == (
+        False,
+        "private_content",
+    )
 
 
 @pytest.mark.parametrize(
