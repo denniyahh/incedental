@@ -2,9 +2,9 @@
 phase: "02"
 slug: "lossless-markdown-parser-atomic-status-updater"
 # status lifecycle: draft (seeded by plan-phase) → validated (set by validate-phase §6)
-# audit-milestone §5.5 distinguishes NOT-VALIDATED (draft) from PARTIAL (validated + nyquist_compliant: true) (#2117)
+# audit-milestone §5.5 classifies validated reports with nyquist_compliant: false as PARTIAL.
 status: validated
-nyquist_compliant: false
+nyquist_compliant: true
 wave_0_complete: true
 created: "2026-12-06"
 ---
@@ -76,7 +76,7 @@ Task IDs are assigned by the planner; this map lists the guard-level tests each 
 
 | Behavior | Requirement | Why Manual | Test Instructions |
 |----------|-------------|------------|-------------------|
-| Real-log parse counts | PARSE-01/02 | Real log is personal data and is not committed (D-30) | `uv run incedental --config <profile> parse` against `~/.config/agents/gsd-manual-fix-incidents.md`: expect 206 entries; open 155 / upstreamed 27 / triaged 10 / wont-fix 6 / bypassed 3 / closed 1 / missing 4. Read-only. |
+| Real-log parse counts | PARSE-01/02 | Real log is personal data and is not committed (D-30) | Run `uv run incedental --config <profile> parse` read-only against the configured incident log and compare the count with that run's independently observed baseline. The append-only log can grow between runs. The Phase 06 live ledger records the latest bounded run and byte-preservation evidence. |
 
 ---
 
@@ -91,10 +91,22 @@ Task IDs are assigned by the planner; this map lists the guard-level tests each 
 
 **Approval:** approved 2026-12-06 (validate-phase audit: 18/18 guard rows covered, full suite 328 passed)
 
+At milestone close, the nine mapped parser and updater test files passed 159 tests at `7dd5025`.
+The earlier approval and all 18 green rows support compliant status. The Phase 06 rerun recorded
+235 entries and equal log bytes before and after the read-only validation.
+
 ## Validation Audit 2026-12-06
 
 | Metric | Count |
 |---|---|
 | Gaps found | 0 |
 | Resolved | 0 |
+| Escalated | 0 |
+
+## Validation Audit 2026-12-12
+
+| Metric | Count |
+|---|---|
+| Gaps found | 1 |
+| Resolved | 1 |
 | Escalated | 0 |
