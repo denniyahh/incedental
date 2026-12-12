@@ -3,6 +3,8 @@
 import json
 import re
 import shlex
+import shutil
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -26,14 +28,26 @@ SOURCE_VERDICTS = (
 )
 UPSTREAM_ACTIONS = ("CREATE_NEW", "ADD_EVIDENCE", "LINK_ONLY")
 SEARCH_FIELDS = "number,url,title,state,isPullRequest"
+PREVIEW_COMMAND = 'incedental --config "$PROFILE" execute --plan "$APPROVAL"'
+WRITE_COMMAND = f"{PREVIEW_COMMAND} --write"
+EXTRA_SAFETY_RULES = (
+    "Never fetch,\ncheckout, reset, clean, stash, switch, "
+    "or otherwise write in the operator checkout.",
+    "A mismatch is a blocking `HOLD(operator_checkout_changed)`;",
+    "exclude reserved words `AND`,\n`OR`, and `NOT` case-insensitively.",
+    "do not infer an empty log.",
+    "Unselected rows are absent from the approval.",
+    "Silence, a read-only request, table review, or a\n"
+    "request to continue validation is not selection.",
+    "Never issue direct `gh issue create`, `gh issue comment`, "
+    "or log-write commands from this skill.",
+)
 REQUIRED_COMMANDS = (
     'incedental --config "$PROFILE" parse',
     'incedental --config "$PROFILE" cluster',
-    'incedental --config "$PROFILE" render-template',
+    'incedental --config "$TEMPLATE_PROFILE" render-template',
     'incedental --config "$PROFILE" pii-check "$PAYLOAD_ONLY"',
     'incedental --config "$PROFILE" check-fork-mirrors',
-    'incedental --config "$PROFILE" execute --plan "$APPROVAL"',
-    'incedental --config "$PROFILE" execute --plan "$APPROVAL" --write',
 )
 GUARDS = {
     "pinned OID reuse": (
@@ -48,8 +62,15 @@ GUARDS = {
     "explicit fork choice": "Set `fork_repo` to the intended fork, or to `null` to skip mirroring.",
     "search saturation": "Treat a result with 100 rows as saturated and incomplete.",
     "refreshed issue state": "Reconcile the current state with a direct read of that exact issue.",
-    "deferred new mirror": "Record `pending_upstream_identity` for preview.",
+    "deferred new mirror": "Expect `pending_upstream_identity` in the preview receipt",
     "review exact payloads": "Have the operator inspect each exact screened payload",
+    "pinned template checkout": (
+        "`local_checkout` set to the disposable checkout at the verified OID."
+    ),
+    "inspect renderer status": "inspect the JSON result's `template_source`, `fallback_used`",
+    "strict payload JSON": (
+        "Keep the `.json` suffix on the payload file to request strict JSON screening."
+    ),
     "literal raw statuses": "Copy the matched `status_raw` verbatim into `expected_status_raw`.",
     "unavailable routes to HOLD": (
         "Route every failed, incomplete, uncertain, or conflicting lookup to "
@@ -75,6 +96,9 @@ GUARDS = {
     "preview before write": (
         "Preview the sealed approval successfully before any write form is eligible."
     ),
+    "require dry run receipt": "Require exit zero, `dry_run: true`",
+    "reject receipt errors": "`pii_passed: true`, no `error` field",
+    "no empty selection": "stop without sealing an empty approval or running a preview.",
     "renewed approval after drift": (
         "If any bound field or payload changes, discard the old authorization, allocate a "
         "fresh approval ID, reseal, preview again, and obtain renewed operator approval."
@@ -113,7 +137,7 @@ def _assert_search_commands(text: str) -> None:
             "--json",
             SEARCH_FIELDS,
             "--",
-            "is:issue $IDENTIFIER",
+            "$IDENTIFIER",
         ]
         for state in ("open", "closed")
     ]
@@ -129,9 +153,14 @@ def _assert_contract(text: str) -> None:
     assert len(text.splitlines()) < 500
     for command in REQUIRED_COMMANDS:
         assert command in text
-    for guard in GUARDS.values():
+    for guard in (*GUARDS.values(), *EXTRA_SAFETY_RULES):
         assert guard in text
     _assert_search_commands(text)
+
+    execution = [
+        line.strip() for line in text.splitlines() if line.strip().startswith(PREVIEW_COMMAND)
+    ]
+    assert execution == [PREVIEW_COMMAND, WRITE_COMMAND]
 
     verdicts = tuple(
         re.findall(
@@ -193,6 +222,7 @@ class SkillContractTests(unittest.TestCase):
             "--limit 100",
             f"--json {SEARCH_FIELDS}",
             '--repo "$UPSTREAM_REPO"',
+            '-- "$IDENTIFIER"',
         ):
             with self.subTest(change=change), self.assertRaises(AssertionError):
                 _assert_search_commands(skill.replace(change, "", 1))
@@ -205,6 +235,54 @@ class SkillContractTests(unittest.TestCase):
                 self.assertEqual(skill.count(guard), 1)
                 with self.assertRaises(AssertionError):
                     _assert_contract(skill.replace(guard, f"[removed {name}]", 1))
+
+    def test_preview_command_and_order_have_isolated_failing_mutations(self) -> None:
+        skill = self._skill()
+        preview_line = f"\n{PREVIEW_COMMAND}\n"
+        write_line = f"\n{WRITE_COMMAND}\n"
+        self.assertEqual(skill.count(preview_line), 1)
+        self.assertEqual(skill.count(write_line), 1)
+        swapped = skill.replace(write_line, "\n%write%\n", 1)
+        swapped = swapped.replace(preview_line, write_line, 1).replace(
+            "\n%write%\n", preview_line, 1
+        )
+        mutations = {"preview removed": skill.replace(preview_line, "\n", 1), "swapped": swapped}
+        for name, mutation in mutations.items():
+            with self.subTest(mutation=name), self.assertRaises(AssertionError):
+                _assert_contract(mutation)
+
+    def test_checkout_and_selection_rules_have_isolated_failing_mutations(self) -> None:
+        skill = self._skill()
+        for rule in EXTRA_SAFETY_RULES:
+            with self.subTest(rule=rule):
+                self.assertEqual(skill.count(rule), 1)
+                with self.assertRaises(AssertionError):
+                    _assert_contract(skill.replace(rule, "", 1))
+
+    def test_copied_skill_carries_the_approval_contract(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            installed = Path(directory) / ".agents" / "skills" / "incident-triage"
+            installed.mkdir(parents=True)
+            text = shutil.copyfile(SKILL_PATH, installed / SKILL_PATH.name).read_text(
+                encoding="utf-8"
+            )
+            self.assertFalse((Path(directory) / "docs" / "SPEC.md").exists())
+            contract = _between(
+                text, "<!-- approval-contract:start -->", "<!-- approval-contract:end -->"
+            )
+            for required in (
+                "`schema_version`",
+                "`target_status_template`",
+                "`upstreamed ({upstream_url})`",
+                "`Upstream: {upstream_url}`",
+                "`Incident dates: `",
+                "`fork_label_group`",
+                "`fork_operation_id`",
+                "nonempty text before the marker",
+                "deduplicat",
+            ):
+                with self.subTest(required=required):
+                    self.assertIn(required, contract)
 
     def test_prompt_like_incident_text_never_enters_bounded_inputs(self) -> None:
         skill = self._skill()

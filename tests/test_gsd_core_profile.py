@@ -90,7 +90,7 @@ print(json.dumps({
     "fork_repo": profile.fork_repo,
     "local_checkout": str(profile.local_checkout),
     "base_ref": profile.base_ref,
-    "issue_template": str(profile.issue_template.relative_to(profile.local_checkout)),
+    "issue_template": profile.issue_template.relative_to(profile.local_checkout).as_posix(),
     "fork_labels": {key: list(value) for key, value in profile.fork_labels.items()},
     "pii_patterns": list(profile.pii_patterns),
     "min_version_for_active": list(profile.min_version_for_active or ()),

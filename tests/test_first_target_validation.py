@@ -149,7 +149,7 @@ def _isolated_git_env(root: Path) -> dict[str, str]:
     home.mkdir()
     xdg.mkdir()
     return {
-        **os.environ,
+        **{key: value for key, value in os.environ.items() if not key.startswith("GIT_")},
         "HOME": str(home),
         "XDG_CONFIG_HOME": str(xdg),
         "GIT_CONFIG_NOSYSTEM": "1",
@@ -173,7 +173,29 @@ def _git(repo: Path, env: Mapping[str, str], *args: str) -> str:
     return result.stdout.strip()
 
 
-def test_pinned_oid_survives_checkout_drift(tmp_path: Path) -> None:
+@pytest.mark.parametrize("inherit_git_paths", [False, True])
+def test_pinned_oid_survives_checkout_drift(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inherit_git_paths: bool
+) -> None:
+    for key in tuple(os.environ):
+        if key.startswith("GIT_"):
+            monkeypatch.delenv(key)
+    if inherit_git_paths:
+        outer = tmp_path / "outer"
+        outer.mkdir()
+        outer_env = _isolated_git_env(outer)
+        _git(outer, outer_env, "init", "-b", "main")
+        _git(outer, outer_env, "config", "user.name", "Synthetic Test")
+        _git(outer, outer_env, "config", "user.email", "synthetic@example.invalid")
+        (outer / "outer.txt").write_text("outer control\n", encoding="utf-8")
+        _git(outer, outer_env, "add", "outer.txt")
+        _git(outer, outer_env, "commit", "-m", "outer control")
+        outer_head = _git(outer, outer_env, "rev-parse", "HEAD")
+        outer_index = outer / ".git" / "index"
+        outer_index_bytes = outer_index.read_bytes()
+        monkeypatch.setenv("GIT_DIR", str(outer / ".git"))
+        monkeypatch.setenv("GIT_INDEX_FILE", str(outer_index))
+
     env = _isolated_git_env(tmp_path)
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -192,6 +214,10 @@ def test_pinned_oid_survives_checkout_drift(tmp_path: Path) -> None:
     assert _git(repo, env, "show", f"{pinned_oid}:evidence.txt") == "pinned-value"
     assert evidence.read_text(encoding="utf-8") == "checkout-drift-value\n"
     assert _git(repo, env, "show", "HEAD:evidence.txt") == "checkout-drift-value"
+    assert (repo / ".git").is_dir()
+    if inherit_git_paths:
+        assert _git(outer, outer_env, "rev-parse", "HEAD") == outer_head
+        assert outer_index.read_bytes() == outer_index_bytes
 
 
 @pytest.mark.parametrize(
@@ -249,7 +275,7 @@ if len(args) == 12 and args[:5] == [
     allowed = (
         args[5] in {"open", "closed"}
         and args[6:11] == ["--limit", "100", "--json", "number,url,title,state,isPullRequest", "--"]
-        and re.fullmatch(r"is:issue [A-Za-z0-9][A-Za-z0-9._-]*", args[11]) is not None
+        and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", args[11]) is not None
     )
 elif args[:3] == ["api", "--method", "GET"]:
     allowed = len(args) == 4 and args[3].startswith("repos/example-org/example-repo/")
@@ -320,7 +346,7 @@ def _search_session(
                 "--json",
                 _SEARCH_FIELDS,
                 "--",
-                f"is:issue {identifier}",
+                identifier,
             )
             if result.returncode != 0:
                 return _hold("upstream_search_unavailable")
@@ -352,6 +378,16 @@ def test_read_allowlist_accepts_only_complete_reads(tmp_path: Path) -> None:
     assert (
         _search_session(root, env, ["cache", "resolve-model"], ["open", "closed"]).status == "READY"
     )
+    calls = [
+        json.loads(line) for line in (root / "calls.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    assert [call[5] for call in calls] == ["open", "closed", "open", "closed"]
+    assert [call[11:] for call in calls] == [
+        ["cache"],
+        ["cache"],
+        ["resolve-model"],
+        ["resolve-model"],
+    ]
     get = _fake_gh(root, env, "api", "--method", "GET", f"repos/{UPSTREAM}/issues/12")
     assert get.returncode == 0
     assert (root / "remote.json").read_bytes() == before
@@ -364,6 +400,20 @@ def test_read_allowlist_accepts_only_complete_reads(tmp_path: Path) -> None:
         ("issue", "comment", "12", "--repo", UPSTREAM),
         ("api", "--method", "POST", f"repos/{UPSTREAM}/issues"),
         ("search", "issues", "--repo", UPSTREAM, "--json", "number,url,title,isPullRequest"),
+        (
+            "search",
+            "issues",
+            "--repo",
+            UPSTREAM,
+            "--state",
+            "closed",
+            "--limit",
+            str(_SEARCH_LIMIT),
+            "--json",
+            _SEARCH_FIELDS,
+            "--",
+            "is:issue cache",
+        ),
     ],
 )
 def test_read_allowlist_rejects_write_or_incomplete_shapes(
@@ -572,8 +622,23 @@ def test_preview_runs_normal_entry_points_without_mutation(
     fork_approval: _Approval, fork_gh: Path
 ) -> None:
     producer = _producer_case(fork_approval, fork_gh)
+    parsed = _producer_cli(producer, "parse")
+    assert parsed.returncode == 0, parsed.stderr
+    parsed_statuses = {
+        entry["anchor"]: entry["status_raw"] for entry in json.loads(parsed.stdout)["entries"]
+    }
+    approved_clusters = cast(list[dict[str, object]], producer.document["clusters"])
+    for approved in approved_clusters:
+        for anchor in cast(list[dict[str, str]], approved["entry_anchors"]):
+            assert parsed_statuses[anchor["anchor"]] == anchor["expected_status_raw"]
     cluster = _producer_cli(producer, "cluster")
     assert cluster.returncode == 0, cluster.stderr
+    load_profile(producer.profile).local_checkout.mkdir()
+    rendered = _producer_cli(producer, "render-template")
+    assert rendered.returncode == 0, rendered.stderr
+    template = json.loads(rendered.stdout)
+    assert template["fallback_used"] is True
+    assert template["fallback_reason"] == "missing"
     payload = _producer_draft(producer)
     pii = _producer_cli(producer, "pii-check", str(payload))
     assert pii.returncode == 0, pii.stderr
@@ -587,8 +652,18 @@ def test_preview_runs_normal_entry_points_without_mutation(
     before = _safe_snapshot(producer, fork_gh)
     preview = _producer_cli(producer, "execute", "--plan", str(producer.path))
     rows = _rows(preview)
-    assert json.loads(preview.stdout)["dry_run"] is True
+    receipt = json.loads(preview.stdout)
+    assert receipt["dry_run"] is True
+    assert receipt["pii_passed"] is True
+    assert "error" not in receipt
     assert rows and all(row["outcome"] == "planned" for row in rows)
+    assert [row["safe_url"] for row in rows] == [None, *(_url(UPSTREAM, n) for n in (12, 24, 35))]
+    assert [row["fork_disposition"] for row in rows] == [
+        "pending_upstream_identity",
+        "reuse",
+        "skip",
+        "create",
+    ]
     assert _safe_snapshot(producer, fork_gh) == before
     assert _posts(fork_gh) == []
 
@@ -723,6 +798,9 @@ _ALLOWED_COMMAND_ROWS = (
     | {
         _PREVIEW_COMMAND,
         ("git rev-parse", "local-read", "0"),
+        ("git remote get-url", "local-read", "0"),
+        ("git merge-base", "local-read", "0"),
+        ("git log", "local-read", "0"),
         ("git status", "local-read", "0"),
         ("git symbolic-ref", "local-read", "0"),
         ("git show", "local-read", "0"),
@@ -902,18 +980,19 @@ def _validate_report(
     pinned = _report_value(text, "pinned_oid")
     if pinned is None or _OID.fullmatch(pinned) is None:
         return False, "invalid_pinned_oid"
-    preservation_pairs = (
-        ("log_byte_count_before", "log_byte_count_after"),
-        ("log_mode_before", "log_mode_after"),
-        ("directory_digest_before", "directory_digest_after"),
-        ("anchor_digest_before", "anchor_digest_after"),
-    )
-    for before_key, after_key in preservation_pairs:
+    preservation_patterns = {
+        "log_byte_count": r"[1-9][0-9]*",
+        "log_mode": r"[0-7]{3,4}",
+        "directory_digest": r"[0-9a-f]{64}",
+        "anchor_digest": r"[0-9a-f]{64}",
+    }
+    for field, pattern in preservation_patterns.items():
+        before_key = f"{field}_before"
         before = _report_values(text, before_key)
-        after = _report_values(text, after_key)
+        after = _report_values(text, f"{field}_after")
         if len(before) > 1 or len(after) > 1:
             return False, f"duplicate_{before_key}"
-        if len(before) != 1 or before != after:
+        if len(before) != 1 or before != after or re.fullmatch(pattern, before[0]) is None:
             return False, f"invalid_{before_key}"
     mirror_result = _validate_mirror_evidence(text)
     if not mirror_result[0]:
@@ -922,14 +1001,23 @@ def _validate_report(
     disposition = _report_value(text, "write_disposition")
     selected = _report_values(text, "sealed_selection")
     receipt = _report_values(text, "preview_receipt")
+    preview_dry_run = _report_values(text, "preview_dry_run")
+    preview_pii_passed = _report_values(text, "preview_pii_passed")
+    planned = _report_values(text, "preview_planned_count")
     if preview == "not_run_no_selection":
-        if disposition != "HOLD(no_operator_selection)" or selected or receipt:
+        if disposition != "HOLD(no_operator_selection)" or any(
+            (selected, receipt, preview_dry_run, preview_pii_passed, planned)
+        ):
             return False, "unbound_preview"
     elif preview == "complete":
         if (
             disposition != "HOLD(write_authorization_pending)"
             or selected != ("true",)
             or receipt != ("present",)
+            or preview_dry_run != ("true",)
+            or preview_pii_passed != ("true",)
+            or len(planned) != 1
+            or re.fullmatch(r"[1-9][0-9]*", planned[0]) is None
         ):
             return False, "unbound_preview"
     else:
@@ -1210,42 +1298,92 @@ def test_sanitized_report_rejects_isolated_mutations(
     )
 
 
-def test_live_command_ledger_and_preview_claims_fail_closed() -> None:
-    text, expected_revision, _ = _report_under_test()
+@pytest.mark.parametrize("replay_selected_fixture", [False, True])
+def test_live_command_ledger_and_preview_claims_fail_closed(replay_selected_fixture: bool) -> None:
+    if replay_selected_fixture:
+        text, expected_revision = _selected_preview_report(), _OFFLINE_REVISION
+    else:
+        text, expected_revision, _ = _report_under_test()
+    assert _validate_report(text, expected_revision=expected_revision) == (True, "ok")
     write_ledger = text + "\n| incedental execute --write | selected | 0 |\n"
     assert _validate_report(write_ledger, expected_revision=expected_revision) == (
         False,
         "write_command",
     )
-    unbound_preview = text.replace(
-        "preview_status: not_run_no_selection", "preview_status: complete"
-    )
-    assert _validate_report(unbound_preview, expected_revision=expected_revision) == (
+    if _report_value(text, "preview_status") == "complete":
+        contradictory = text.replace(
+            "HOLD(write_authorization_pending)", "HOLD(no_operator_selection)"
+        )
+    else:
+        contradictory = text.replace(
+            "preview_status: not_run_no_selection", "preview_status: complete"
+        )
+    assert _validate_report(contradictory, expected_revision=expected_revision) == (
         False,
         "unbound_preview",
     )
-    bound_preview = unbound_preview.replace(
+
+
+def _selected_preview_report() -> str:
+    return _clean_report().replace(
+        "preview_status: not_run_no_selection", "preview_status: complete"
+    ).replace(
         "write_disposition: HOLD(no_operator_selection)",
         "write_disposition: HOLD(write_authorization_pending)",
     ).replace(
         "- mutation-shaped command count: 0",
         "| incedental execute | sealed-preview | 0 |\n\n- mutation-shaped command count: 0",
+    ) + (
+        "\n- sealed_selection: true\n- preview_receipt: present\n"
+        "- preview_dry_run: true\n- preview_pii_passed: true\n- preview_planned_count: 1\n"
     )
-    bound_preview += "\n- sealed_selection: true\n- preview_receipt: present\n"
-    assert _validate_report(bound_preview, expected_revision=expected_revision) == (True, "ok")
-    assert _validate_report(
-        bound_preview.replace("HOLD(write_authorization_pending)", "HOLD(no_operator_selection)"),
-        expected_revision=expected_revision,
-    ) == (False, "unbound_preview")
+
+
+@pytest.mark.parametrize(
+    ("key", "bad_value"),
+    [
+        ("preview_receipt", "unknown"),
+        ("preview_dry_run", "false"),
+        ("preview_pii_passed", "false"),
+        ("preview_planned_count", "0"),
+    ],
+)
+def test_selected_preview_requires_successful_receipt_evidence(key: str, bad_value: str) -> None:
+    report = _selected_preview_report()
+    assert _validate_report(report, expected_revision=_OFFLINE_REVISION) == (True, "ok")
+    changed = re.sub(rf"(?m)^(- {key}: ).+$", rf"\g<1>{bad_value}", report)
+    assert _validate_report(changed, expected_revision=_OFFLINE_REVISION) == (
+        False,
+        "unbound_preview",
+    )
 
 
 def test_ledger_accepts_read_only_ref_resolution() -> None:
     text, expected_revision, _ = _report_under_test()
     queried = text.replace(
         "| git clone | public-read into restricted scratch | 0 |",
-        "| git ls-remote | public-read | 0 |\n| git rev-parse | local-read | 0 |",
+        "| git ls-remote | public-read | 0 |\n| git rev-parse | local-read | 0 |\n"
+        "| git remote get-url | local-read | 0 |\n| git merge-base | local-read | 0 |",
     )
     assert _validate_report(queried, expected_revision=expected_revision) == (True, "ok")
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("log_byte_count", "unknown"),
+        ("log_mode", "888"),
+        ("directory_digest", "a" * 63),
+        ("anchor_digest", "g" * 64),
+    ],
+)
+def test_matching_malformed_preservation_evidence_holds(field: str, value: str) -> None:
+    text, expected_revision, _ = _report_under_test()
+    malformed = re.sub(rf"(?m)^(- {field}_(?:before|after):).*$", rf"\1 {value}", text)
+    assert _validate_report(malformed, expected_revision=expected_revision) == (
+        False,
+        f"invalid_{field}_before",
+    )
 
 
 @pytest.mark.parametrize(
