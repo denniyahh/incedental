@@ -14,16 +14,16 @@ Turn noisy, append-only incident logs into verified, deduplicated, PII-free upst
 
 - ✓ Lossless Markdown incident-log parser (`parse`) with multiline fields, version normalization, stable anchors, and upstream references — Phase 2
 - ✓ Atomic Status line updater (`apply-status`) with dry-run previews and compare-and-swap protection — Phase 2
+- ✓ JSON profile loading with configurable log fields, repository targets, templates, and PII patterns — Phase 1
+- ✓ Deterministic clustering that separates already linked incidents from untriaged open entries — Phase 3
+- ✓ GitHub issue-form rendering with a standard fallback and fail-closed PII screening — Phase 4
 - ✓ GitHub CLI mirror discovery, approval previews, and recoverable issue, comment, and fork execution — Phase 05
+- ✓ Portable five-stage `incident-triage` skill with pinned verification, bounded duplicate search, screened payload review, and explicit write authorization — Phase 06
+- ✓ Loadable `gsd-core` example profile and read-only validation against the real incident log and all ten baseline fork mirrors — Phase 06
 
 ### Active
 
-- [ ] JSON profile schema and loader (`config.py`) supporting arbitrary log field mappings, optional `fork_repo`, `issue_template`, `pii_patterns`, and `min_version_for_active`
-- [ ] Deterministic intra-log deduplication and clustering (`cluster`) separating pre-linked entries from un-triaged `open` entries and grouping by normalized `(component, artifact)` and text similarity
-- [ ] GitHub issue template parser and draft renderer (`render-template`) supporting `.github/ISSUE_TEMPLATE/*.yml` with a clean standard fallback
-- [ ] Fail-closed deterministic PII and private-path guard (`pii-check`) combining configured `pii_patterns` with built-in home-directory and secret regexes
-- [ ] Portable 5-stage AI agent skill (`skills/incident-triage/SKILL.md`) implementing parse/cluster, parallel codebase verification at `base_ref`, upstream duplicate search, draft/PII/fork-mirror batch approval table, and `--write` execution
-- [ ] Example profile (`profiles/gsd-core.example.json`) and verified dry-run against `~/.config/agents/gsd-manual-fix-incidents.md` detecting existing `denniyahh/gsd-core` `#1`–`#10` mirrors
+All current roadmap requirements have been verified.
 
 ### Out of Scope
 
@@ -34,7 +34,7 @@ Turn noisy, append-only incident logs into verified, deduplicated, PII-free upst
 ## Context
 
 - Full design, profile schema, CLI interface, and suggested build order are documented in `docs/SPEC.md`.
-- First real-world target is `open-gsd/gsd-core` (base `upstream/next`, template `.github/ISSUE_TEMPLATE/bug_report.yml`) with personal fork `denniyahh/gsd-core` (issues `#1`–`#10` already seeded as of 2026-12-04) and source log `~/.config/agents/gsd-manual-fix-incidents.md` (257 KB, 202 entries, ~150+ `open`).
+- The first real-world target is `open-gsd/gsd-core` at `upstream/next` with personal fork `denniyahh/gsd-core`. The Phase 06 revalidation parsed 232 incident entries, identified 168 open unlinked clusters, and verified all ten baseline fork mirrors. [Live validation ledger](phases/06-portable-5-stage-agent-skill-first-target-validation/06-FIRST-TARGET-VALIDATION.md)
 - Host environment has Python 3.15.2 and `uv` 0.13.10 installed on immutable Fedora Kinoite.
 
 ## Constraints
@@ -61,6 +61,9 @@ Turn noisy, append-only incident logs into verified, deduplicated, PII-free upst
 | Resolve complete all-state fork inventory to a unique declared mirror target | Ambiguous or unavailable inventory cannot authorize another mirror | Verified offline in Phase 05 (D-49) |
 | Seal repositories, log target, status label, selected anchors, and outbound fields | A producer cannot reuse an approval after a material change | Verified offline in Phase 05 (D-50) |
 | Preflight the full batch and checkpoint one cluster at a time | Earlier verified checkpoints remain usable after a later failure | Verified offline in Phase 05 (D-51) |
+| Verify one immutable commit in a disposable checkout | Keep all workers on the same upstream revision while preserving the operator checkout | Verified in Phase 06 (D-52) |
+| Separate screened payload review, sealed selection, and write authorization | Give the operator the exact outbound content and entries before committing to an action | Verified in Phase 06 (D-53 through D-55) |
+| Use an adapted private profile for the first-target read-only run | Check actual payloads and mirror mappings without changing live issue or log state | Verified in Phase 06 (D-56 and D-57) |
 
 ## Evolution
 
@@ -80,4 +83,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-12-11 after Phase 05*
+*Last updated: 2026-12-12 after Phase 06*
