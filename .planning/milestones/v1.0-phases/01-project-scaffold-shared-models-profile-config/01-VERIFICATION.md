@@ -4,7 +4,7 @@ verified: 2026-12-11T21:20:50Z
 status: passed
 score: 12/12 grouped must-haves verified
 covered_files:
-  - ".planning/REQUIREMENTS.md"
+  - ".planning/milestones/v1.0-REQUIREMENTS.md"
   - ".planning/milestones/v1.0-phases/01-project-scaffold-shared-models-profile-config/01-01-PLAN.md"
   - ".planning/milestones/v1.0-phases/01-project-scaffold-shared-models-profile-config/01-01-SUMMARY.md"
   - ".planning/milestones/v1.0-phases/01-project-scaffold-shared-models-profile-config/01-02-PLAN.md"
@@ -42,7 +42,7 @@ covered_files:
   - "tests/test_profile_edge_inputs.py"
   - "tests/test_profile_hardening.py"
   - "uv.lock"
-covered_digest: "v4:sha256:32498ee1318996ea47556fd957e19861981e29aeb4be66ee990d3efe166dbef3"
+covered_digest: "v4:sha256:ef77ab55138bce6fa1a3ce16496a93be660e27f5b58f85f31f492783d2136246"
 behavior_unverified: 0
 overrides_applied: 0
 decision_coverage:

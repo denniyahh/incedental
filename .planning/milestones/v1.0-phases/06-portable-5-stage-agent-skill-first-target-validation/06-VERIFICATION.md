@@ -48,7 +48,7 @@ covered_files:
   - "tests/test_pii.py"
   - "tests/test_skill_contract.py"
   - "uv.lock"
-covered_digest: "v4:sha256:1ed42477094352ab536272a9344bafbdc6410b75adc845a22cdebd76fb588c90"
+covered_digest: "v4:sha256:a67db777001ff79deed2c84d602fffa3c8a70afcebf7d6048784fa6d1a350e3b"
 behavior_unverified: 0
 overrides_applied: 0
 decision_coverage:

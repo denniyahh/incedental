@@ -18,3 +18,7 @@
 - [x] Phase 6: Portable 5-Stage Agent Skill & First Target Validation (3/3 plans) — completed 2026-12-11
 
 </details>
+
+## Next milestone
+
+Use `$gsd-new-milestone` directly to define the next roadmap. The v1.0 archive is the source for completed phase history.
