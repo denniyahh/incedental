@@ -18,7 +18,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 4: Issue Template Renderer & Fail-Closed PII Guard** - Stdlib YAML-subset GitHub Issue Form renderer, layered fail-closed PII scanner, and negative-control test suite (completed 2026-12-10)
 - [x] **Phase 04.1: Supply-chain scanning: gitleaks pre-commit, pip-audit on push/PR and weekly, grouped weekly Dependabot for github-actions, each scanner proven with a planted control** (completed 2026-12-10)
 - [x] **Phase 5: GitHub CLI Wrapper, Plan Executor & Unified CLI** - Idempotent fork-mirror detection, dry-run/write plan execution with dual-gate PII checks, and per-cluster checkpointing (completed 2026-12-11)
-- [ ] **Phase 6: Portable 5-Stage Agent Skill & First Target Validation** - Portable `SKILL.md` workflow, PII-free `gsd-core` example profile, and read-only dry-run validation against the real incident log
+- [x] **Phase 6: Portable 5-Stage Agent Skill & First Target Validation** - Portable `SKILL.md` workflow, PII-free `gsd-core` example profile, and read-only dry-run validation against the real incident log (completed 2026-12-11)
 
 ## Phase Details
 
@@ -176,7 +176,7 @@ Plans:
   1. `skills/incident-triage/SKILL.md` defines the portable 5-stage workflow (Stage 1 `cluster` → Stage 2 parallel read-only `base_ref` verification with mandatory `file:line`/commit evidence and 5 exact verdicts → Stage 3 open+closed `gh search issues` duplicate check → Stage 4 template draft, `pii-check`, `check-fork-mirrors`, and single compact per-cluster batch approval table → Stage 5 `execute --write` only after explicit approval).
   2. `profiles/gsd-core.example.json` provides a PII-free, ready-to-adapt example profile for `open-gsd/gsd-core` + `denniyahh/gsd-core`.
   3. A full read-only dry-run against `~/.config/agents/gsd-manual-fix-incidents.md` losslessly parses and clusters the real log, passes `pii-check` with zero leaks, and detects existing `denniyahh/gsd-core` `#1`–`#10` mirrors without creating duplicates or mutating the log.
-**Plans**: 3/3 plans executed
+**Plans**: 3/3 plans complete
 **Wave 1**
 - [x] 06-01-PLAN.md
 
@@ -199,4 +199,4 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 04.1 → 5 → 6
 | 4. Issue Template Renderer & Fail-Closed PII Guard | 4/4 | Complete    | 2026-12-10 |
 | 04.1. Supply-chain scanning | 3/3 | Complete | 2026-12-10 |
 | 5. GitHub CLI Wrapper, Plan Executor & Unified CLI | 3/3 | Complete    | 2026-12-11 |
-| 6. Portable 5-Stage Agent Skill & First Target Validation | 3/3 | In Progress | - |
+| 6. Portable 5-Stage Agent Skill & First Target Validation | 3/3 | Complete    | 2026-12-11 |

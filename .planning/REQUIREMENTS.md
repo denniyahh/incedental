@@ -40,9 +40,9 @@ Requirements for initial release. Each maps to roadmap phases.
 
 ### Portable Agent Skill & First Target Validation
 
-- [ ] **SKILL-01**: `skills/incident-triage/SKILL.md` implements the portable 5-stage workflow (Stage 1 `cluster` → Stage 2 parallel read-only `base_ref` verification with mandatory `file:line`/commit evidence and 5 exact verdicts → Stage 3 open+closed `gh search issues` duplicate check → Stage 4 template draft, `pii-check`, `check-fork-mirrors`, and single compact per-cluster batch approval table → Stage 5 `execute --write` after explicit approval)
-- [ ] **SKILL-02**: `profiles/gsd-core.example.json` provides a PII-free example profile for `open-gsd/gsd-core` + `denniyahh/gsd-core`
-- [ ] **SKILL-03**: Full read-only dry-run validation against `~/.config/agents/gsd-manual-fix-incidents.md` parses and clusters the real log losslessly, passes `pii-check` with zero leaks, and detects existing `denniyahh/gsd-core` `#1`–`#10` mirrors without duplicating them
+- [x] **SKILL-01**: `skills/incident-triage/SKILL.md` implements the portable 5-stage workflow (Stage 1 `cluster` → Stage 2 parallel read-only `base_ref` verification with mandatory `file:line`/commit evidence and 5 exact verdicts → Stage 3 open+closed `gh search issues` duplicate check → Stage 4 template draft, `pii-check`, `check-fork-mirrors`, and single compact per-cluster batch approval table → Stage 5 `execute --write` after explicit approval)
+- [x] **SKILL-02**: `profiles/gsd-core.example.json` provides a PII-free example profile for `open-gsd/gsd-core` + `denniyahh/gsd-core`
+- [x] **SKILL-03**: Full read-only dry-run validation against `~/.config/agents/gsd-manual-fix-incidents.md` parses and clusters the real log losslessly, passes `pii-check` with zero leaks, and detects existing `denniyahh/gsd-core` `#1`–`#10` mirrors without duplicating them
 
 ## v2 Requirements
 
@@ -97,9 +97,9 @@ Which phases cover which requirements. Updated during roadmap creation.
 | GHUB-01 | Phase 5 | Complete |
 | GHUB-02 | Phase 5 | Complete |
 | GHUB-03 | Phase 5 | Complete |
-| SKILL-01 | Phase 6 | Pending |
-| SKILL-02 | Phase 6 | Pending |
-| SKILL-03 | Phase 6 | Pending |
+| SKILL-01 | Phase 6 | Complete |
+| SKILL-02 | Phase 6 | Complete |
+| SKILL-03 | Phase 6 | Complete |
 
 **Coverage:**
 - v1 requirements: 19 total
