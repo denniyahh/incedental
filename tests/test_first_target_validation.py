@@ -9,6 +9,7 @@ import shutil
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
 
@@ -25,6 +26,7 @@ UPSTREAM = "example-org/example-repo"
 EXECUTABLE_ACTIONS = {"CREATE_NEW", "ADD_EVIDENCE", "LINK_ONLY"}
 PRIVATE_PASSAGE = "synthetic private passage alpha"
 _OID = re.compile(r"[0-9a-f]{40}\Z")
+_OFFLINE_REVISION = "a" * 40
 _FORBIDDEN_REPORT_TEXT = (
     "/home/",
     "/var/home/",
@@ -582,8 +584,12 @@ def test_write_boundary_control_mutates_fake_state_only(
 
 
 def _report_value(text: str, key: str) -> str | None:
-    match = re.search(rf"(?mi)^\s*(?:-\s*)?{re.escape(key)}:\s*(\S.*?)\s*$", text)
-    return match.group(1) if match else None
+    values = _report_values(text, key)
+    return values[0] if len(values) == 1 else None
+
+
+def _report_values(text: str, key: str) -> tuple[str, ...]:
+    return tuple(re.findall(rf"(?mi)^\s*(?:-\s*)?{re.escape(key)}:\s*(\S.*?)\s*$", text))
 
 
 _ALLOWED_COMMAND_ROWS = {
@@ -669,7 +675,7 @@ def _validate_command_ledger(text: str) -> tuple[bool, str]:
     return True, "ok"
 
 
-def _validate_report(text: str) -> tuple[bool, str]:
+def _validate_report(text: str, *, expected_revision: str) -> tuple[bool, str]:
     lowered = text.lower()
     if any(value in lowered for value in _FORBIDDEN_REPORT_TEXT):
         return False, "private_content"
@@ -677,8 +683,11 @@ def _validate_report(text: str) -> tuple[bool, str]:
     if not command_result[0]:
         return command_result
     required = {
+        "auth_status": "complete",
+        "repository_identity_status": "complete",
         "base_resolution_status": "complete",
         "remote_local_oid_equal": "true",
+        "pinned_oid_stable_during_run": "true",
         "open_search_status": "complete",
         "closed_search_status": "complete",
         "pii_passed": "true",
@@ -689,13 +698,53 @@ def _validate_report(text: str) -> tuple[bool, str]:
         "command_allowlist_passed": "true",
         "validation_status": "PASS",
         "write_disposition": "HOLD(no_operator_selection)",
+        "target_checkout_state_equal": "true",
+        "anchors_equal": "true",
     }
     for key, expected in required.items():
-        if _report_value(text, key) != expected:
+        values = _report_values(text, key)
+        if len(values) > 1:
+            return False, f"duplicate_{key}"
+        if values != (expected,):
             return False, f"invalid_{key}"
+    if _OID.fullmatch(expected_revision) is None:
+        return False, "invalid_expected_revision"
+    revisions = _report_values(text, "source_revision")
+    if len(revisions) > 1:
+        return False, "duplicate_source_revision"
+    if revisions != (expected_revision,):
+        return False, "invalid_source_revision"
+    observed_values = _report_values(text, "observed_at_utc")
+    if len(observed_values) > 1:
+        return False, "duplicate_observed_at_utc"
+    if len(observed_values) != 1:
+        return False, "invalid_observed_at_utc"
+    try:
+        observed = datetime.fromisoformat(observed_values[0].replace("Z", "+00:00"))
+    except ValueError:
+        return False, "invalid_observed_at_utc"
+    if (
+        not observed_values[0].endswith("Z")
+        or observed.tzinfo is None
+        or observed.utcoffset() != UTC.utcoffset(observed)
+    ):
+        return False, "invalid_observed_at_utc"
     pinned = _report_value(text, "pinned_oid")
     if pinned is None or _OID.fullmatch(pinned) is None:
         return False, "invalid_pinned_oid"
+    preservation_pairs = (
+        ("log_byte_count_before", "log_byte_count_after"),
+        ("log_mode_before", "log_mode_after"),
+        ("directory_digest_before", "directory_digest_after"),
+        ("anchor_digest_before", "anchor_digest_after"),
+    )
+    for before_key, after_key in preservation_pairs:
+        before = _report_values(text, before_key)
+        after = _report_values(text, after_key)
+        if len(before) > 1 or len(after) > 1:
+            return False, f"duplicate_{before_key}"
+        if len(before) != 1 or before != after:
+            return False, f"invalid_{before_key}"
     rows = re.findall(
         r"(?mi)^\|\s*(\d+)\s*\|\s*(unique|confirmed_absence|ambiguous|unavailable)\s*\|",
         text,
@@ -726,8 +775,13 @@ def _clean_report() -> str:
     return f"""# First-target validation
 
 - pinned_oid: {"a" * 40}
+- observed_at_utc: 2026-12-12T00:00:00Z
+- source_revision: {_OFFLINE_REVISION}
+- auth_status: complete
+- repository_identity_status: complete
 - base_resolution_status: complete
 - remote_local_oid_equal: true
+- pinned_oid_stable_during_run: true
 - open_search_status: complete
 - closed_search_status: complete
 - pii_passed: true
@@ -739,6 +793,19 @@ def _clean_report() -> str:
 - validation_status: PASS
 - write_disposition: HOLD(no_operator_selection)
 - preview_status: not_run_no_selection
+- target_checkout_state_equal: true
+- anchors_equal: true
+
+## Preservation evidence
+
+- log_byte_count_before: 42
+- log_byte_count_after: 42
+- log_mode_before: 600
+- log_mode_after: 600
+- directory_digest_before: {"b" * 64}
+- directory_digest_after: {"b" * 64}
+- anchor_digest_before: {"c" * 64}
+- anchor_digest_after: {"c" * 64}
 
 ## Mirror inventory
 
@@ -762,7 +829,72 @@ def _clean_report() -> str:
 def test_sanitized_report_accepts_read_only_pass_with_hold() -> None:
     report_path = os.environ.get("INCEDENTAL_FIRST_TARGET_REPORT")
     text = Path(report_path).read_text(encoding="utf-8") if report_path else _clean_report()
-    assert _validate_report(text) == (True, "ok")
+    expected_revision = os.environ.get("INCEDENTAL_FIRST_TARGET_REVISION")
+    if report_path:
+        assert expected_revision is not None
+    else:
+        expected_revision = _OFFLINE_REVISION
+    assert _validate_report(text, expected_revision=expected_revision) == (True, "ok")
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "auth_status",
+        "repository_identity_status",
+        "pinned_oid_stable_during_run",
+        "target_checkout_state_equal",
+        "anchors_equal",
+    ],
+)
+def test_report_requires_current_auth_stability_and_checkout_evidence(key: str) -> None:
+    report = re.sub(rf"(?m)^- {re.escape(key)}:.*\n", "", _clean_report())
+    assert _validate_report(report, expected_revision=_OFFLINE_REVISION) == (
+        False,
+        f"invalid_{key}",
+    )
+
+
+@pytest.mark.parametrize(
+    ("mutation", "reason"),
+    [
+        (
+            lambda text: text.replace(
+                f"source_revision: {_OFFLINE_REVISION}", "source_revision: " + "0" * 40
+            ),
+            "invalid_source_revision",
+        ),
+        (
+            lambda text: text + "\n- validation_status: BLOCKED\n",
+            "duplicate_validation_status",
+        ),
+        (
+            lambda text: text.replace(
+                "observed_at_utc: 2026-12-12T00:00:00Z", "observed_at_utc: yesterday"
+            ),
+            "invalid_observed_at_utc",
+        ),
+        (
+            lambda text: text.replace("- observed_at_utc: 2026-12-12T00:00:00Z\n", ""),
+            "invalid_observed_at_utc",
+        ),
+        (
+            lambda text: text.replace("- log_byte_count_after: 42", "- log_byte_count_after: 43"),
+            "invalid_log_byte_count_before",
+        ),
+        (
+            lambda text: text.replace("- anchor_digest_after: " + "c" * 64 + "\n", ""),
+            "invalid_anchor_digest_before",
+        ),
+    ],
+)
+def test_report_rejects_stale_conflicting_or_omitted_evidence(
+    mutation: Callable[[str], str], reason: str
+) -> None:
+    assert _validate_report(mutation(_clean_report()), expected_revision=_OFFLINE_REVISION) == (
+        False,
+        reason,
+    )
 
 
 @pytest.mark.parametrize(
@@ -792,18 +924,27 @@ def test_sanitized_report_accepts_read_only_pass_with_hold() -> None:
 def test_sanitized_report_rejects_isolated_mutations(
     mutation: Callable[[str], str], reason: str
 ) -> None:
-    assert _validate_report(mutation(_clean_report())) == (False, reason)
+    assert _validate_report(mutation(_clean_report()), expected_revision=_OFFLINE_REVISION) == (
+        False,
+        reason,
+    )
 
 
 def test_live_command_ledger_and_preview_claims_fail_closed() -> None:
     write_ledger = _clean_report() + "\n| incedental execute --write | selected | 0 |\n"
-    assert _validate_report(write_ledger) == (False, "write_command")
+    assert _validate_report(write_ledger, expected_revision=_OFFLINE_REVISION) == (
+        False,
+        "write_command",
+    )
     unbound_preview = _clean_report().replace(
         "preview_status: not_run_no_selection", "preview_status: complete"
     )
-    assert _validate_report(unbound_preview) == (False, "unbound_preview")
+    assert _validate_report(unbound_preview, expected_revision=_OFFLINE_REVISION) == (
+        False,
+        "unbound_preview",
+    )
     bound_preview = unbound_preview + "\n- sealed_selection: true\n- preview_receipt: present\n"
-    assert _validate_report(bound_preview) == (True, "ok")
+    assert _validate_report(bound_preview, expected_revision=_OFFLINE_REVISION) == (True, "ok")
 
 
 @pytest.mark.parametrize(
@@ -826,4 +967,4 @@ def test_command_ledger_rejects_write_aliases_and_unknown_rows(row: str, reason:
         "- mutation-shaped command count: 0",
         f"{row}\n\n- mutation-shaped command count: 0",
     )
-    assert _validate_report(report) == (False, reason)
+    assert _validate_report(report, expected_revision=_OFFLINE_REVISION) == (False, reason)
