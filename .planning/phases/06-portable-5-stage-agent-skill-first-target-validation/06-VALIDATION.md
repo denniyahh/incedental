@@ -1,9 +1,9 @@
 ---
 phase: "06"
 slug: portable-5-stage-agent-skill-first-target-validation
-status: draft
-nyquist_compliant: false
-wave_0_complete: false
+status: validated
+nyquist_compliant: true
+wave_0_complete: true
 created: "2026-12-11"
 ---
 
@@ -27,17 +27,17 @@ Run the affected automated check after each task. Run the full suite after each 
 
 | Requirement | Expected behavior | Test type | Automated command | Status |
 |---|---|---|---|---|
-| SKILL-01 | Pinned evidence, open and closed searches, selective approval and preview before an authorized write | Contract and offline integration | `uv run --locked pytest -q tests/test_skill_contract.py` | Pending |
-| SKILL-02 | Existing loader accepts the example with public repository slugs and neutral paths | Unit | `uv run --locked pytest -q tests/test_gsd_core_profile.py` | Pending |
-| SKILL-03 | Simulated read-only run preserves bytes, reports exact mirrors and blocks invalid or ambiguous input | Offline integration | `uv run --locked pytest -q tests/test_first_target_validation.py` | Pending |
-| SKILL-03 | Actual incident log and mirror mappings verified through the skill's read-only procedure | Live acceptance | Validate the sanitized evidence with the offline report controls | Pending |
+| SKILL-01 | Pinned evidence, open and closed searches, selective approval and preview before an authorized write | Contract and offline integration | `uv run --locked pytest -q tests/test_skill_contract.py` | Passed |
+| SKILL-02 | Existing loader accepts the example with public repository slugs and neutral paths | Unit | `uv run --locked pytest -q tests/test_gsd_core_profile.py` | Passed |
+| SKILL-03 | Simulated read-only run preserves bytes, reports exact mirrors and blocks invalid or ambiguous input | Offline integration | `uv run --locked pytest -q tests/test_first_target_validation.py` | Passed |
+| SKILL-03 | Actual incident log and mirror mappings verified through the skill's read-only procedure | Live acceptance | Validate the sanitized evidence with the offline report controls | Passed |
 
 ## Wave 0 Requirements
 
-- [ ] Add skill contract checks.
-- [ ] Add example-profile loader and privacy checks.
-- [ ] Add offline first-target controls using the existing fake GitHub CLI patterns.
-- [ ] Pair each claimed guard with a passing case and a targeted failing case.
+- [x] Add skill contract checks.
+- [x] Add example-profile loader and privacy checks.
+- [x] Add offline first-target controls using the existing fake GitHub CLI patterns.
+- [x] Pair each claimed guard with a passing case and a targeted failing case.
 
 ## Manual-Only Verifications
 
@@ -45,10 +45,20 @@ Run the first-target workflow with a private local profile. Record the pinned co
 
 ## Validation Sign-Off
 
-- [ ] Each planned task names an automated check or identifies its live dependency.
-- [ ] Offline controls pass.
-- [ ] Full suite and static checks pass.
-- [ ] Live result is recorded with its evidence and scope.
-- [ ] Validation reviewed and frontmatter updated.
+- [x] Each planned task names an automated check or identifies its live dependency.
+- [x] Offline controls pass.
+- [x] Full suite and static checks pass.
+- [x] Live result is recorded with its evidence and scope.
+- [x] Validation reviewed and frontmatter updated.
 
-**Approval:** pending
+**Validation:** Passed at `537e57f`.
+
+The actual live ledger passed with the expected source revision explicitly bound to the run. The locked suite recorded 825 passes, four opt-in skips, and 17 passing subtests. The isolated failure controls also ran against the actual evidence. [Live evidence](06-FIRST-TARGET-VALIDATION.md) · [Re-review](06-RE-REVIEW.md)
+
+## Validation Audit 2026-12-12
+
+| Metric | Count |
+|---|---|
+| Gaps found | 0 |
+| Resolved | 0 |
+| Escalated | 0 |
