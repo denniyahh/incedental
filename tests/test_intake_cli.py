@@ -203,6 +203,27 @@ def test_log_revision_only_creates_and_replays_exact_receipt(tmp_path: Path) -> 
         assert connection.execute("SELECT count(*) FROM observations").fetchone() == (1,)
 
 
+def test_log_revision_only_matches_a_distinct_occurrence(tmp_path: Path) -> None:
+    db = tmp_path / "revision-only-recurrence" / "intake.sqlite3"
+    original = _payload("revision-only-original")
+    original.pop("dependency_version")
+    followup = {**original, "submission_key": "revision-only-followup"}
+
+    first = _run_log(db, payload=original)
+    second = _run_log(db, payload=followup)
+
+    assert first.returncode == second.returncode == 0
+    original_receipt = json.loads(first.stdout)
+    recurrence_receipt = json.loads(second.stdout)
+    assert original_receipt["status"] == "created"
+    assert recurrence_receipt["status"] == "recurrence"
+    assert recurrence_receipt["issue_id"] == original_receipt["issue_id"]
+    assert recurrence_receipt["observation_id"] != original_receipt["observation_id"]
+    with sqlite3.connect(db) as connection:
+        assert connection.execute("SELECT count(*) FROM issues").fetchone() == (1,)
+        assert connection.execute("SELECT count(*) FROM observations").fetchone() == (2,)
+
+
 @pytest.mark.parametrize(
     ("raw", "code", "field"),
     [
@@ -594,3 +615,37 @@ def test_git_discovery_rechecks_key_without_holding_writer_lock(tmp_path: Path, 
 
     with sqlite3.connect(db) as connection:
         assert connection.execute("SELECT count(*) FROM observations").fetchone() == (1,)
+
+
+@pytest.mark.parametrize(
+    ("repository", "valid"),
+    [
+        ("https://[", False),
+        ("https://github.com:invalid/example/lib", False),
+        ("https://github.com/example/lib.git/", True),
+    ],
+)
+def test_log_reference_parse_and_replay(tmp_path: Path, repository: str, valid: bool) -> None:
+    db = tmp_path / "references" / "intake.sqlite3"
+    seed = _run_log(db, payload=_payload("original"))
+    issue = json.loads(seed.stdout)["issue_id"]
+    with sqlite3.connect(db) as connection:
+        connection.execute("INSERT INTO issue_links VALUES (?, 'example/lib', 17)", (issue,))
+    payload = _payload("reference")
+    payload["issue_ref"] = {"repository": repository, "number": 17}
+    result = _run_log(db, payload=payload)
+    assert result.returncode == 0 and not result.stderr
+    receipt = json.loads(result.stdout)
+    if valid:
+        assert receipt["status"] == "recurrence" and receipt["issue_id"] == issue
+    else:
+        assert receipt["status"] == "pending"
+        assert receipt["pending_reason"] == "unresolved_reference"
+        assert "issue_id" not in receipt and "guidance" not in receipt
+    replay = _run_log(db, payload=payload)
+    assert replay.returncode == 0 and replay.stdout == result.stdout
+    with sqlite3.connect(db) as connection:
+        assert connection.execute(
+            "SELECT observation_id, issue_id, receipt_json FROM observations "
+            "WHERE submission_key = 'reference'"
+        ).fetchall() == [(receipt["observation_id"], issue if valid else None, result.stdout)]

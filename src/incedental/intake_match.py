@@ -62,17 +62,22 @@ def _clean(value: object) -> str | None:
 def normalize_repository(value: object) -> str | None:
     """Return an exact lowercase GitHub owner/repository identity."""
     cleaned = _clean(value)
-    if cleaned is None or "\n" in cleaned:
+    if cleaned is None or "\n" in cleaned or "\t" in cleaned:
         return None
     path = cleaned
     if cleaned.startswith("git@github.com:"):
         path = cleaned.removeprefix("git@github.com:")
     elif "://" in cleaned:
-        parsed = urlsplit(cleaned)
+        try:
+            parsed = urlsplit(cleaned)
+            # Port validation is deferred until the property is read.
+            _ = parsed.port
+        except ValueError:
+            return None
         if parsed.hostname is None or parsed.hostname.casefold() != "github.com":
             return None
         path = parsed.path
-    path = path.removesuffix(".git").strip("/")
+    path = path.strip("/").removesuffix(".git")
     parts = path.split("/")
     if len(parts) != 2 or not all(parts):
         return None
@@ -104,6 +109,7 @@ def version_applies(
     """Require independent same-dimension coverage for version and revision."""
     clean_version = _clean(supplied_version)
     clean_revision = _clean(supplied_revision)
+    has_coordinate = clean_version is not None or clean_revision is not None
     recorded = (
         (_clean(issue_version), _clean(issue_revision), False),
         *(
@@ -116,9 +122,18 @@ def version_applies(
         ),
     )
     return any(
-        (independent or (clean_version is not None and clean_version == covered_version))
+        (independent or (has_coordinate and clean_version == covered_version))
         and (clean_revision is None or clean_revision == covered_revision)
         for covered_version, covered_revision, independent in recorded
+    )
+
+
+def diagnostic_codes_conflict(supplied: object, recorded: object) -> bool:
+    """Compare optional diagnostic codes when both reports supply one."""
+    supplied_code = _clean(supplied)
+    recorded_code = _clean(recorded)
+    return (
+        supplied_code is not None and recorded_code is not None and supplied_code != recorded_code
     )
 
 
@@ -141,8 +156,6 @@ def technical_match(
     condition = _clean(diagnostic_map.get("condition"))
     issue_component = _clean(issue.get("diagnostic_component"))
     issue_condition = _clean(issue.get("diagnostic_condition"))
-    supplied_code = _clean(diagnostic_map.get("code"))
-    issue_code = _clean(issue.get("diagnostic_code"))
 
     operation_equal = operation is not None and operation == issue_operation
     diagnostic_equal = (
@@ -151,8 +164,8 @@ def technical_match(
         and component == issue_component
         and condition == issue_condition
     )
-    code_conflict = (
-        supplied_code is not None and issue_code is not None and supplied_code != issue_code
+    code_conflict = diagnostic_codes_conflict(
+        diagnostic_map.get("code"), issue.get("diagnostic_code")
     )
     strong = operation_equal and diagnostic_equal and not code_conflict
     plausible = strong or (

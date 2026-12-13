@@ -12,6 +12,7 @@ from incedental.intake_match import (
     ApplicabilityEvidence,
     IssueCandidate,
     complete_distinct_evidence,
+    diagnostic_codes_conflict,
     has_dependency_coordinate,
     normalize_repository,
     normalize_target,
@@ -228,25 +229,25 @@ def _reference_candidates(
     if repository is None or type(number) is not int:
         return ()
     issues = _issue_rows(connection)
-    result: list[IssueCandidate] = []
-    for issue_id, stored_repository, _stored_number in connection.execute(
-        "SELECT issue_id, repository, issue_number FROM issue_links "
-        "WHERE issue_number = ? ORDER BY issue_id",
-        (number,),
-    ).fetchall():
-        issue = issues.get(str(issue_id))
-        if issue is None or normalize_repository(stored_repository) != repository:
-            continue
-        result.append(
-            _candidate(
-                connection,
-                observation,
-                issue,
-                reasons=("reference_match",),
-                referenced=True,
-            )
+    linked_ids = {
+        issue_id
+        for issue_id, stored_repository in connection.execute(
+            "SELECT issue_id, repository FROM issue_links WHERE issue_number = ?",
+            (number,),
         )
-    return tuple(result)
+        if normalize_repository(stored_repository) == repository
+    }
+    return tuple(
+        _candidate(
+            connection,
+            observation,
+            issues[issue_id],
+            reasons=("reference_match",),
+            referenced=True,
+        )
+        for issue_id in sorted(linked_ids)
+        if issue_id in issues
+    )
 
 
 def _cached_candidate_ids(
@@ -326,11 +327,12 @@ def _reference_contradicted(
         return True
 
     diagnostic = _mapping(observation.get("diagnostic"))
+    if diagnostic_codes_conflict(diagnostic.get("code"), issue.get("diagnostic_code")):
+        return True
     supplied_identity = (
         (observation.get("operation"), issue.get("operation")),
         (diagnostic.get("component"), issue.get("diagnostic_component")),
         (diagnostic.get("condition"), issue.get("diagnostic_condition")),
-        (diagnostic.get("code"), issue.get("diagnostic_code")),
     )
     return any(
         isinstance(supplied, str)

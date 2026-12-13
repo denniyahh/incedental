@@ -267,22 +267,26 @@ def test_unsafe_paths_fail_closed_preserving_bytes(tmp_path: Path, unsafe: str) 
     assert protected.read_bytes() == b"do not replace"
 
 
-def test_default_location_honors_only_absolute_xdg(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_default_location_by_platform(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str
 ) -> None:
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(sys, "platform", platform)
+    fallback = home / ("Library/Application Support" if platform == "darwin" else ".local/share")
     for value in (None, "", "relative"):
         if value is None:
             monkeypatch.delenv("XDG_DATA_HOME", raising=False)
         else:
             monkeypatch.setenv("XDG_DATA_HOME", value)
-        assert intake_db.default_db_path() == home / ".local/share/incedental/intake.sqlite3"
+        assert intake_db.default_db_path() == fallback / "incedental/intake.sqlite3"
     absolute = tmp_path / "xdg"
     monkeypatch.setenv("XDG_DATA_HOME", str(absolute))
-    assert intake_db.default_db_path() == absolute / "incedental/intake.sqlite3"
+    expected = fallback if platform == "darwin" else absolute
+    assert intake_db.default_db_path() == expected / "incedental/intake.sqlite3"
 
 
 def test_busy_timeout_is_retryable_after_lock_release(
@@ -504,7 +508,8 @@ def test_cli_default_location_falls_back_to_isolated_home(
         cwd=cwd,
     )
     assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
-    assert (home / ".local/share/incedental/intake.sqlite3").is_file()
+    base = "Library/Application Support" if sys.platform == "darwin" else ".local/share"
+    assert (home / base / "incedental/intake.sqlite3").is_file()
     assert not (cwd / "relative-data").exists()
 
 
@@ -533,9 +538,12 @@ def test_cli_absolute_xdg_and_override_create_only_selected_database(tmp_path: P
     )
     assert default_result.returncode == 0
     xdg_db = xdg / "incedental/intake.sqlite3"
-    assert xdg_db.is_file()
-    xdg_db.unlink()
-    xdg_db.parent.rmdir()
+    mac_db = home / "Library/Application Support/incedental/intake.sqlite3"
+    selected = mac_db if sys.platform == "darwin" else xdg_db
+    assert selected.is_file()
+    assert not (xdg_db if sys.platform == "darwin" else mac_db).exists()
+    selected.unlink()
+    selected.parent.rmdir()
 
     override_result = subprocess.run(
         [sys.executable, "-m", "incedental", "log", "--db", str(override)],
@@ -548,5 +556,5 @@ def test_cli_absolute_xdg_and_override_create_only_selected_database(tmp_path: P
     )
     assert override_result.returncode == 0
     assert override.is_file()
-    assert not xdg_db.exists()
+    assert not xdg_db.exists() and not mac_db.exists()
     assert not (home / ".local/share/incedental/intake.sqlite3").exists()

@@ -147,6 +147,25 @@ def _candidate_ids(receipt: Mapping[str, object]) -> list[str]:
     return [str(cast(dict[str, object], candidate)["issue_id"]) for candidate in candidates]
 
 
+def test_linked_reference_accepts_code_when_no_code_is_stored(tmp_path: Path) -> None:
+    db = tmp_path / "linked-without-code" / "intake.sqlite3"
+    _seed_issue(db, "issue-linked", code=None, link=("example/lib", 17))
+    payload = _payload(
+        "linked-reference",
+        operation=None,
+        component=None,
+        condition=None,
+        code="E_TIMEOUT",
+        issue_ref=("example/lib", 17),
+    )
+
+    code, receipt, _, stderr = _submit(tmp_path, db, payload)
+
+    assert code == 0 and stderr == b""
+    assert receipt is not None and receipt["status"] == "recurrence"
+    assert receipt["issue_id"] == "issue-linked"
+
+
 def test_unique_linked_reference_with_covered_coordinates_recurs(tmp_path: Path) -> None:
     db = tmp_path / "linked" / "intake.sqlite3"
     _seed_issue(
@@ -627,3 +646,45 @@ def test_missing_matching_table_fails_closed(tmp_path: Path) -> None:
     assert code == 2
     assert receipt is None and stdout == b""
     assert json.loads(stderr) == {"code": "unsupported_schema", "field": "database"}
+
+
+@pytest.mark.parametrize("links", ["single", "equivalent", "ambiguous"])
+@pytest.mark.parametrize("target", ["example-lib", "other-lib"])
+def test_link_identity_controls_attachment_and_guidance(
+    tmp_path: Path, links: str, target: str
+) -> None:
+    db = tmp_path / "identity" / "intake.sqlite3"
+    _seed_issue(
+        db,
+        "issue-a",
+        link=("example/lib", 17),
+        applicability=(("app", "1.0.0", None, False),),
+        guidance=(("app", "workaround", "Use the mirror"),),
+    )
+    alias = "https://github.com/Example/Lib.git"
+    if links == "equivalent":
+        with sqlite3.connect(db) as connection:
+            connection.execute("INSERT INTO issue_links VALUES ('issue-a', ?, 17)", (alias,))
+    elif links == "ambiguous":
+        _seed_issue(db, "issue-b", link=(alias, 17))
+
+    payload = _payload("identity", target=target, issue_ref=("git@github.com:example/lib.git", 17))
+    code, receipt, stdout, stderr = _submit(tmp_path, db, payload)
+    assert code == 0 and stderr == b""
+    assert receipt is not None
+    confirmed = target == "example-lib" and links != "ambiguous"
+    if confirmed:
+        assert receipt["status"] == "recurrence"
+        assert receipt["issue_id"] == "issue-a"
+        assert receipt["guidance"] == {"disposition": "workaround", "text": "Use the mirror"}
+    else:
+        assert receipt["status"] == "pending"
+        assert receipt["pending_reason"] == "unresolved_reference"
+        assert "issue_id" not in receipt and "guidance" not in receipt
+        assert _candidate_ids(receipt) == (
+            ["issue-a", "issue-b"] if links == "ambiguous" else ["issue-a"]
+        )
+    with sqlite3.connect(db) as connection:
+        assert connection.execute("SELECT issue_id, receipt_json FROM observations").fetchall() == [
+            ("issue-a" if confirmed else None, stdout)
+        ]
