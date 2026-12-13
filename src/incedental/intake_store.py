@@ -12,6 +12,7 @@ from incedental.intake_match import (
     ApplicabilityEvidence,
     IssueCandidate,
     complete_distinct_evidence,
+    has_dependency_coordinate,
     normalize_repository,
     normalize_target,
     resolve_match,
@@ -139,7 +140,7 @@ def _pending_reason(observation: Mapping[str, object]) -> str | None:
         return "incomplete_evidence"
     if not _text(diagnostic.get("component")) or not _text(diagnostic.get("condition")):
         return "incomplete_evidence"
-    if not _text(observation.get("dependency_version")):
+    if not has_dependency_coordinate(observation):
         return "uncertain_version"
     return None
 

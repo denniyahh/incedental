@@ -165,6 +165,14 @@ def technical_match(
     return (strong, plausible)
 
 
+def has_dependency_coordinate(observation: Mapping[str, object]) -> bool:
+    """Return whether the report supplies a version or revision coordinate."""
+    return (
+        _clean(observation.get("dependency_version")) is not None
+        or _clean(observation.get("dependency_revision")) is not None
+    )
+
+
 def complete_distinct_evidence(observation: Mapping[str, object]) -> bool:
     """Return whether the report safely establishes a new canonical failure."""
     target = observation.get("target")
@@ -172,17 +180,14 @@ def complete_distinct_evidence(observation: Mapping[str, object]) -> bool:
     diagnostic = observation.get("diagnostic")
     diagnostic_map = diagnostic if isinstance(diagnostic, Mapping) else {}
     target_name, _ = normalize_target(target_map.get("name"), target_map.get("ecosystem"))
-    return (
-        all(
-            (
-                target_name,
-                _clean(observation.get("operation")),
-                _clean(diagnostic_map.get("component")),
-                _clean(diagnostic_map.get("condition")),
-            )
+    return all(
+        (
+            target_name,
+            _clean(observation.get("operation")),
+            _clean(diagnostic_map.get("component")),
+            _clean(diagnostic_map.get("condition")),
         )
-        and _clean(observation.get("dependency_version")) is not None
-    )
+    ) and has_dependency_coordinate(observation)
 
 
 def ordered_candidates(candidates: Sequence[IssueCandidate]) -> tuple[IssueCandidate, ...]:

@@ -151,14 +151,17 @@ def test_log_accepts_and_replays_observation(tmp_path: Path) -> None:
     [
         ("operation", None, "incomplete_evidence"),
         ("target", None, "unknown_target"),
-        ("dependency_version", None, "uncertain_version"),
+        ("dependency_coordinates", None, "uncertain_version"),
     ],
 )
 def test_log_incomplete_observation_stays_pending(
     tmp_path: Path, remove: str, replacement: object, reason: str
 ) -> None:
     payload = _payload()
-    if replacement is None and remove != "target":
+    if remove == "dependency_coordinates":
+        payload.pop("dependency_version")
+        payload.pop("dependency_revision")
+    elif replacement is None and remove != "target":
         payload.pop(remove)
     else:
         payload[remove] = replacement
@@ -178,6 +181,25 @@ def test_log_incomplete_observation_stays_pending(
     }
     with sqlite3.connect(db) as connection:
         assert connection.execute("SELECT count(*) FROM issues").fetchone() == (0,)
+        assert connection.execute("SELECT count(*) FROM observations").fetchone() == (1,)
+
+
+def test_log_revision_only_creates_and_replays_exact_receipt(tmp_path: Path) -> None:
+    db = tmp_path / "revision-only" / "intake.sqlite3"
+    payload = _payload("revision-only")
+    payload.pop("dependency_version")
+
+    first = _run_log(db, payload=payload)
+    replay = _run_log(db, payload=payload)
+
+    assert first.returncode == replay.returncode == 0
+    receipt = json.loads(first.stdout)
+    assert receipt["status"] == "created"
+    assert replay.stdout == first.stdout
+    with sqlite3.connect(db) as connection:
+        assert connection.execute(
+            "SELECT dependency_version, dependency_revision FROM issues"
+        ).fetchone() == (None, "abc123")
         assert connection.execute("SELECT count(*) FROM observations").fetchone() == (1,)
 
 
