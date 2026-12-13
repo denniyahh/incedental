@@ -31,7 +31,7 @@ No accepted risks.
 
 ## Sign-Off
 
-The Phase 07 ASVS Level 1 check matched all four planned threats to shipped controls and passing tests at `4b3d3e2`. No threat at or above the high blocking threshold remains open in this register.
+The Phase 07 ASVS Level 1 check matched all four planned threats to shipped controls and passing tests. Implementation commit `7ec11b3` includes the review corrections for reference consistency, revision applicability, derived-provenance screening before database creation, and the paired writer serialization control. Its full suite and installed-wheel acceptance passed. No threat at or above the high blocking threshold remains open in this register.
 
 ## Security Audit 2026-12-13
 

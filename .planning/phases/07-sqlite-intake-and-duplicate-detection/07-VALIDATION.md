@@ -35,7 +35,7 @@ Use the current checkout's project virtual environment, pytest and isolated file
 | 07-04-01 | Covered | The RED found the installed child's offline guard absent. Three tests passed against the locally built wheel, including the guard control and README examples. |
 | 07-04-02 | Covered | At implementation commit `4b3d3e2`, 921 tests and 51 subtests passed. Four opt-in tests skipped. Ruff lint, formatting, and strict mypy passed. |
 
-The Wave 3 integrated run timed out at 300 seconds. The Wave 4 integrated run completed in 192.76 seconds and covered the Wave 3 tests. The four skips require the opt-in pip-audit and Gitleaks test settings. macOS execution remains unverified.
+The Wave 3 integrated run timed out at 300 seconds. The Wave 4 integrated run completed in 192.76 seconds and covered the Wave 3 tests. After the review fixes in issue #36, implementation commit `7ec11b3` passed 928 tests and 51 subtests, with four skips, in 182.39 seconds. Ruff lint, formatting, and strict mypy passed again. All three acceptance tests also passed against an offline wheel built from `7ec11b3`. The four skips require the opt-in pip-audit and Gitleaks test settings. macOS execution remains unverified.
 
 ## Manual-Only
 
