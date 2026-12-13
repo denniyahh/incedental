@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from incedental.intake_db import SCHEMA_VERSION
+from incedental.intake_db import APPLICATION_ID, SCHEMA_VERSION
 
 
 class IntakeStoreError(Exception):
@@ -79,6 +79,30 @@ def lookup_submission(
     if row is None:
         return None
     return (str(row[0]), bytes(row[1]))
+
+
+def inspect_submission(
+    connection: sqlite3.Connection, submission_key: str
+) -> tuple[str, bytes] | None:
+    """Inspect one existing supported store in a short read-only snapshot."""
+    application_id = int(connection.execute("PRAGMA application_id").fetchone()[0])
+    version = int(connection.execute("PRAGMA user_version").fetchone()[0])
+    table_count = int(
+        connection.execute(
+            "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+        ).fetchone()[0]
+    )
+    if application_id == 0 and version == 0 and table_count == 0:
+        return None
+    if application_id != APPLICATION_ID:
+        raise IntakeStoreError("foreign_database", field="database")
+    if version != SCHEMA_VERSION:
+        raise IntakeStoreError("unsupported_schema", field="database")
+    connection.execute("BEGIN")
+    try:
+        return lookup_submission(connection, submission_key)
+    finally:
+        connection.execute("COMMIT")
 
 
 def _pending_reason(observation: Mapping[str, object]) -> str | None:

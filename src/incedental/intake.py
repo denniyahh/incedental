@@ -19,7 +19,7 @@ from incedental.intake_db import (
     open_intake_db,
     write_transaction,
 )
-from incedental.intake_store import IntakeStoreError, submit_observation
+from incedental.intake_store import IntakeStoreError, inspect_submission, submit_observation
 from incedental.models import ExitCode
 from incedental.pii import ScanError, ScanSubject, scan_strings
 
@@ -400,6 +400,19 @@ def run_log(
         caller = read_observation(input_path)
         values = dict(caller.values)
         screen_observation(values, profile_patterns)
+        connection = open_intake_db(db_path)
+        stored = inspect_submission(connection, str(values["submission_key"]))
+        if stored is not None:
+            stored_hash, receipt = stored
+            if stored_hash != caller.caller_hash:
+                raise IntakeStoreError("submission_key_conflict", field="submission_key")
+            connection.close()
+            connection = None
+            _screen_receipt(receipt, profile_patterns)
+            return (ExitCode.OK, receipt, b"")
+        connection.close()
+        connection = None
+
         supplied_project = values.get("project")
         project, sources = discover_project(
             supplied_project if isinstance(supplied_project, Mapping) else None,

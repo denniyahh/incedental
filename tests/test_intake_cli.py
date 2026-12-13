@@ -7,6 +7,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import cast
@@ -399,3 +400,150 @@ def test_existing_key_replays_and_conflicts_without_running_git(tmp_path: Path) 
     assert conflict.returncode == 2
     assert _error(conflict)["code"] == "submission_key_conflict"
     assert not marker.exists(), "conflicting key must fail before Git discovery"
+
+
+def test_git_provenance_requires_matching_identity_and_preserves_supplied_revision(
+    tmp_path: Path,
+) -> None:
+    repo, head = _create_git_repo(tmp_path / "checkout")
+
+    mismatch = _payload("mismatch")
+    mismatch["project"] = {"name": "different-project"}
+    mismatch_db = tmp_path / "mismatch" / "intake.sqlite3"
+    mismatch_result = _run_log(mismatch_db, payload=mismatch, cwd=repo)
+    assert mismatch_result.returncode == 0
+    with sqlite3.connect(mismatch_db) as connection:
+        assert connection.execute(
+            "SELECT project_name, project_repository, project_revision, "
+            "project_name_source FROM observations"
+        ).fetchone() == ("different-project", None, None, "caller")
+
+    supplied = _payload("supplied-revision")
+    supplied["project"] = {
+        "repository": "example/project",
+        "revision": "caller-revision",
+    }
+    supplied_db = tmp_path / "supplied" / "intake.sqlite3"
+    supplied_result = _run_log(supplied_db, payload=supplied, cwd=repo)
+    assert supplied_result.returncode == 0
+    with sqlite3.connect(supplied_db) as connection:
+        assert connection.execute(
+            "SELECT project_name, project_repository, project_revision, "
+            "project_name_source, project_repository_source, project_revision_source "
+            "FROM observations"
+        ).fetchone() == (
+            "project",
+            "example/project",
+            "caller-revision",
+            "git",
+            "caller",
+            "caller",
+        )
+
+    _git(repo, "checkout", "--detach", head)
+    detached = _payload("detached")
+    detached["project"] = {"repository": "example/project"}
+    detached_db = tmp_path / "detached" / "intake.sqlite3"
+    detached_result = _run_log(detached_db, payload=detached, cwd=repo)
+    assert detached_result.returncode == 0
+    with sqlite3.connect(detached_db) as connection:
+        assert connection.execute(
+            "SELECT project_revision, project_revision_source FROM observations"
+        ).fetchone() == (head, "git")
+
+
+@pytest.mark.parametrize("location", ["missing-remote", "no-checkout"])
+def test_git_provenance_stays_unknown_without_verified_remote(
+    tmp_path: Path, location: str
+) -> None:
+    if location == "missing-remote":
+        cwd, _ = _create_git_repo(tmp_path / "checkout")
+        _git(cwd, "remote", "remove", "origin")
+    else:
+        cwd = tmp_path / "plain"
+        cwd.mkdir()
+    payload = _payload(location)
+    payload.pop("project")
+    db = tmp_path / location / "intake.sqlite3"
+    result = _run_log(db, payload=payload, cwd=cwd)
+    assert result.returncode == 0
+    with sqlite3.connect(db) as connection:
+        assert connection.execute(
+            "SELECT project_name, project_repository, project_revision FROM observations"
+        ).fetchone() == (None, None, None)
+
+
+def _stalling_git(tmp_path: Path) -> tuple[Path, Path, Path]:
+    fake_bin = tmp_path / "stall-bin"
+    fake_bin.mkdir()
+    started = tmp_path / "git-started"
+    release = tmp_path / "git-release"
+    fake_git = fake_bin / "git"
+    fake_git.write_text(
+        f"#!{sys.executable}\n"
+        "import os, sys, time\n"
+        "from pathlib import Path\n"
+        "Path(os.environ['INTAKE_GIT_STARTED']).write_text('started')\n"
+        "release = Path(os.environ['INTAKE_GIT_RELEASE'])\n"
+        "while not release.exists(): time.sleep(0.01)\n"
+        "args = sys.argv[1:]\n"
+        "if args[-3:] == ['remote', 'get-url', 'origin']:\n"
+        "    print('https://github.com/example/project.git')\n"
+        "elif args[-3:] == ['rev-parse', '--verify', 'HEAD']:\n"
+        "    print('a' * 40)\n"
+        "else:\n"
+        "    raise SystemExit(1)\n",
+        encoding="utf-8",
+    )
+    fake_git.chmod(0o700)
+    return (fake_bin, started, release)
+
+
+@pytest.mark.parametrize("race", ["equal", "conflict"])
+def test_git_discovery_rechecks_key_without_holding_writer_lock(tmp_path: Path, race: str) -> None:
+    db = tmp_path / race / "intake.sqlite3"
+    stalled_payload = _payload(f"race-{race}")
+    stalled_payload["project"] = {"repository": "example/project"}
+    winner_payload = json.loads(json.dumps(stalled_payload))
+    if race == "conflict":
+        winner_payload["title"] = "Winner changed the caller evidence"
+    fake_bin, started, release = _stalling_git(tmp_path)
+    environment = _environment(
+        {
+            "PATH": str(fake_bin),
+            "INTAKE_GIT_STARTED": str(started),
+            "INTAKE_GIT_RELEASE": str(release),
+        }
+    )
+    command = [sys.executable, "-m", "incedental", "log", "--db", str(db)]
+    stalled = subprocess.Popen(
+        command,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=tmp_path,
+        env=environment,
+    )
+    assert stalled.stdin is not None
+    stalled.stdin.write(json.dumps(stalled_payload).encode())
+    stalled.stdin.close()
+    stalled.stdin = None
+    deadline = time.monotonic() + 10
+    while not started.exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert started.exists(), "controlled Git discovery did not start"
+
+    winner = _run_log(db, payload=winner_payload, cwd=tmp_path, env={"PATH": ""})
+    assert winner.returncode == 0, winner.stderr.decode("utf-8", "replace")
+    release.write_text("release\n", encoding="utf-8")
+    stdout, stderr = stalled.communicate(timeout=10)
+    if race == "equal":
+        assert stalled.returncode == 0, stderr.decode("utf-8", "replace")
+        assert stdout == winner.stdout
+    else:
+        assert stalled.returncode == 2
+        assert json.loads(stderr)["code"] == "submission_key_conflict"
+        assert stdout == b""
+
+    with sqlite3.connect(db) as connection:
+        assert connection.execute("SELECT count(*) FROM observations").fetchone() == (1,)
