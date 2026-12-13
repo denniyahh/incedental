@@ -39,7 +39,7 @@ The Wave 3 integrated run timed out at 300 seconds. The Wave 4 integrated run co
 
 ## Manual-Only
 
-No phase requirement depends on manual validation. All intake tests ran on Linux and macOS.
+No phase requirement depends on manual validation. The complete intake suite ran on Linux. The prior native macOS run covered six database path cases.
 
 ## Validation Audit 2026-12-13
 
@@ -61,3 +61,7 @@ Validate ran on clean `6b76499`. All 79 intake tests passed. The four plans and 
 | 07-04-01 and 07-04-02 | All three installed wheel controls passed. The unchanged code at clean `4cf977d` passed 940 Linux tests and 51 subtests with four scanner skips. Ruff and mypy passed. The unrelated Darwin profile fixture failure reproduced on the parent and is tracked in #38. |
 
 In a disposable copy, editing this audit left verification passed. Editing intake_match.py then made verification stale and identified only that source file.
+
+## Checkout audit at `40bff46`
+
+All six task rows remain covered for AGT-03, DUP-01, DUP-02, DUP-03 and DB-01. The four intake suites passed all 79 tests on Linux, including the three offline CLI acceptance scenarios and the stale-read concurrency control. The sandboxed integrated run reached the 300-second limit and exited 124. The host run under the same limit exited 0 in 202.31 seconds with 940 tests and 51 subtests passing. Four opt-in pip-audit and Gitleaks cases were skipped. Ruff lint and formatting and strict mypy passed. This audit did not rerun macOS checks.
