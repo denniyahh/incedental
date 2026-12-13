@@ -33,7 +33,7 @@ Agents can recognize and record dependency failures locally. Incedental then rec
 
 ## Phase Details
 
-### Phase 07: SQLite Intake and Duplicate Detection
+### Phase 7: SQLite Intake and Duplicate Detection
 
 **Goal**: Agents can record a dependency failure locally and receive a durable result without losing distinct observations or conflating uncertain matches.
 **Depends on**: Nothing
