@@ -304,19 +304,43 @@ def _fingerprint_candidates(
 
 
 def _reference_contradicted(
-    observation: Mapping[str, object], reference_candidates: tuple[IssueCandidate, ...]
+    connection: sqlite3.Connection,
+    observation: Mapping[str, object],
+    reference_candidates: tuple[IssueCandidate, ...],
 ) -> bool:
     if len(reference_candidates) != 1:
         return False
-    diagnostic = _mapping(observation.get("diagnostic"))
-    supplied_identity = all(
-        (
-            _text(observation.get("operation")),
-            _text(diagnostic.get("component")),
-            _text(diagnostic.get("condition")),
-        )
+    issue = _issue_rows(connection).get(reference_candidates[0].issue_id)
+    if issue is None:
+        return True
+
+    target = _mapping(observation.get("target"))
+    supplied_target = normalize_target(
+        target.get("name"), target.get("ecosystem") or issue.get("target_ecosystem")
     )
-    return bool(supplied_identity and not reference_candidates[0].strong)
+    issue_target = normalize_target(issue.get("target_name"), issue.get("target_ecosystem"))
+    if supplied_target[0] is not None and supplied_target[0] != issue_target[0]:
+        return True
+    if supplied_target[1] is not None and supplied_target[1] != issue_target[1]:
+        return True
+
+    diagnostic = _mapping(observation.get("diagnostic"))
+    supplied_identity = (
+        (observation.get("operation"), issue.get("operation")),
+        (diagnostic.get("component"), issue.get("diagnostic_component")),
+        (diagnostic.get("condition"), issue.get("diagnostic_condition")),
+        (diagnostic.get("code"), issue.get("diagnostic_code")),
+    )
+    return any(
+        isinstance(supplied, str)
+        and supplied.replace("\r\n", "\n").replace("\r", "\n").strip()
+        != (
+            stored.replace("\r\n", "\n").replace("\r", "\n").strip()
+            if isinstance(stored, str)
+            else None
+        )
+        for supplied, stored in supplied_identity
+    )
 
 
 def _guidance(
@@ -379,7 +403,9 @@ def submit_observation(
         reference_supplied=reference_supplied,
         reference_candidates=reference_candidates,
         fingerprint_candidates=fingerprint_candidates,
-        reference_contradicted=_reference_contradicted(observation, reference_candidates),
+        reference_contradicted=_reference_contradicted(
+            connection, observation, reference_candidates
+        ),
         complete_evidence=complete_distinct_evidence(observation),
         incomplete_reason=base_pending_reason,
     )

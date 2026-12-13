@@ -177,6 +177,43 @@ def test_unique_linked_reference_with_covered_coordinates_recurs(tmp_path: Path)
     }
 
 
+@pytest.mark.parametrize(
+    ("target", "operation", "component", "condition", "code"),
+    [
+        ("other-lib", None, None, None, "E_TIMEOUT"),
+        ("example-lib", "publish", None, None, "E_TIMEOUT"),
+        ("example-lib", None, None, None, "E_OTHER"),
+    ],
+    ids=("target-only", "operation-only", "code-only"),
+)
+def test_linked_reference_rejects_each_supplied_identity_conflict(
+    tmp_path: Path,
+    target: str,
+    operation: str | None,
+    component: str | None,
+    condition: str | None,
+    code: str,
+) -> None:
+    db = tmp_path / "reference-identity" / "intake.sqlite3"
+    _seed_issue(db, "issue-linked", link=("example/lib", 17))
+    payload = _payload(
+        f"reference-{target}-{operation}-{code}",
+        target=target,
+        operation=operation,
+        component=component,
+        condition=condition,
+        code=code,
+        issue_ref=("example/lib", 17),
+    )
+
+    _, receipt, _, _ = _submit(tmp_path, db, payload)
+
+    assert receipt is not None
+    assert receipt["status"] == "pending"
+    assert receipt["pending_reason"] == "unresolved_reference"
+    assert _candidate_ids(receipt) == ["issue-linked"]
+
+
 def test_reference_unknown_nonunique_and_conflicting_fingerprint_stay_pending(
     tmp_path: Path,
 ) -> None:
