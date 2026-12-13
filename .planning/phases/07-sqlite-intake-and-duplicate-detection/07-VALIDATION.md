@@ -20,7 +20,7 @@ Use the current checkout's project virtual environment, pytest and isolated file
 | 07-01-01 | 1 | AGT-03, DUP-01, DB-01 | T-07-01 | `timeout 90s .venv/bin/python -m pytest -q tests/test_intake_cli.py tests/test_cli.py` |
 | 07-01-02 | 1 | AGT-03, DUP-01 | T-07-01 | `timeout 90s .venv/bin/python -m pytest -q tests/test_intake_cli.py tests/test_cli.py` |
 | 07-02-01 | 2 | DUP-01, DB-01 | T-07-03 | `timeout 90s .venv/bin/python -m pytest -q tests/test_intake_db.py tests/test_intake_cli.py` |
-| 07-03-01 | 3 | DUP-02, DUP-03 | T-07-02 | `timeout 90s .venv/bin/python -m pytest -q tests/test_intake_matching.py tests/test_intake_cli.py` |
+| 07-03-01 | 3 | DUP-01, DUP-02, DUP-03 | T-07-02 | `timeout 90s .venv/bin/python -m pytest -q tests/test_intake_matching.py tests/test_intake_cli.py` |
 | 07-04-01 | 4 | All five | T-07-04 | `timeout 120s .venv/bin/python -m pytest -q tests/test_intake_acceptance.py` |
 | 07-04-02 | 4 | All five | T-07-04 | Full suite, lint, format and typing commands above |
 
@@ -39,7 +39,7 @@ The Wave 3 integrated run timed out at 300 seconds. The Wave 4 integrated run co
 
 ## Manual-Only
 
-No phase requirement depends on manual validation. The covered tests ran on Linux.
+No phase requirement depends on manual validation. All intake tests ran on Linux and macOS.
 
 ## Validation Audit 2026-12-13
 
@@ -48,3 +48,16 @@ No phase requirement depends on manual validation. The covered tests ran on Linu
 | Gaps found | 0 |
 | Resolved | 0 |
 | Escalated | 0 |
+
+## Revision audit for #37
+
+Validate ran on clean `6b76499`. All 79 intake tests passed. The four plans and summaries map six automated tasks to five requirements. No coverage gap or manual check remains.
+
+| Tasks | Coverage confirmed |
+|---|---|
+| 07-01-01 and 07-01-02 | CLI submission, provenance, key conflicts, replay and distinct revision-only occurrences cover AGT-03 and DUP-01. SQLite persistence also covers DB-01. |
+| 07-02-01 | Concurrent writes, recovery, upgrades and platform path selection cover DUP-01 and DB-01. Six path cases also passed on native Darwin. |
+| 07-03-01 | The linked issue matrix, optional codes, malformed references, stored association, guidance and exact replay cover DUP-01 through DUP-03. |
+| 07-04-01 and 07-04-02 | All three installed wheel controls passed. The unchanged code at clean `4cf977d` passed 940 Linux tests and 51 subtests with four scanner skips. Ruff and mypy passed. The unrelated Darwin profile fixture failure reproduced on the parent and is tracked in #38. |
+
+In a disposable copy, editing this audit left verification passed. Editing intake_match.py then made verification stale and identified only that source file.
