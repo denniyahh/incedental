@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import sqlite3
 import stat
 import subprocess
@@ -311,3 +312,90 @@ def test_log_help_is_profile_optional_and_legacy_help_remains_available(tmp_path
     assert legacy.returncode == 0
     assert "usage:" in legacy.stdout
     assert legacy.stderr == ""
+
+
+def _git(repo: Path, *arguments: str) -> str:
+    executable = shutil.which("git")
+    assert executable is not None
+    result = subprocess.run(
+        [executable, "-C", str(repo), *arguments],
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=30,
+        env={
+            **os.environ,
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_SYSTEM": os.devnull,
+        },
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout.strip()
+
+
+def _create_git_repo(path: Path) -> tuple[Path, str]:
+    path.mkdir(mode=0o700)
+    _git(path, "init", "-b", "main")
+    _git(path, "config", "user.name", "Intake Test")
+    _git(path, "config", "user.email", "intake@example.invalid")
+    source = path / "source.txt"
+    source.write_text("first\n", encoding="utf-8")
+    _git(path, "add", "source.txt")
+    _git(path, "commit", "--no-gpg-sign", "-m", "first")
+    _git(path, "remote", "add", "origin", "https://token@github.com/example/project.git")
+    return (path, _git(path, "rev-parse", "HEAD"))
+
+
+def test_existing_key_replays_and_conflicts_without_running_git(tmp_path: Path) -> None:
+    repo, accepted_revision = _create_git_repo(tmp_path / "checkout")
+    payload = _payload("stable-key")
+    payload["project"] = {"repository": "example/project"}
+    db = tmp_path / "private" / "intake.sqlite3"
+    first = _run_log(db, payload=payload, cwd=repo)
+    assert first.returncode == 0, first.stderr.decode("utf-8", "replace")
+
+    with sqlite3.connect(db) as connection:
+        provenance = connection.execute(
+            "SELECT project_name, project_repository, project_revision, "
+            "project_name_source, project_repository_source, project_revision_source "
+            "FROM observations"
+        ).fetchone()
+    assert provenance == (
+        "project",
+        "example/project",
+        accepted_revision,
+        "git",
+        "caller",
+        "git",
+    )
+
+    (repo / "source.txt").write_text("second\n", encoding="utf-8")
+    _git(repo, "add", "source.txt")
+    _git(repo, "commit", "--no-gpg-sign", "-m", "second")
+    assert _git(repo, "rev-parse", "HEAD") != accepted_revision
+
+    marker = tmp_path / "git-was-run"
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir()
+    fake_git = fake_bin / "git"
+    fake_git.write_text(
+        '#!/bin/sh\n: > "$INTAKE_GIT_MARKER"\nexit 1\n',
+        encoding="utf-8",
+    )
+    fake_git.chmod(0o700)
+    replay_environment = {
+        "PATH": str(fake_bin),
+        "INTAKE_GIT_MARKER": str(marker),
+    }
+
+    replay = _run_log(db, payload=payload, cwd=repo, env=replay_environment)
+    assert replay.returncode == 0, replay.stderr.decode("utf-8", "replace")
+    assert replay.stdout == first.stdout
+    assert not marker.exists(), "replay must finish from the preliminary snapshot without Git"
+
+    changed = dict(payload)
+    changed["title"] = "Changed evidence"
+    conflict = _run_log(db, payload=changed, cwd=repo, env=replay_environment)
+    assert conflict.returncode == 2
+    assert _error(conflict)["code"] == "submission_key_conflict"
+    assert not marker.exists(), "conflicting key must fail before Git discovery"
