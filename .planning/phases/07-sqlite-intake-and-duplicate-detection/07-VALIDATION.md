@@ -1,9 +1,9 @@
 ---
 phase: "07"
 slug: sqlite-intake-and-duplicate-detection
-status: draft
-nyquist_compliant: false
-wave_0_complete: false
+status: validated
+nyquist_compliant: true
+wave_0_complete: true
 created: "2026-12-13"
 ---
 
@@ -24,4 +24,27 @@ Use the current checkout's project virtual environment, pytest and isolated file
 | 07-04-01 | 4 | All five | T-07-04 | `timeout 120s .venv/bin/python -m pytest -q tests/test_intake_acceptance.py` |
 | 07-04-02 | 4 | All five | T-07-04 | Full suite, lint, format and typing commands above |
 
-All behaviors here have automated verification plans. Record macOS execution only if a macOS runner is available. Mark unavailable coverage explicitly. The phase starts in draft until tests run.
+## Results
+
+| Task | Status | Evidence |
+|---|---|---|
+| 07-01-01 | Covered | The CLI RED failed at the expected entry-point assertion. The first GREEN run passed 91 CLI tests. |
+| 07-01-02 | Covered | The RED detected a Git call on replay. The 97-test GREEN run covered the unlocked lookup and winning-key recheck. |
+| 07-02-01 | Covered | The migration RED observed v1. The 47-test GREEN run covered migration, rollback, interrupted writers, private paths, and concurrency. |
+| 07-03-01 | Covered | The RED returned pending for an applicable reference. The 36-test GREEN run covered resolution, guidance screening, and candidate evidence. |
+| 07-04-01 | Covered | The RED found the installed child's offline guard absent. Three tests passed against the locally built wheel, including the guard control and README examples. |
+| 07-04-02 | Covered | At implementation commit `4b3d3e2`, 921 tests and 51 subtests passed. Four opt-in tests skipped. Ruff lint, formatting, and strict mypy passed. |
+
+The Wave 3 integrated run timed out at 300 seconds. The Wave 4 integrated run completed in 192.76 seconds and covered the Wave 3 tests. The four skips require the opt-in pip-audit and Gitleaks test settings. macOS execution remains unverified.
+
+## Manual-Only
+
+No phase requirement depends on manual validation. The covered tests ran on Linux.
+
+## Validation Audit 2026-12-13
+
+| Metric | Count |
+|---|---|
+| Gaps found | 0 |
+| Resolved | 0 |
+| Escalated | 0 |
