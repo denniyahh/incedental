@@ -43,7 +43,18 @@ Agents can recognize and record dependency failures locally. Incedental then rec
 2. Concurrent confirmed recurrences produce one canonical issue with distinct occurrences and their evidence. An exact replay returns its original result, and conflicting reuse of a submission key is rejected.
 3. An agent gets known guidance for a confirmed match. Target and operation differences remain distinguishable, and ambiguous observations stay available for reconciliation with match evidence intact.
 4. Issue and observation IDs survive reopening and schema upgrades. Interrupted transactions recover without partial records, and publishable text stays separate from private evidence.
-**Plans**: TBD
+**Plans**: 4 plans
+**Wave 1**
+- [ ] 07-01-PLAN.md — Log and replay a screened SQLite observation through the CLI.
+
+**Wave 2** *(blocked on Wave 1 completion)*
+- [ ] 07-02-PLAN.md — Upgrade the private database and verify concurrent recovery.
+
+**Wave 3** *(blocked on Wave 2 completion)*
+- [ ] 07-03-PLAN.md — Resolve applicable recurrences and retain ambiguous evidence.
+
+**Wave 4** *(blocked on Wave 3 completion)*
+- [ ] 07-04-PLAN.md — Verify the installed offline workflow and document intake.
 
 ### Phase 08: Agent Lookup and Upstream Decision History
 
