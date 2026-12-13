@@ -340,6 +340,25 @@ def _concurrent_payload(key: str, evidence: str) -> dict[str, object]:
     }
 
 
+def _assert_two_worker_serialized_outcome(
+    db: Path,
+    workers: list[subprocess.Popen[bytes]],
+    results: list[tuple[bytes, bytes]],
+) -> None:
+    for worker, (_, stderr) in zip(workers, results, strict=True):
+        assert worker.returncode == 0, stderr.decode("utf-8", "replace")
+    receipts = [json.loads(stdout) for stdout, _ in results]
+    assert {receipt["status"] for receipt in receipts} == {"created", "recurrence"}
+    assert len({receipt["issue_id"] for receipt in receipts}) == 1
+
+    with sqlite3.connect(db) as connection:
+        assert connection.execute("SELECT count(*) FROM issues").fetchone() == (1,)
+        assert connection.execute("SELECT count(*) FROM observations").fetchone() == (2,)
+        assert connection.execute(
+            "SELECT observed_behavior FROM observations ORDER BY observed_behavior"
+        ).fetchall() == [("private evidence one",), ("private evidence two",)]
+
+
 def test_fresh_key_processes_serialize_matching_and_preserve_evidence(tmp_path: Path) -> None:
     db = tmp_path / "race" / "intake.sqlite3"
     environment = {**os.environ, "PYTHONPATH": str(SOURCE_ROOT), "PATH": ""}
@@ -365,18 +384,7 @@ def test_fresh_key_processes_serialize_matching_and_preserve_evidence(tmp_path: 
         worker.stdin.close()
         worker.stdin = None
     results = [worker.communicate(timeout=20) for worker in workers]
-    for worker, (_, stderr) in zip(workers, results, strict=True):
-        assert worker.returncode == 0, stderr.decode("utf-8", "replace")
-    receipts = [json.loads(stdout) for stdout, _ in results]
-    assert {receipt["status"] for receipt in receipts} == {"created", "recurrence"}
-    assert len({receipt["issue_id"] for receipt in receipts}) == 1
-
-    with sqlite3.connect(db) as connection:
-        assert connection.execute("SELECT count(*) FROM issues").fetchone() == (1,)
-        assert connection.execute("SELECT count(*) FROM observations").fetchone() == (2,)
-        assert connection.execute(
-            "SELECT observed_behavior FROM observations ORDER BY observed_behavior"
-        ).fetchall() == [("private evidence one",), ("private evidence two",)]
+    _assert_two_worker_serialized_outcome(db, workers, results)
 
     for payload, (expected, _) in zip(payloads, results, strict=True):
         replay = subprocess.run(
@@ -392,25 +400,80 @@ def test_fresh_key_processes_serialize_matching_and_preserve_evidence(tmp_path: 
         assert replay.stdout == expected
 
 
-def test_stale_read_control_would_create_duplicate_canonical_issues(tmp_path: Path) -> None:
-    """Prove the production race assertion detects candidate reads outside the lock."""
+_STALE_CANDIDATE_WORKER = """
+import json
+import sys
+import time
+from pathlib import Path
+from unittest import mock
+
+from incedental import intake, intake_db, intake_store
+
+payload_path = Path(sys.argv[1])
+database = Path(sys.argv[2])
+barrier = Path(sys.argv[3])
+payload = json.loads(payload_path.read_text(encoding="utf-8"))
+connection = intake_db.open_existing_intake_db(database)
+if connection is None:
+    raise SystemExit("fixture database is missing")
+stale_candidates = intake_store._fingerprint_candidates(connection, payload)
+connection.close()
+ready = barrier / str(payload["submission_key"])
+ready.write_text("ready", encoding="utf-8")
+deadline = time.monotonic() + 10
+while len(tuple(barrier.iterdir())) < 2 and time.monotonic() < deadline:
+    time.sleep(0.01)
+if len(tuple(barrier.iterdir())) < 2:
+    raise SystemExit("stale-candidate barrier timed out")
+with mock.patch.object(intake_store, "_fingerprint_candidates", return_value=stale_candidates):
+    code, stdout, stderr = intake.run_log(
+        input_path=str(payload_path),
+        db_path=database,
+        cwd=barrier.parent,
+    )
+sys.stdout.buffer.write(stdout)
+sys.stderr.buffer.write(stderr)
+raise SystemExit(code)
+"""
+
+
+def test_stale_candidate_selection_fails_same_two_worker_assertion(tmp_path: Path) -> None:
+    """Prove stale production candidate selection breaks the serialized outcome contract."""
     db = _private_db(tmp_path)
     connection = intake_db.open_intake_db(db)
     with intake_db.write_transaction(connection):
         intake_db.initialize_schema(connection)
-    stale_counts = [
-        connection.execute("SELECT count(*) FROM issues").fetchone()[0] for _ in range(2)
-    ]
-    assert stale_counts == [0, 0]
-    for issue_id in ("stale-one", "stale-two"):
-        with intake_db.write_transaction(connection):
-            connection.execute(
-                "INSERT INTO issues VALUES (?, 'race-lib', 'python', 'parse', "
-                "'decoder', 'missing field', NULL, '1.0', NULL, 'now')",
-                (issue_id,),
-            )
-    assert connection.execute("SELECT count(*) FROM issues").fetchone() == (2,)
     connection.close()
+    barrier = tmp_path / "stale-barrier"
+    barrier.mkdir()
+    payloads = [
+        _concurrent_payload("race-one", "private evidence one"),
+        _concurrent_payload("race-two", "private evidence two"),
+    ]
+    payload_paths = []
+    for payload in payloads:
+        path = tmp_path / f"{payload['submission_key']}.json"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        payload_paths.append(path)
+    environment = {**os.environ, "PYTHONPATH": str(SOURCE_ROOT), "PATH": ""}
+    workers = [
+        subprocess.Popen(
+            [sys.executable, "-c", _STALE_CANDIDATE_WORKER, str(path), str(db), str(barrier)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=environment,
+            cwd=tmp_path,
+        )
+        for path in payload_paths
+    ]
+    results = [worker.communicate(timeout=20) for worker in workers]
+
+    with pytest.raises(AssertionError):
+        _assert_two_worker_serialized_outcome(db, workers, results)
+    assert {json.loads(stdout)["status"] for stdout, _ in results} == {"created"}
+    with sqlite3.connect(db) as reopened:
+        assert reopened.execute("SELECT count(*) FROM issues").fetchone() == (2,)
+        assert reopened.execute("SELECT count(*) FROM observations").fetchone() == (2,)
 
 
 @pytest.mark.parametrize("xdg_value", [None, "", "relative-data"])
