@@ -6,8 +6,16 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import cast
 
+import pytest
+
 from incedental.intake import run_log
 from incedental.intake_db import initialize_schema, open_intake_db, write_transaction
+
+
+@pytest.fixture(autouse=True)
+def _disable_unrelated_git_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep matching controls local and remove Git process latency as a test variable."""
+    monkeypatch.setenv("PATH", "")
 
 
 def _payload(
@@ -191,7 +199,7 @@ def test_reference_unknown_nonunique_and_conflicting_fingerprint_stay_pending(
     assert unknown is not None
     assert unknown["status"] == "pending"
     assert unknown["pending_reason"] == "unresolved_reference"
-    assert unknown["candidates"] == []
+    assert _candidate_ids(unknown) == ["issue-a", "issue-a-copy"]
 
     _, nonunique, _, _ = _submit(
         tmp_path,
@@ -375,6 +383,33 @@ def test_six_strong_matches_are_capped_in_receipt_but_preserved_locally(tmp_path
     assert resolved["guidance"] == {"disposition": "workaround", "text": "Use a bounded retry"}
 
 
+def test_one_applicable_strong_match_is_not_vetoed_by_cached_weak_evidence(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "strong-plus-weak" / "intake.sqlite3"
+    _seed_issue(db, "issue-strong")
+    _seed_issue(db, "issue-weak", version="2.0.0")
+    _, first, _, _ = _submit(tmp_path, db, _payload("seed-cached-evidence"))
+    assert first is not None and first["issue_id"] == "issue-strong"
+    with sqlite3.connect(db) as connection:
+        connection.execute(
+            "UPDATE issues SET diagnostic_component = ?, diagnostic_condition = ? "
+            "WHERE issue_id = ?",
+            ("different-component", "different condition", "issue-weak"),
+        )
+
+    _, fresh, _, _ = _submit(tmp_path, db, _payload("strong-with-cached-weak"))
+
+    assert fresh is not None and fresh["status"] == "recurrence"
+    assert fresh["issue_id"] == "issue-strong"
+    with sqlite3.connect(db) as connection:
+        stored = connection.execute(
+            "SELECT issue_id FROM match_candidates WHERE observation_id = ? ORDER BY issue_id",
+            (fresh["observation_id"],),
+        ).fetchall()
+    assert stored == [("issue-strong",), ("issue-weak",)]
+
+
 def test_revoked_applicability_invalidates_cached_recurrence_and_guidance(tmp_path: Path) -> None:
     db = tmp_path / "revoked" / "intake.sqlite3"
     _seed_issue(
@@ -413,6 +448,14 @@ def test_guidance_is_scoped_screened_and_replay_preserves_accepted_bytes(tmp_pat
     _, v2, _, _ = _submit(tmp_path, db, _payload("guidance-v2", version="2.0.0"))
     assert v1 is not None and v1["status"] == "recurrence" and "guidance" in v1
     assert v2 is not None and v2["status"] == "recurrence" and "guidance" not in v2
+    safe_code, safe, _, _ = _submit(
+        tmp_path,
+        db,
+        _payload("guidance-screened", version="1.0.0"),
+        patterns=(marker,),
+    )
+    assert safe_code == 0
+    assert safe is not None and safe["status"] == "recurrence" and "guidance" not in safe
     with sqlite3.connect(db) as connection:
         row_count = connection.execute("SELECT count(*) FROM observations").fetchone()
 
@@ -433,7 +476,7 @@ def test_guidance_is_scoped_screened_and_replay_preserves_accepted_bytes(tmp_pat
 
 
 def test_version_applies_never_compares_versions_to_revisions() -> None:
-    from incedental.intake_match import version_applies
+    from incedental.intake_match import technical_match, version_applies
 
     assert version_applies(
         supplied_version="1.0.0",
@@ -449,6 +492,33 @@ def test_version_applies_never_compares_versions_to_revisions() -> None:
         issue_revision="rev-one",
         applicability=(),
     )
+    issue = {
+        "target_name": "example-lib",
+        "target_ecosystem": "python",
+        "operation": "install",
+        "diagnostic_component": "Registry",
+        "diagnostic_condition": "request  timed out",
+        "diagnostic_code": "E_TIMEOUT",
+    }
+    exact = _payload(
+        "exact-technical",
+        component=" Registry\r\n",
+        condition="request  timed out",
+    )
+    assert technical_match(exact, issue) == (True, True)
+    changed_case = _payload(
+        "case-sensitive-technical",
+        component="registry",
+        condition="request  timed out",
+    )
+    assert technical_match(changed_case, issue) == (False, False)
+    changed_code = _payload(
+        "code-sensitive-technical",
+        component="Registry",
+        condition="request  timed out",
+        code="E_OTHER",
+    )
+    assert technical_match(changed_code, issue) == (False, False)
 
 
 def test_missing_matching_table_fails_closed(tmp_path: Path) -> None:
