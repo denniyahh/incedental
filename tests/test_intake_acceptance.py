@@ -1,6 +1,7 @@
 """Installed-wheel acceptance controls for the offline SQLite intake workflow."""
 
 import json
+import os
 import sqlite3
 import stat
 import subprocess
@@ -10,8 +11,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
+import incedental
 from incedental.intake_db import APPLICATION_ID
 
+PROJECT_ROOT = Path(__file__).parents[1]
 PRIVATE_REJECTED = "ghp_" + "A" * 24
 V1_SCHEMA = """
 CREATE TABLE issues (
@@ -95,6 +98,7 @@ class OfflineHarness:
     git_log: Path
     home: Path
     xdg: Path
+    source_override: Path | None
 
 
 def _installed_console() -> Path:
@@ -167,6 +171,10 @@ def _harness(tmp_path: Path) -> OfflineHarness:
     xdg = tmp_path / "xdg"
     home.mkdir(mode=0o700)
     xdg.mkdir(mode=0o700)
+    package_file = Path(incedental.__file__).resolve()
+    source_override = (
+        None if package_file.is_relative_to(Path(sys.prefix).resolve()) else PROJECT_ROOT / "src"
+    )
     return OfflineHarness(
         console=_installed_console(),
         python=Path(sys.executable),
@@ -175,10 +183,14 @@ def _harness(tmp_path: Path) -> OfflineHarness:
         git_log=git_log,
         home=home,
         xdg=xdg,
+        source_override=source_override,
     )
 
 
 def _environment(harness: OfflineHarness, marker: Path) -> dict[str, str]:
+    python_paths = [harness.guard_dir]
+    if harness.source_override is not None:
+        python_paths.append(harness.source_override)
     return {
         "HOME": str(harness.home),
         "INCEDENTAL_FAKE_GIT_HEAD": "a" * 40,
@@ -187,7 +199,7 @@ def _environment(harness: OfflineHarness, marker: Path) -> dict[str, str]:
         "INCEDENTAL_TEST_ALLOWED_EXECUTABLE": str(harness.fake_git.resolve()),
         "LC_ALL": "C.UTF-8",
         "PATH": str(harness.fake_git.parent),
-        "PYTHONPATH": str(harness.guard_dir),
+        "PYTHONPATH": os.pathsep.join(map(str, python_paths)),
         "XDG_DATA_HOME": str(harness.xdg),
     }
 
@@ -243,6 +255,18 @@ def _receipt(result: subprocess.CompletedProcess[bytes]) -> dict[str, object]:
     assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
     assert result.stderr == b""
     parsed = json.loads(result.stdout)
+    assert isinstance(parsed, dict)
+    return cast(dict[str, object], parsed)
+
+
+def _readme_payload(marker: str) -> dict[str, object]:
+    readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
+    marked = readme.split(f"<!-- {marker} -->", 1)
+    assert len(marked) == 2, f"README marker is missing: {marker}"
+    fenced = marked[1].split("```json\n", 1)
+    assert len(fenced) == 2, f"README JSON fence is missing after: {marker}"
+    document = fenced[1].split("\n```", 1)[0]
+    parsed = json.loads(document)
     assert isinstance(parsed, dict)
     return cast(dict[str, object], parsed)
 
@@ -595,3 +619,54 @@ def test_offline_intake_acceptance(tmp_path: Path) -> None:
     assert stat.S_IMODE(db.stat().st_mode) == 0o600
     all_output = b"".join(stdout + stderr for stdout, stderr in results)
     assert PRIVATE_REJECTED.encode() not in all_output
+
+
+def test_readme_intake_examples_are_executable(tmp_path: Path) -> None:
+    """README payloads and all documented input forms stay aligned with the installed CLI."""
+    readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
+    for invocation in (
+        "incedental log --db ./private/intake.sqlite3",
+        "incedental log --db ./private/intake.sqlite3 --input observation.json",
+        "incedental log --db ./private/intake.sqlite3 --input -",
+        "incedental --config profile.json log --db ./private/intake.sqlite3",
+    ):
+        assert invocation in readme
+
+    harness = _harness(tmp_path)
+    db = tmp_path / "readme" / "intake.sqlite3"
+    confirmed_payload = _readme_payload("incedental-log-confirmed")
+    pending_payload = _readme_payload("incedental-log-pending")
+    confirmed = _receipt(
+        _run_log(
+            harness,
+            db,
+            confirmed_payload,
+            marker_name="readme-confirmed",
+            cwd=tmp_path,
+        )
+    )
+    pending_result = _run_log(
+        harness,
+        db,
+        pending_payload,
+        input_form="file",
+        marker_name="readme-pending-file",
+        cwd=tmp_path,
+    )
+    pending = _receipt(pending_result)
+    pending_replay = _run_log(
+        harness,
+        db,
+        pending_payload,
+        input_form="dash",
+        marker_name="readme-pending-dash",
+        cwd=tmp_path,
+    )
+
+    assert confirmed["status"] == "created"
+    assert pending["status"] == "pending"
+    assert pending["pending_reason"] == "unknown_target"
+    assert pending_replay.stdout == pending_result.stdout
+    with sqlite3.connect(db) as connection:
+        assert connection.execute("SELECT count(*) FROM issues").fetchone() == (1,)
+        assert connection.execute("SELECT count(*) FROM observations").fetchone() == (2,)
