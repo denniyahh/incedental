@@ -8,6 +8,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -86,7 +87,9 @@ def _run_log(
 def _error(result: subprocess.CompletedProcess[bytes]) -> dict[str, object]:
     assert result.stdout == b""
     assert result.stderr.endswith(b"\n")
-    return json.loads(result.stderr)
+    parsed = json.loads(result.stderr)
+    assert isinstance(parsed, dict)
+    return cast(dict[str, object], parsed)
 
 
 def test_log_accepts_and_replays_observation(tmp_path: Path) -> None:
