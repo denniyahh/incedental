@@ -5,15 +5,15 @@ titles: json
 findings:
   - id: CR-03
     severity: critical
-    disposition: open
+    disposition: fixed
     title: "Equivalent link rows let contradictory evidence attach to an issue"
   - id: WR-04
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "Malformed repository URLs escape the JSON result contract"
   - id: WR-05
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "Linux path expectations fail on macOS"
   - id: CR-01
     severity: critical
@@ -35,18 +35,18 @@ findings:
     severity: warning
     disposition: fixed
     title: "The stale-read negative control does not exercise the production race"
-open: 3
+open: 0
 total: 8
-recorded: 2026-12-13T17:30:32.835Z
+recorded: 2026-12-13T18:35:13.222Z
 ---
 
 # Phase 07: Code Review Disposition
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
-| CR-03 | critical | open | - |
-| WR-04 | warning | open | - |
-| WR-05 | warning | open | - |
+| CR-03 | critical | fixed | 07-REVIEW-FIX.md |
+| WR-04 | warning | fixed | 07-REVIEW-FIX.md |
+| WR-05 | warning | fixed | 07-REVIEW-FIX.md |
 | CR-01 | critical | fixed | 07-REVIEW-FIX.md (not in the current review) |
 | CR-02 | critical | fixed | 07-REVIEW-FIX.md (not in the current review) |
 | WR-01 | warning | fixed | 07-REVIEW-FIX.md (not in the current review) |

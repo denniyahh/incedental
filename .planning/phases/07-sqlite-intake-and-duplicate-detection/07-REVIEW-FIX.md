@@ -1,15 +1,17 @@
 ---
 phase: 07-sqlite-intake-and-duplicate-detection
-fixed_at: 2026-12-13T16:19:45Z
+fixed_at: 2026-12-13T18:35:11Z
 review_path: .planning/phases/07-sqlite-intake-and-duplicate-detection/07-REVIEW.md
-iteration: 1
-findings_in_scope: 5
-fixed: 5
+iteration: 2
+findings_in_scope: 8
+fixed: 8
 skipped: 0
 status: all_fixed
 ---
 
 # Phase 07: Code Review Fix Report
+
+## Iteration 1 (#36)
 
 **Fixed at:** 2026-12-13T16:19:45Z
 **Source review:** `.planning/phases/07-sqlite-intake-and-duplicate-detection/07-REVIEW.md`
@@ -122,3 +124,27 @@ environment first on `PATH`.
 _Fixed: 2026-12-13T16:19:45Z_
 _Fixer: the agent (gsd-code-fixer)_
 _Iteration: 1_
+
+## Iteration 2 (#37)
+
+Quick task 261213-if4 addressed all three remaining findings.
+
+## Fixed Issues
+
+### CR-03: Equivalent link rows let contradictory evidence attach to an issue
+
+**Status:** fixed
+**Commit:** `8235688`
+**Evidence:** Deduplicate normalized links by issue ID. The conflicting target recurred only with duplicate links on the parent. Both spellings now leave it pending and preserve matching guidance for confirmed reports.
+
+### WR-04: Malformed repository URLs escape the JSON result contract
+
+**Status:** fixed
+**Commit:** `8235688`
+**Evidence:** Reject unparseable URLs and invalid ports. CLI controls now persist and replay pending receipts where the parent raised ValueError or attached incorrectly.
+
+### WR-05: Linux path expectations fail on macOS
+
+**Status:** fixed
+**Commit:** `8235688`
+**Evidence:** Check platform-specific database paths. The old Linux assertion failed with Darwin selected. Six location and override cases passed on native Darwin.
