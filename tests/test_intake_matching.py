@@ -347,6 +347,66 @@ def test_reference_and_fingerprint_use_the_same_applicability_matrix(tmp_path: P
     assert independent is not None and independent["status"] == "recurrence"
 
 
+@pytest.mark.parametrize("route", ["fingerprint", "reference"])
+def test_version_independence_does_not_cover_conflicting_revisions(
+    tmp_path: Path, route: str
+) -> None:
+    db = tmp_path / f"independent-revision-{route}" / "intake.sqlite3"
+    _seed_issue(
+        db,
+        "issue-independent",
+        revision="rev-one",
+        link=("example/lib", 23),
+        applicability=(
+            ("app-independent-rev-one", None, "rev-one", True),
+            ("app-v9-rev-two", "9.0.0", "rev-two", False),
+        ),
+        guidance=(("app-independent-rev-one", "workaround", "Use revision one"),),
+    )
+    reference = ("example/lib", 23) if route == "reference" else None
+
+    _, matching, _, _ = _submit(
+        tmp_path,
+        db,
+        _payload(
+            f"{route}-independent-matching-revision",
+            version="99.0.0",
+            revision="rev-one",
+            issue_ref=reference,
+        ),
+    )
+    _, conflicting, _, _ = _submit(
+        tmp_path,
+        db,
+        _payload(
+            f"{route}-independent-conflicting-revision",
+            version="99.0.0",
+            revision="rev-two",
+            issue_ref=reference,
+        ),
+    )
+    _, separately_covered, _, _ = _submit(
+        tmp_path,
+        db,
+        _payload(
+            f"{route}-explicitly-covered-revision",
+            version="9.0.0",
+            revision="rev-two",
+            issue_ref=reference,
+        ),
+    )
+
+    assert matching is not None and matching["status"] == "recurrence"
+    assert matching["guidance"] == {
+        "disposition": "workaround",
+        "text": "Use revision one",
+    }
+    assert conflicting is not None and conflicting["status"] == "pending"
+    assert "guidance" not in conflicting
+    assert separately_covered is not None and separately_covered["status"] == "recurrence"
+    assert "guidance" not in separately_covered
+
+
 def test_strong_identity_is_specific_and_incomplete_wording_never_attaches(tmp_path: Path) -> None:
     db = tmp_path / "identity" / "intake.sqlite3"
     _, registry, _, _ = _submit(tmp_path, db, _payload("registry"))

@@ -93,15 +93,6 @@ def normalize_target(name: object, ecosystem: object) -> tuple[str | None, str |
     return (clean_name, ecosystem_key)
 
 
-def _coordinate_matches(
-    supplied_version: str | None,
-    supplied_revision: str | None,
-    covered_version: str | None,
-    covered_revision: str | None,
-) -> bool:
-    return (supplied_version, supplied_revision) == (covered_version, covered_revision)
-
-
 def version_applies(
     *,
     supplied_version: str | None,
@@ -110,21 +101,25 @@ def version_applies(
     issue_revision: str | None,
     applicability: Sequence[ApplicabilityEvidence],
 ) -> bool:
-    """Require exact same-dimension coverage or recorded version independence."""
-    supplied = (_clean(supplied_version), _clean(supplied_revision))
-    issue = (_clean(issue_version), _clean(issue_revision))
-    if supplied != (None, None) and _coordinate_matches(*supplied, *issue):
-        return True
-    for evidence in applicability:
-        if evidence.version_independent:
-            return True
-        covered = (
-            _clean(evidence.dependency_version),
-            _clean(evidence.dependency_revision),
-        )
-        if supplied != (None, None) and _coordinate_matches(*supplied, *covered):
-            return True
-    return False
+    """Require independent same-dimension coverage for version and revision."""
+    clean_version = _clean(supplied_version)
+    clean_revision = _clean(supplied_revision)
+    recorded = (
+        (_clean(issue_version), _clean(issue_revision), False),
+        *(
+            (
+                _clean(evidence.dependency_version),
+                _clean(evidence.dependency_revision),
+                evidence.version_independent,
+            )
+            for evidence in applicability
+        ),
+    )
+    return any(
+        (independent or (clean_version is not None and clean_version == covered_version))
+        and (clean_revision is None or clean_revision == covered_revision)
+        for covered_version, covered_revision, independent in recorded
+    )
 
 
 def technical_match(
