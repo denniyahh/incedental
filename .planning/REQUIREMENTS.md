@@ -10,15 +10,15 @@ The [MVP PRD](../docs/MVP-PRD.md) defines the requirements and acceptance scenar
 
 - [ ] **AGT-01**: Offer an optional, bounded session-start briefing of actionable known problems for the current project's dependencies. Filter by known version where available. Show issue IDs, applicability, workarounds and relevant fixes. Stay quiet when nothing applies.
 - [ ] **AGT-02**: Teach agents through a portable skill to check unexpected dependency failures before substantial debugging. A lookup is read-only. Return a suggested next action, match evidence, relevant upstream disposition and local mitigation. Distinguish a failed lookup from no match.
-- [ ] **AGT-03**: Accept structured input through a CLI usable by any coding agent. Require a target name or explicit unknown target, a title and observed behavior. Accept expected behavior, reproduction, diagnostic, workaround and external links. Capture project, version, revision and agent provenance when reliably available. Allow unconfigured packages.
+- [x] **AGT-03**: Accept structured input through a CLI usable by any coding agent. Require a target name or explicit unknown target, a title and observed behavior. Accept expected behavior, reproduction, diagnostic, workaround and external links. Capture project, version, revision and agent provenance when reliably available. Allow unconfigured packages.
 - [ ] **AGT-04**: Return a stable issue or pending observation ID, outcome, candidate matches and next action as machine-readable output. Give actionable validation errors. Support human-readable lookup, listing, search and inspection by project, target or ID.
 - [ ] **AGT-05**: Keep briefing, lookup and logging local and usable offline without AI, GitHub, a daemon or a full target profile. Screen input before persistence. Never echo sensitive rejected content into errors or logs.
 
 ### Identity and duplicate prevention
 
-- [ ] **DUP-01**: Separate a canonical issue from individual occurrences. Preserve each distinct observation with its project, time, affected version and evidence. Replaying the same submission key must return the original result without adding an occurrence. Reject conflicting reuse of a key. Concurrent submissions must preserve distinct evidence without creating duplicate canonical issues for confirmed matches.
-- [ ] **DUP-02**: Check submission identity, explicit repository and issue references, target-scoped fingerprints, known dispositions and cached matches before broader similarity search. Normalize incidental paths, timestamps or generated IDs only where safe. Preserve meaningful error codes, operations and version distinctions.
-- [ ] **DUP-03**: Attach confirmed recurrences and return known guidance immediately. Keep ambiguous observations separate and queue them for reconciliation. Similar wording alone cannot merge issues, suppress reports or establish regressions. Preserve the evidence behind each match.
+- [x] **DUP-01**: Separate a canonical issue from individual occurrences. Preserve each distinct observation with its project, time, affected version and evidence. Replaying the same submission key must return the original result without adding an occurrence. Reject conflicting reuse of a key. Concurrent submissions must preserve distinct evidence without creating duplicate canonical issues for confirmed matches.
+- [x] **DUP-02**: Check submission identity, explicit repository and issue references, target-scoped fingerprints, known dispositions and cached matches before broader similarity search. Normalize incidental paths, timestamps or generated IDs only where safe. Preserve meaningful error codes, operations and version distinctions.
+- [x] **DUP-03**: Attach confirmed recurrences and return known guidance immediately. Keep ambiguous observations separate and queue them for reconciliation. Similar wording alone cannot merge issues, suppress reports or establish regressions. Preserve the evidence behind each match.
 - [ ] **DUP-04**: Before expensive investigation, group candidates, consult rejection history and search open and closed upstream issues and PRs. Investigate each unresolved problem once. Recheck for duplicates immediately before creating an issue. Incomplete searches defer creation.
 
 ### Ownership and action policy
@@ -50,7 +50,7 @@ The [MVP PRD](../docs/MVP-PRD.md) defines the requirements and acceptance scenar
 
 ### Storage and migration
 
-- [ ] **DB-01**: SQLite is the single authoritative store. Support stable IDs, transactional updates, schema upgrades and recovery. Retain targets, projects, issues, occurrences, external decisions, workarounds, processing state and authorization history. Keep private evidence separate from publishable text.
+- [x] **DB-01**: SQLite is the single authoritative store. Support stable IDs, transactional updates, schema upgrades and recovery. Retain targets, projects, issues, occurrences, external decisions, workarounds, processing state and authorization history. Keep private evidence separate from publishable text.
 - [ ] **DB-02**: Import the legacy Markdown ledger once. Rehearse on a copy and verify fresh entry counts, stable mapping from old anchors, status notes, links and cluster parity. Repeating the import must not duplicate records. Back up the original and reconcile pending approvals and recovery journals against it before switching.
 - [ ] **DB-03**: Switch agent instructions, profiles and retrospective readers together. Maintain one writer. Retain the restricted historical snapshot and verify a rollback procedure that preserves post-cutover observations. No Markdown export, dual writing or ongoing synchronization.
 
@@ -65,12 +65,12 @@ The [MVP PRD](../docs/MVP-PRD.md) defines the requirements and acceptance scenar
 |-------------|-------|--------|
 | AGT-01 | Phase 08 | Pending |
 | AGT-02 | Phase 08 | Pending |
-| AGT-03 | Phase 07 | Pending |
+| AGT-03 | Phase 07 | Complete |
 | AGT-04 | Phase 08 | Pending |
 | AGT-05 | Phase 08 | Pending |
-| DUP-01 | Phase 07 | Pending |
-| DUP-02 | Phase 07 | Pending |
-| DUP-03 | Phase 07 | Pending |
+| DUP-01 | Phase 07 | Complete |
+| DUP-02 | Phase 07 | Complete |
+| DUP-03 | Phase 07 | Complete |
 | DUP-04 | Phase 09 | Pending |
 | OWN-01 | Phase 09 | Pending |
 | OWN-02 | Phase 09 | Pending |
@@ -87,6 +87,6 @@ The [MVP PRD](../docs/MVP-PRD.md) defines the requirements and acceptance scenar
 | BAT-06 | Phase 11 | Pending |
 | JEV-01 | Phase 11 | Pending |
 | JEV-02 | Phase 11 | Pending |
-| DB-01 | Phase 07 | Pending |
+| DB-01 | Phase 07 | Complete |
 | DB-02 | Phase 12 | Pending |
 | DB-03 | Phase 12 | Pending |

@@ -43,7 +43,7 @@ Agents can recognize and record dependency failures locally. Incedental then rec
 2. Concurrent confirmed recurrences produce one canonical issue with distinct occurrences and their evidence. An exact replay returns its original result, and conflicting reuse of a submission key is rejected.
 3. An agent gets known guidance for a confirmed match. Target and operation differences remain distinguishable, and ambiguous observations stay available for reconciliation with match evidence intact.
 4. Issue and observation IDs survive reopening and schema upgrades. Interrupted transactions recover without partial records, and publishable text stays separate from private evidence.
-**Plans**: 3/4 plans executed
+**Plans**: 4/4 plans executed
 **Wave 1**
 - [x] 07-01-PLAN.md — Log and replay a screened SQLite observation through the CLI.
 
@@ -54,7 +54,7 @@ Agents can recognize and record dependency failures locally. Incedental then rec
 - [x] 07-03-PLAN.md — Resolve applicable recurrences and retain ambiguous evidence.
 
 **Wave 4** *(blocked on Wave 3 completion)*
-- [ ] 07-04-PLAN.md — Verify the installed offline workflow and document intake.
+- [x] 07-04-PLAN.md — Verify the installed offline workflow and document intake.
 
 ### Phase 08: Agent Lookup and Upstream Decision History
 
@@ -120,7 +120,7 @@ Agents can recognize and record dependency failures locally. Incedental then rec
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 07. SQLite Intake and Duplicate Detection | 3/4 | Ready to execute | — |
+| 07. SQLite Intake and Duplicate Detection | 4/4 | Ready to execute | — |
 | 08. Agent Lookup and Upstream Decision History | 0/TBD | Not started | — |
 | 09. Ownership Routing and GitHub Publication | 0/TBD | Not started | — |
 | 10. Resumable Overnight Processing | 0/TBD | Not started | — |
