@@ -369,6 +369,31 @@ def _create_git_repo(path: Path) -> tuple[Path, str]:
     return (path, _git(path, "rev-parse", "HEAD"))
 
 
+def test_derived_provenance_rejection_does_not_create_database(
+    tmp_path: Path,
+    valid_profile_dict: dict[str, object],
+    write_profile: Callable[[object], Path],
+) -> None:
+    marker = "DERIVED-BLOCKED"
+    repo, _ = _create_git_repo(tmp_path / "checkout")
+    _git(repo, "remote", "set-url", "origin", f"https://github.com/example/{marker}.git")
+    valid_profile_dict["pii_patterns"] = [marker]
+    profile = write_profile(valid_profile_dict)
+    payload = _payload("derived-provenance")
+    payload.pop("project")
+    db = tmp_path / "private" / "intake.sqlite3"
+
+    rejected = _run_log(db, payload=payload, cwd=repo, config=profile)
+
+    assert rejected.returncode == 2
+    assert _error(rejected) == {
+        "code": "screening_rejected",
+        "field": "project.repository",
+        "rule": "profile:0",
+    }
+    assert not db.exists()
+
+
 def test_existing_key_replays_and_conflicts_without_running_git(tmp_path: Path) -> None:
     repo, accepted_revision = _create_git_repo(tmp_path / "checkout")
     payload = _payload("stable-key")

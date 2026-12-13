@@ -122,6 +122,53 @@ def _prepare_path(path: Path | None) -> Path:
     return selected
 
 
+def open_existing_intake_db(path: Path | None) -> sqlite3.Connection | None:
+    """Open an existing private store without creating or migrating it."""
+    selected = default_db_path() if path is None else path.expanduser()
+    try:
+        selected = selected.absolute()
+        selected.lstat()
+    except FileNotFoundError:
+        return None
+    except (OSError, RuntimeError, ValueError) as error:
+        raise IntakeDatabaseError("database_unavailable") from error
+    _require_private_directory(selected.parent)
+    _require_private_file(selected)
+    _require_private_sidecars(selected)
+    connection: sqlite3.Connection | None = None
+    try:
+        connection = sqlite3.connect(
+            f"{selected.as_uri()}?mode=rw",
+            uri=True,
+            autocommit=True,
+            timeout=BUSY_TIMEOUT_SECONDS,
+        )
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute(f"PRAGMA busy_timeout = {int(BUSY_TIMEOUT_SECONDS * 1000)}")
+        connection.execute("PRAGMA temp_store = MEMORY")
+        connection.execute("BEGIN")
+        try:
+            application_id, version, tables = _schema_identity(connection)
+        finally:
+            connection.execute("COMMIT")
+        if application_id == 0 and version == 0 and not tables:
+            return connection
+        if application_id != APPLICATION_ID or version < 1 or version > DATABASE_SCHEMA_VERSION:
+            raise IntakeDatabaseError("unsupported_schema")
+        _require_tables(tables, _V1_TABLES if version == 1 else _V2_TABLES)
+        _require_private_file(selected)
+        _require_private_sidecars(selected)
+    except IntakeDatabaseError:
+        if connection is not None:
+            connection.close()
+        raise
+    except sqlite3.Error as error:
+        if connection is not None:
+            connection.close()
+        raise IntakeDatabaseError("database_unavailable") from error
+    return connection
+
+
 def open_intake_db(path: Path | None) -> sqlite3.Connection:
     """Open a private SQLite store without beginning or initializing a transaction."""
     selected = _prepare_path(path)

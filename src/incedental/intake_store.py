@@ -124,7 +124,7 @@ def inspect_submission(
             return None
         if application_id != APPLICATION_ID:
             raise IntakeStoreError("foreign_database", field="database")
-        if version != DATABASE_SCHEMA_VERSION:
+        if version < 1 or version > DATABASE_SCHEMA_VERSION:
             raise IntakeStoreError("unsupported_schema", field="database")
         return lookup_submission(connection, submission_key)
     finally:
