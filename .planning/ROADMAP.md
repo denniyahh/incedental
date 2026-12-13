@@ -3,6 +3,11 @@
 ## Milestones
 
 - ✅ **v1.0 Incedental v1** — Phases 01–06 including 04.1 (archived 2026-12-12). [Roadmap archive](milestones/v1.0-ROADMAP.md) · [Requirements](milestones/v1.0-REQUIREMENTS.md) · [Audit](milestones/v1.0-MILESTONE-AUDIT.md)
+- 🚧 **v1.1 Dependency Incident Management MVP** — Phases 07–12. [MVP PRD](../docs/MVP-PRD.md) · [Requirements](REQUIREMENTS.md)
+
+## Overview
+
+Agents can recognize and record dependency failures locally. Incedental then reconciles known issues and reports verified new defects to GitHub under the configured policy. The product baseline is v1.0 on `main`. Confirm GSD and DevFlow branch routing before implementation. Research takes place during phase planning.
 
 ## Phases
 
@@ -19,6 +24,94 @@
 
 </details>
 
-## Next milestone
+- [ ] **Phase 07: SQLite Intake and Duplicate Detection** - Capture screened observations and consolidate confirmed recurrences.
+- [ ] **Phase 08: Agent Lookup and Upstream Decision History** - Show applicable guidance and explain prior upstream outcomes.
+- [ ] **Phase 09: Ownership Routing and GitHub Publication** - Support immediate personal issue tracking with safeguards shared by overnight publication.
+- [ ] **Phase 10: Resumable Overnight Processing** - Investigate and report queued defects within configured budgets.
+- [ ] **Phase 11: Morning Review and Jev Decision Support** - Surface genuine exceptions and measure whether Jev can resolve them reliably.
+- [ ] **Phase 12: Legacy Ledger Migration and Cutover** - Rehearse the import and verify coordinated cutover and rollback.
 
-Use `$gsd-new-milestone` directly to define the next roadmap. The v1.0 archive is the source for completed phase history.
+## Phase Details
+
+### Phase 07: SQLite Intake and Duplicate Detection
+
+**Goal**: Agents can record a dependency failure locally and receive a durable result without losing distinct observations or conflating uncertain matches.
+**Depends on**: Nothing
+**Requirements**: AGT-03, DUP-01, DUP-02, DUP-03, DB-01
+**Success Criteria**:
+1. An agent can submit structured evidence for a named, unconfigured or unknown target. The stored observation preserves supplied details and reliably available provenance.
+2. Concurrent confirmed recurrences produce one canonical issue with distinct occurrences and their evidence. An exact replay returns its original result, and conflicting reuse of a submission key is rejected.
+3. An agent gets known guidance for a confirmed match. Target and operation differences remain distinguishable, and ambiguous observations stay available for reconciliation with match evidence intact.
+4. Issue and observation IDs survive reopening and schema upgrades. Interrupted transactions recover without partial records, and publishable text stays separate from private evidence.
+**Plans**: TBD
+
+### Phase 08: Agent Lookup and Upstream Decision History
+
+**Goal**: Agents can find applicable workarounds and understand earlier upstream decisions before beginning a new investigation.
+**Depends on**: Phase 07
+**Requirements**: AGT-01, AGT-02, AGT-04, AGT-05, HIS-01, HIS-02, HIS-03
+**Success Criteria**:
+1. An agent can use the portable skill to get a bounded briefing scoped to the current project and known dependency versions, and perform a read-only lookup with match evidence and a suggested action. A failed lookup is distinguishable from an empty result.
+2. An agent can consume structured IDs, results and validation errors, and an operator can list, search and inspect observations and issues by project, target or ID.
+3. With networking, GitHub and model access disabled, the local workflow still works without a daemon or complete target profile. Unsafe submissions are screened before persistence and rejected sensitive content is absent from logs and errors.
+4. A matched prior rejection shows the dated rationale, its source, applicability and any workaround. Closure alone leaves the reason uncertain, and a fix unavailable in the installed version leaves the local guidance active.
+5. An equivalent recurrence returns the previous suppression reason without another investigation. Material new evidence allows reassessment while retaining the prior decision.
+**Plans**: TBD
+
+### Phase 09: Ownership Routing and GitHub Publication
+
+**Goal**: An agent doing an authorized personal fix can obtain the required issue immediately, and each remote action can be validated and safely resumed.
+**Depends on**: Phase 08
+**Requirements**: OWN-01, OWN-02, OWN-03, OWN-04, DUP-04, BAT-04
+**Success Criteria**:
+1. An authorized immediate personal fix obtains an existing or newly filed issue with required attribution before work starts. The recorded link prevents a later duplicate filing.
+2. Personal observations without an immediate fix and third-party observations remain queued for overnight processing. An unknown or ambiguous target stays local until authority and destination are established.
+3. Reports sharing a candidate get one investigation after checking rejection history and open and closed upstream issue and PR matches. An incomplete search or a duplicate found during the final check prevents creation.
+4. Outbound actions require a verified destination, adequate evidence, applicable contribution rules and a screened payload bound to recorded authorization. Changing the payload requires new validation.
+5. After an interruption between GitHub creation and local acknowledgement, a retry reconciles the existing issue before considering any further write.
+**Plans**: TBD
+
+### Phase 10: Resumable Overnight Processing
+
+**Goal**: A scheduled run can reconcile and report verified defects without routine approval while staying within configured resource limits.
+**Depends on**: Phase 09
+**Requirements**: BAT-01, BAT-02, BAT-03
+**Success Criteria**:
+1. The operator can schedule processing with limits for time, concurrency, candidates, GitHub and AI use. A second run cannot overlap, and a later run resumes deferred work without repeating completed effects.
+2. The run resolves interrupted actions and refreshes upstream outcomes first. It performs cheaper duplicate checks before deeper work and reuses earlier findings until relevant inputs change.
+3. An eligible novel defect yields exactly one template-compliant issue with verified version, current upstream behavior and reproduction evidence. The run links existing issues locally and comments only with authorization and materially new evidence.
+**Plans**: TBD
+
+### Phase 11: Morning Review and Jev Decision Support
+
+**Goal**: The operator can see which cases need judgment and whether Jev can resolve eligible decisions without weakening publication checks.
+**Depends on**: Phase 10
+**Requirements**: BAT-05, BAT-06, JEV-01, JEV-02
+**Success Criteria**:
+1. Temporary outages retry within configured limits, and cases with insufficient evidence wait for new information. A genuine judgment call shows the issue ID, evidence, unresolved decision and recommended next action.
+2. The morning summary identifies matches, suppressions, submissions with links, deferrals and exceptions. It distinguishes an incomplete run from a complete run requiring no action.
+3. Jev evaluates only unresolved discretionary choices and receives minimal screened context. Publication safeguards continue to block unsafe actions even when Jev expresses high confidence.
+4. The operator can review recorded model versions, predictions, confidence, policy and outcomes, including incorrect authorizations and avoided interruptions. Automation is available only for decision classes with approved calibration and demonstrated benefit, and model changes trigger reassessment. Routine eligible cases still proceed with Jev unavailable.
+**Plans**: TBD
+
+### Phase 12: Legacy Ledger Migration and Cutover
+
+**Goal**: The operator can switch the legacy incident workflow to SQLite while preserving prior history and later observations.
+**Depends on**: Phase 11
+**Requirements**: DB-02, DB-03
+**Success Criteria**:
+1. An import rehearsal on a copy verifies fresh counts, old-anchor mappings, status notes, links and cluster parity. Repeating the rehearsal does not produce duplicate records.
+2. Before cutover, the operator can verify the backup and reconciliation of pending approvals and recovery journals against the original ledger.
+3. The coordinated switch updates instructions, profiles and retrospective readers and retains a restricted historical snapshot. One authoritative writer remains active, and a rollback rehearsal preserves post-cutover observations.
+**Plans**: TBD
+
+## Progress
+
+| Phase | Plans Complete | Status | Completed |
+|-------|----------------|--------|-----------|
+| 07. SQLite Intake and Duplicate Detection | 0/TBD | Not started | — |
+| 08. Agent Lookup and Upstream Decision History | 0/TBD | Not started | — |
+| 09. Ownership Routing and GitHub Publication | 0/TBD | Not started | — |
+| 10. Resumable Overnight Processing | 0/TBD | Not started | — |
+| 11. Morning Review and Jev Decision Support | 0/TBD | Not started | — |
+| 12. Legacy Ledger Migration and Cutover | 0/TBD | Not started | — |

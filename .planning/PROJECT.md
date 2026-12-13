@@ -23,13 +23,15 @@ Turn noisy, append-only incident logs into verified, deduplicated, PII-free upst
 
 ### Active
 
-Incedental v1.0 is archived with all 19 milestone requirements verified. The next milestone has no active requirements yet.
+See [v1.1 requirements](REQUIREMENTS.md) for the active milestone.
+
+Incedental v1.0 is archived with all 19 milestone requirements verified.
 
 ### Out of Scope
 
 - Direct GitHub REST/GraphQL API client in v1 — `gh` CLI handles auth and API calls with zero runtime dependencies; deferred to v2+ if needed
 - Non-GitHub forges (GitLab, Jira, etc.) in v1 — v1 focuses on GitHub via `gh`; open to future milestones
-- Fully autonomous posting without operator approval in v1 — v1 enforces dry-run by default and explicit per-cluster batch approval; unattended/policy-gated modes deferred to v2+
+- Publication outside an explicit target policy — v1.1 automates eligible submissions and escalates discretionary exceptions
 
 ## Context
 
@@ -42,7 +44,7 @@ Incedental v1.0 is archived with all 19 milestone requirements verified. The nex
 - **Runtime dependencies**: Zero external runtime dependencies — Python 3 stdlib only (`pathlib`, `dataclasses`, `json`, `re`, `subprocess`, `tempfile`, `os`, `hashlib`), delegating GitHub operations to the authenticated `gh` CLI.
 - **Toolchain & Python version**: Latest stable Python (`>=3.15`, verified `3.15.2` locally) managed with `uv` (`pyproject.toml`, `uv run`, `uv tool`).
 - **Code quality**: Type hints on all public functions/methods, `ruff check` + `ruff format`, `mypy --strict`, and `pytest` unit/integration tests including negative controls (must-trip and must-pass for PII checks, parser edge cases, and atomic writes).
-- **Safety**: Dry-run by default; no GitHub mutation or log write without `--write` after explicit operator approval; fail-closed PII guard before presentation and before execution; byte-for-byte preservation of untouched log content.
+- **Safety**: Preserve v1.0 dry-run and explicit-approval behavior for the legacy workflow. In v1.1, offline intake writes to SQLite and external actions require policy authorization, duplicate checks, recovery and fail-closed screening of the exact payload.
 
 ## Key Decisions
 
@@ -65,6 +67,19 @@ Incedental v1.0 is archived with all 19 milestone requirements verified. The nex
 | Separate screened payload review, sealed selection, and write authorization | Give the operator the exact outbound content and entries before committing to an action | Verified in Phase 06 (D-53 through D-55) |
 | Use an adapted private profile for the first-target read-only run | Check actual payloads and mirror mappings without changing live issue or log state | Verified in Phase 06 (D-56 and D-57) |
 
+## Current Milestone: v1.1 Dependency Incident Management MVP
+
+**Goal:** Help coding agents recognize and capture dependency failures locally, then reconcile and report verified issues with minimal operator intervention.
+
+**Target features**
+
+- SQLite issue and occurrence storage, fast duplicate lookup, and optional project briefings.
+- Immediate issue tracking for authorized personal fixes and overnight processing for third-party dependencies.
+- Upstream decision history, autonomous policy-authorized reporting, and calibrated Jev assistance for exceptions.
+- Rehearsed migration from the legacy GSD incident ledger.
+
+The [MVP PRD](../docs/MVP-PRD.md) defines scope and acceptance scenarios. Use the v1.0 product on `main` as the implementation baseline. Review how GSD and DevFlow phase branches inherit that baseline before implementation. Research is scoped to phase planning.
+
 ## Evolution
 
 This document evolves at phase transitions and milestone boundaries.
@@ -83,4 +98,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-12-12 after archiving milestone v1.0*
+*Last updated: 2026-12-13 after approval of the v1.1 roadmap*
