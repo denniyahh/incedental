@@ -1,0 +1,414 @@
+"""Private SQLite connection, metadata, and schema primitives for intake."""
+
+import os
+import sqlite3
+import stat
+import sys
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+APPLICATION_ID = 0x494E4344
+# Receipt JSON has an independent compatibility contract used by intake_store.
+SCHEMA_VERSION = 1
+DATABASE_SCHEMA_VERSION = 2
+PRIVATE_DIRECTORY_MODE = 0o700
+PRIVATE_FILE_MODE = 0o600
+BUSY_TIMEOUT_SECONDS = 5.0
+_SIDECAR_SUFFIXES = ("-journal", "-wal", "-shm")
+_V1_TABLES = {"issues", "observations", "publishable_texts", "match_candidates"}
+_V2_TABLES = {
+    *_V1_TABLES,
+    "issue_links",
+    "issue_applicability",
+    "issue_guidance",
+    "processing_state",
+    "authorization_events",
+}
+
+
+class IntakeDatabaseError(OSError):
+    """The intake store could not be opened or identified safely."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def default_db_path() -> Path:
+    """Return the private per-user intake database path for this platform."""
+    if sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
+    else:
+        configured = os.environ.get("XDG_DATA_HOME")
+        candidate = Path(configured) if configured else None
+        base = (
+            candidate
+            if candidate is not None and candidate.is_absolute()
+            else Path.home() / ".local/share"
+        )
+    return base / "incedental" / "intake.sqlite3"
+
+
+def _require_private_directory(path: Path) -> None:
+    try:
+        info = path.lstat()
+    except OSError as error:
+        raise IntakeDatabaseError("database_parent_unavailable") from error
+    if (
+        not stat.S_ISDIR(info.st_mode)
+        or stat.S_IMODE(info.st_mode) != PRIVATE_DIRECTORY_MODE
+        or info.st_uid != os.geteuid()
+    ):
+        raise IntakeDatabaseError("database_parent_unsafe")
+
+
+def _require_private_file(path: Path) -> None:
+    try:
+        info = path.lstat()
+    except OSError as error:
+        raise IntakeDatabaseError("database_unavailable") from error
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or stat.S_IMODE(info.st_mode) != PRIVATE_FILE_MODE
+        or info.st_uid != os.geteuid()
+        or info.st_nlink != 1
+    ):
+        raise IntakeDatabaseError("database_metadata_unsafe")
+
+
+def _require_private_sidecars(path: Path) -> None:
+    for suffix in _SIDECAR_SUFFIXES:
+        sidecar = Path(f"{path}{suffix}")
+        try:
+            sidecar.lstat()
+        except FileNotFoundError:
+            continue
+        _require_private_file(sidecar)
+
+
+def _prepare_path(path: Path | None) -> Path:
+    selected = default_db_path() if path is None else path.expanduser()
+    try:
+        selected = selected.absolute()
+        parent_existed = selected.parent.exists()
+        selected.parent.mkdir(parents=True, mode=PRIVATE_DIRECTORY_MODE, exist_ok=True)
+        if not parent_existed:
+            selected.parent.chmod(PRIVATE_DIRECTORY_MODE)
+    except (OSError, RuntimeError, ValueError) as error:
+        raise IntakeDatabaseError("database_parent_unavailable") from error
+    _require_private_directory(selected.parent)
+    try:
+        descriptor = os.open(
+            selected,
+            os.O_CREAT | os.O_EXCL | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0),
+            PRIVATE_FILE_MODE,
+        )
+    except FileExistsError:
+        _require_private_file(selected)
+    except OSError as error:
+        raise IntakeDatabaseError("database_unavailable") from error
+    else:
+        try:
+            os.fchmod(descriptor, PRIVATE_FILE_MODE)
+            info = os.fstat(descriptor)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1:
+                raise IntakeDatabaseError("database_metadata_unsafe")
+        finally:
+            os.close(descriptor)
+        _require_private_file(selected)
+    _require_private_sidecars(selected)
+    return selected
+
+
+def open_existing_intake_db(path: Path | None) -> sqlite3.Connection | None:
+    """Open an existing private store without creating or migrating it."""
+    selected = default_db_path() if path is None else path.expanduser()
+    try:
+        selected = selected.absolute()
+        selected.lstat()
+    except FileNotFoundError:
+        return None
+    except (OSError, RuntimeError, ValueError) as error:
+        raise IntakeDatabaseError("database_unavailable") from error
+    _require_private_directory(selected.parent)
+    _require_private_file(selected)
+    _require_private_sidecars(selected)
+    connection: sqlite3.Connection | None = None
+    try:
+        connection = sqlite3.connect(
+            f"{selected.as_uri()}?mode=rw",
+            uri=True,
+            autocommit=True,
+            timeout=BUSY_TIMEOUT_SECONDS,
+        )
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute(f"PRAGMA busy_timeout = {int(BUSY_TIMEOUT_SECONDS * 1000)}")
+        connection.execute("PRAGMA temp_store = MEMORY")
+        connection.execute("BEGIN")
+        try:
+            application_id, version, tables = _schema_identity(connection)
+        finally:
+            connection.execute("COMMIT")
+        if application_id == 0 and version == 0 and not tables:
+            return connection
+        if application_id != APPLICATION_ID or version < 1 or version > DATABASE_SCHEMA_VERSION:
+            raise IntakeDatabaseError("unsupported_schema")
+        _require_tables(tables, _V1_TABLES if version == 1 else _V2_TABLES)
+        _require_private_file(selected)
+        _require_private_sidecars(selected)
+    except IntakeDatabaseError:
+        if connection is not None:
+            connection.close()
+        raise
+    except sqlite3.Error as error:
+        if connection is not None:
+            connection.close()
+        raise IntakeDatabaseError("database_unavailable") from error
+    return connection
+
+
+def open_intake_db(path: Path | None) -> sqlite3.Connection:
+    """Open a private SQLite store without beginning or initializing a transaction."""
+    selected = _prepare_path(path)
+    connection: sqlite3.Connection | None = None
+    try:
+        connection = sqlite3.connect(
+            selected,
+            autocommit=True,
+            timeout=BUSY_TIMEOUT_SECONDS,
+        )
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute(f"PRAGMA busy_timeout = {int(BUSY_TIMEOUT_SECONDS * 1000)}")
+        connection.execute("PRAGMA temp_store = MEMORY")
+        connection.execute("BEGIN")
+        try:
+            application_id, version, tables = _schema_identity(connection)
+        finally:
+            connection.execute("COMMIT")
+        if application_id == 0 and version == 0 and not tables:
+            return connection
+        if application_id != APPLICATION_ID or version < 1 or version > DATABASE_SCHEMA_VERSION:
+            raise IntakeDatabaseError("unsupported_schema")
+        _require_tables(tables, _V1_TABLES if version == 1 else _V2_TABLES)
+        if version < DATABASE_SCHEMA_VERSION:
+            with write_transaction(connection):
+                migrate_schema(connection)
+        _require_private_file(selected)
+        _require_private_sidecars(selected)
+    except IntakeDatabaseError:
+        if connection is not None:
+            connection.close()
+        raise
+    except sqlite3.Error as error:
+        if connection is not None:
+            connection.close()
+        raise IntakeDatabaseError("database_unavailable") from error
+    if connection is None:
+        raise IntakeDatabaseError("database_unavailable")
+    return connection
+
+
+@contextmanager
+def write_transaction(connection: sqlite3.Connection) -> Iterator[None]:
+    """Hold one bounded immediate transaction and roll it back on every failure."""
+    deadline = time.monotonic() + BUSY_TIMEOUT_SECONDS
+    while True:
+        try:
+            connection.execute(f"PRAGMA busy_timeout = {int(BUSY_TIMEOUT_SECONDS * 1000)}")
+            connection.execute("BEGIN IMMEDIATE")
+            break
+        except sqlite3.OperationalError as error:
+            if "locked" not in str(error).lower() or time.monotonic() >= deadline:
+                raise IntakeDatabaseError("database_busy") from error
+            time.sleep(0.05)
+    try:
+        yield
+    except BaseException:
+        connection.execute("ROLLBACK")
+        raise
+    else:
+        connection.execute("COMMIT")
+
+
+def _schema_identity(connection: sqlite3.Connection) -> tuple[int, int, set[str]]:
+    application_id = int(connection.execute("PRAGMA application_id").fetchone()[0])
+    version = int(connection.execute("PRAGMA user_version").fetchone()[0])
+    tables = {
+        str(row[0])
+        for row in connection.execute(
+            "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+        )
+    }
+    return application_id, version, tables
+
+
+def _require_tables(actual: set[str], required: set[str]) -> None:
+    if not required <= actual:
+        raise IntakeDatabaseError("unsupported_schema")
+
+
+_V1_SCHEMA = """
+        CREATE TABLE issues (
+            issue_id TEXT PRIMARY KEY,
+            target_name TEXT NOT NULL,
+            target_ecosystem TEXT,
+            operation TEXT NOT NULL,
+            diagnostic_component TEXT NOT NULL,
+            diagnostic_condition TEXT NOT NULL,
+            diagnostic_code TEXT,
+            dependency_version TEXT,
+            dependency_revision TEXT,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX issues_strong_match ON issues (
+            target_name, target_ecosystem, operation,
+            diagnostic_component, diagnostic_condition,
+            dependency_version, dependency_revision
+        );
+        CREATE TABLE observations (
+            observation_id TEXT PRIMARY KEY,
+            submission_key TEXT NOT NULL UNIQUE,
+            caller_hash TEXT NOT NULL,
+            caller_json TEXT NOT NULL,
+            receipt_json BLOB NOT NULL,
+            issue_id TEXT REFERENCES issues(issue_id),
+            accepted_at TEXT NOT NULL,
+            title TEXT NOT NULL,
+            observed_behavior TEXT NOT NULL,
+            expected_behavior TEXT,
+            reproduction TEXT,
+            diagnostic_text TEXT,
+            workaround TEXT,
+            external_links_json TEXT NOT NULL,
+            dependency_version TEXT,
+            dependency_revision TEXT,
+            agent TEXT,
+            target_name TEXT,
+            target_ecosystem TEXT,
+            project_name TEXT,
+            project_repository TEXT,
+            project_revision TEXT,
+            project_name_source TEXT,
+            project_repository_source TEXT,
+            project_revision_source TEXT
+        );
+        CREATE INDEX observations_issue ON observations(issue_id);
+        CREATE TABLE publishable_texts (
+            observation_id TEXT PRIMARY KEY
+                REFERENCES observations(observation_id) ON DELETE CASCADE,
+            text TEXT NOT NULL
+        );
+        CREATE TABLE match_candidates (
+            observation_id TEXT NOT NULL REFERENCES observations(observation_id) ON DELETE CASCADE,
+            issue_id TEXT NOT NULL REFERENCES issues(issue_id),
+            rank INTEGER NOT NULL,
+            reason TEXT NOT NULL,
+            PRIMARY KEY (observation_id, issue_id)
+        );
+        """
+
+_V2_STATEMENTS = (
+    """
+    CREATE TABLE issue_links (
+        issue_id TEXT NOT NULL REFERENCES issues(issue_id) ON DELETE CASCADE,
+        repository TEXT NOT NULL,
+        issue_number INTEGER NOT NULL CHECK (issue_number > 0),
+        UNIQUE (issue_id, repository, issue_number)
+    )
+    """,
+    "CREATE INDEX issue_links_repository_number ON issue_links (repository, issue_number)",
+    """
+    CREATE TABLE issue_applicability (
+        id TEXT PRIMARY KEY,
+        issue_id TEXT NOT NULL REFERENCES issues(issue_id) ON DELETE CASCADE,
+        dependency_version TEXT,
+        dependency_revision TEXT,
+        version_independent INTEGER NOT NULL DEFAULT 0 CHECK (version_independent IN (0, 1)),
+        evidence TEXT NOT NULL,
+        UNIQUE (id, issue_id),
+        CHECK (
+            dependency_version IS NOT NULL OR dependency_revision IS NOT NULL
+            OR version_independent = 1
+        )
+    )
+    """,
+    """
+    CREATE TABLE issue_guidance (
+        issue_id TEXT NOT NULL REFERENCES issues(issue_id) ON DELETE CASCADE,
+        disposition TEXT NOT NULL,
+        guidance_text TEXT NOT NULL,
+        applicability_id TEXT NOT NULL,
+        PRIMARY KEY (issue_id, applicability_id),
+        FOREIGN KEY (applicability_id, issue_id)
+            REFERENCES issue_applicability(id, issue_id) ON DELETE CASCADE
+    )
+    """,
+    """
+    CREATE TABLE processing_state (
+        observation_id TEXT PRIMARY KEY
+            REFERENCES observations(observation_id) ON DELETE CASCADE,
+        state TEXT NOT NULL CHECK (state IN ('pending', 'ready'))
+    )
+    """,
+    """
+    INSERT INTO processing_state (observation_id, state)
+    SELECT observation_id, 'pending' FROM observations WHERE issue_id IS NULL
+    """,
+    """
+    CREATE TRIGGER observations_pending_processing_state
+    AFTER INSERT ON observations
+    WHEN NEW.issue_id IS NULL
+    BEGIN
+        INSERT INTO processing_state (observation_id, state)
+        VALUES (NEW.observation_id, 'pending');
+    END
+    """,
+    """
+    CREATE TABLE authorization_events (
+        id TEXT PRIMARY KEY,
+        issue_id TEXT NOT NULL REFERENCES issues(issue_id) ON DELETE CASCADE,
+        recorded_at TEXT NOT NULL,
+        decision TEXT NOT NULL,
+        evidence_ref TEXT NOT NULL
+    )
+    """,
+)
+
+
+def migrate_schema(
+    connection: sqlite3.Connection,
+    *,
+    after_statement: Callable[[int], None] | None = None,
+) -> None:
+    """Identify and advance a store to the current schema in the active transaction."""
+    application_id, version, tables = _schema_identity(connection)
+    if application_id == 0 and version == 0 and not tables:
+        try:
+            for statement in _V1_SCHEMA.split(";"):
+                if statement.strip():
+                    connection.execute(statement)
+            connection.execute(f"PRAGMA application_id = {APPLICATION_ID}")
+            connection.execute("PRAGMA user_version = 1")
+        except sqlite3.Error as error:
+            raise IntakeDatabaseError("schema_upgrade_failed") from error
+        application_id, version, tables = _schema_identity(connection)
+    if application_id != APPLICATION_ID or version < 1 or version > DATABASE_SCHEMA_VERSION:
+        raise IntakeDatabaseError("unsupported_schema")
+    _require_tables(tables, _V1_TABLES if version == 1 else _V2_TABLES)
+    if version == DATABASE_SCHEMA_VERSION:
+        return
+    try:
+        for number, statement in enumerate(_V2_STATEMENTS, start=1):
+            connection.execute(statement)
+            if after_statement is not None:
+                after_statement(number)
+        connection.execute(f"PRAGMA user_version = {DATABASE_SCHEMA_VERSION}")
+    except sqlite3.Error as error:
+        raise IntakeDatabaseError("schema_upgrade_failed") from error
+
+
+def initialize_schema(connection: sqlite3.Connection) -> None:
+    """Identify, initialize, or migrate the schema inside a writer transaction."""
+    migrate_schema(connection)

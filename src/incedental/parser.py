@@ -114,6 +114,10 @@ class InputReadError(Exception):
         self.reason = reason
 
 
+class LogOutputSizeError(InputError):
+    """A replacement would make the log exceed its input size limit."""
+
+
 def read_input(path: Path, cap: int, *, require_regular: bool = False) -> bytes:
     """Return the bytes at ``path``; optionally require an opened regular file.
 
@@ -467,21 +471,10 @@ def parse_log(data: bytes, profile: Profile) -> ParseResult:
     return ParseResult(lines=lines, entries=tuple(entries))
 
 
-def _scan_entries(
-    texts: list[str],
-) -> tuple[list[tuple[int, str]], _Fences, list[tuple[int, str]]]:
-    """Return each heading's 0-based line and unique anchor, the fence lines, and problems.
-
-    Undated headings and an unclosed fence are returned as (1-based line, problem) pairs
-    in line order (D-16..D-18). Fences nested in list items four or more spaces deep are
-    not tracked: every line of one is indented, so it can never be a heading or a top-level
-    field.
-    """
-    problems: list[tuple[int, str]] = []
-    headings: list[tuple[int, str]] = []
+def _scan_fences(texts: Sequence[str]) -> tuple[_Fences, int | None]:
+    """Return top-level and list fence lines and the index of an unclosed opener."""
     fenced: set[int] = set()
     openers: set[int] = set()
-    seen: dict[str, int] = {}
     fence: tuple[str, int, int] | None = None
     for index, text in enumerate(texts):
         expanded = text.expandtabs(TAB_STOP)
@@ -496,7 +489,27 @@ def _scan_entries(
         if (opener := _fence_opener(expanded)) is not None:
             fence = (*opener, index)
             openers.add(index)
-        elif text.startswith(HEADING_PREFIX):
+    return _Fences(frozenset(fenced), frozenset(openers)), fence[2] if fence else None
+
+
+def markdown_prose_lines(text: str) -> list[str]:
+    """Return lines outside fenced code, preserving their text and order."""
+    lines = text.replace("\r\n", "\n").split("\n")
+    fences, _ = _scan_fences(lines)
+    fenced = fences.body | fences.openers
+    return [line for index, line in enumerate(lines) if index not in fenced]
+
+
+def _scan_entries(
+    texts: list[str],
+) -> tuple[list[tuple[int, str]], _Fences, list[tuple[int, str]]]:
+    """Return each heading's 0-based line and unique anchor, the fence lines, and problems."""
+    problems: list[tuple[int, str]] = []
+    headings: list[tuple[int, str]] = []
+    seen: dict[str, int] = {}
+    fences, unclosed = _scan_fences(texts)
+    for index, text in enumerate(texts):
+        if index not in fences.body and text.startswith(HEADING_PREFIX):
             match = HEADING_PATTERN.match(text)
             if match is None or not _is_calendar_date(match["date"]):
                 problems.append((index + 1, UNDATED_HEADING_PROBLEM.format(line=index + 1)))
@@ -504,9 +517,9 @@ def _scan_entries(
             base = f"{match['date']}:{heading_hash(text.removeprefix(HEADING_PREFIX))}"
             seen[base] = seen.get(base, 0) + 1
             headings.append((index, base if seen[base] == 1 else f"{base}-{seen[base]}"))
-    if fence is not None:
-        problems.append((fence[2] + 1, UNCLOSED_FENCE_PROBLEM.format(line=fence[2] + 1)))
-    return headings, _Fences(frozenset(fenced), frozenset(openers)), problems
+    if unclosed is not None:
+        problems.append((unclosed + 1, UNCLOSED_FENCE_PROBLEM.format(line=unclosed + 1)))
+    return headings, fences, problems
 
 
 def _entry_output(entry: IncidentEntry) -> dict[str, object]:
@@ -775,9 +788,16 @@ def _hard_links_conflict(link_count: int) -> WriteConflict:
     )
 
 
-def _require_unchanged(target: Path, planned_against: bytes) -> None:
+def _require_unchanged(target: Path, planned_against: bytes, *, require_canonical: bool) -> None:
     """Re-read the target just before the replace (D-29, D-32); the window after it is accepted."""
-    if target.read_bytes() != planned_against:
+    if require_canonical and target.resolve(strict=True) != target:
+        raise WriteConflict(ConflictReason.STALE_FILE, STALE_FILE_DETAIL)
+    data = (
+        _read_capped(target, MAX_LOG_BYTES, require_regular=True)
+        if require_canonical
+        else target.read_bytes()
+    )
+    if data != planned_against or (require_canonical and target.resolve(strict=True) != target):
         raise WriteConflict(ConflictReason.STALE_FILE, STALE_FILE_DETAIL)
     link_count = target.stat().st_nlink
     if link_count > 1:
@@ -792,7 +812,9 @@ def _fsync_directory(directory: Path) -> None:
         os.close(descriptor)
 
 
-def write_atomically(path: Path, planned_against: bytes, new_data: bytes) -> None:
+def write_atomically(
+    path: Path, planned_against: bytes, new_data: bytes, *, require_canonical: bool = False
+) -> None:
     """Replace the file behind ``path`` with ``new_data`` through a same-directory temp (D-29).
 
     The symlink is resolved first so the real file is replaced, not the link. A log with more
@@ -804,9 +826,13 @@ def write_atomically(path: Path, planned_against: bytes, new_data: bytes) -> Non
     """
     try:
         target = path.resolve(strict=True)
+        if require_canonical and target != path:
+            raise WriteConflict(ConflictReason.STALE_FILE, STALE_FILE_DETAIL)
         status = target.stat()
         if status.st_nlink > 1:
             raise _hard_links_conflict(status.st_nlink)
+        if len(new_data) > MAX_LOG_BYTES:
+            raise LogOutputSizeError((f"updated log would exceed {MAX_LOG_BYTES} bytes",))
         descriptor, temp_name = tempfile.mkstemp(
             dir=target.parent, prefix=f".{target.name}.", suffix=".tmp"
         )
@@ -817,7 +843,7 @@ def write_atomically(path: Path, planned_against: bytes, new_data: bytes) -> Non
                 handle.flush()
                 os.fchmod(handle.fileno(), stat.S_IMODE(status.st_mode))
                 os.fsync(handle.fileno())
-            _require_unchanged(target, planned_against)
+            _require_unchanged(target, planned_against, require_canonical=require_canonical)
             # D-29 names os.replace, and the failure-injection test patches it as a module
             # attribute, which Path.replace reaches only through pathlib internals.
             os.replace(temp, target)  # noqa: PTH105
@@ -833,7 +859,11 @@ def write_atomically(path: Path, planned_against: bytes, new_data: bytes) -> Non
 
 
 def apply_status_updates(
-    profile: Profile, updates: Sequence[StatusUpdate], *, write: bool
+    profile: Profile,
+    updates: Sequence[StatusUpdate],
+    *,
+    write: bool,
+    require_canonical: bool = False,
 ) -> ApplyResult:
     """Plan the updates against the log; with ``write``, replace the log atomically.
 
@@ -841,9 +871,10 @@ def apply_status_updates(
     leaves the bytes unchanged writes nothing. Read and parse errors propagate, as does
     ``LogWriteError``, which carries the applied result when the log was replaced. A
     ``WriteConflict`` at write time is reported against every update in the batch (D-34). Diff
-    headers carry the log's basename only.
+    headers carry the log's basename only. An approved execute caller can require the
+    bound canonical path to remain unchanged through the final compare-and-swap.
     """
-    data = read_input(profile.log_path, MAX_LOG_BYTES)
+    data = read_input(profile.log_path, MAX_LOG_BYTES, require_regular=require_canonical)
     result = parse_log(data, profile)
     new_lines, conflicts = plan_status_updates(result, updates)
     dry_run = not write
@@ -856,7 +887,7 @@ def apply_status_updates(
     )
     if write and new_data != data:
         try:
-            write_atomically(profile.log_path, data, new_data)
+            write_atomically(profile.log_path, data, new_data, require_canonical=require_canonical)
         except WriteConflict as refusal:
             refused = tuple(
                 Conflict(index, update.anchor, refusal.reason, refusal.detail)

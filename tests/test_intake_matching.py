@@ -1,0 +1,690 @@
+"""Deterministic intake matching, applicability, and receipt controls."""
+
+import json
+import sqlite3
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import cast
+
+import pytest
+
+from incedental.intake import run_log
+from incedental.intake_db import initialize_schema, open_intake_db, write_transaction
+
+
+@pytest.fixture(autouse=True)
+def _disable_unrelated_git_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep matching controls local and remove Git process latency as a test variable."""
+    monkeypatch.setenv("PATH", "")
+
+
+def _payload(
+    key: str,
+    *,
+    target: str = "example-lib",
+    ecosystem: str = "python",
+    operation: str | None = "install",
+    component: str | None = "registry",
+    condition: str | None = "request timed out",
+    code: str | None = "E_TIMEOUT",
+    version: str | None = "1.0.0",
+    revision: str | None = None,
+    issue_ref: tuple[str, int] | None = None,
+) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "submission_key": key,
+        "target": {"name": target, "ecosystem": ecosystem},
+        "title": "Dependency operation timed out",
+        "observed_behavior": "private failure detail",
+        "publishable_text": "The dependency operation timed out",
+    }
+    if operation is not None:
+        payload["operation"] = operation
+    diagnostic = {
+        name: value
+        for name, value in {
+            "component": component,
+            "condition": condition,
+            "code": code,
+            "text": "private stack and path detail",
+        }.items()
+        if value is not None
+    }
+    if diagnostic:
+        payload["diagnostic"] = diagnostic
+    if version is not None:
+        payload["dependency_version"] = version
+    if revision is not None:
+        payload["dependency_revision"] = revision
+    if issue_ref is not None:
+        payload["issue_ref"] = {"repository": issue_ref[0], "number": issue_ref[1]}
+    return payload
+
+
+def _submit(
+    tmp_path: Path,
+    db: Path,
+    payload: Mapping[str, object],
+    *,
+    patterns: Sequence[str] = (),
+) -> tuple[int, dict[str, object] | None, bytes, bytes]:
+    input_path = tmp_path / f"{payload['submission_key']}.json"
+    input_path.write_text(json.dumps(payload), encoding="utf-8")
+    code, stdout, stderr = run_log(
+        input_path=str(input_path),
+        db_path=db,
+        profile_patterns=patterns,
+        cwd=tmp_path,
+    )
+    receipt = cast(dict[str, object], json.loads(stdout)) if stdout else None
+    return code, receipt, stdout, stderr
+
+
+def _seed_issue(
+    db: Path,
+    issue_id: str,
+    *,
+    target: str = "example-lib",
+    ecosystem: str = "python",
+    operation: str = "install",
+    component: str = "registry",
+    condition: str = "request timed out",
+    code: str | None = "E_TIMEOUT",
+    version: str | None = "1.0.0",
+    revision: str | None = None,
+    link: tuple[str, int] | None = None,
+    applicability: Sequence[tuple[str, str | None, str | None, bool]] = (),
+    guidance: Sequence[tuple[str, str, str]] = (),
+) -> None:
+    connection = open_intake_db(db)
+    try:
+        with write_transaction(connection):
+            initialize_schema(connection)
+            connection.execute(
+                "INSERT INTO issues VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    issue_id,
+                    target,
+                    ecosystem,
+                    operation,
+                    component,
+                    condition,
+                    code,
+                    version,
+                    revision,
+                    "2026-01-01T00:00:00Z",
+                ),
+            )
+            if link is not None:
+                connection.execute(
+                    "INSERT INTO issue_links (issue_id, repository, issue_number) VALUES (?, ?, ?)",
+                    (issue_id, *link),
+                )
+            for applicability_id, covered_version, covered_revision, independent in applicability:
+                connection.execute(
+                    "INSERT INTO issue_applicability VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        applicability_id,
+                        issue_id,
+                        covered_version,
+                        covered_revision,
+                        int(independent),
+                        f"evidence for {applicability_id}",
+                    ),
+                )
+            for applicability_id, disposition, text in guidance:
+                connection.execute(
+                    "INSERT INTO issue_guidance VALUES (?, ?, ?, ?)",
+                    (issue_id, disposition, text, applicability_id),
+                )
+    finally:
+        connection.close()
+
+
+def _candidate_ids(receipt: Mapping[str, object]) -> list[str]:
+    candidates = receipt["candidates"]
+    assert isinstance(candidates, list)
+    return [str(cast(dict[str, object], candidate)["issue_id"]) for candidate in candidates]
+
+
+def test_linked_reference_accepts_code_when_no_code_is_stored(tmp_path: Path) -> None:
+    db = tmp_path / "linked-without-code" / "intake.sqlite3"
+    _seed_issue(db, "issue-linked", code=None, link=("example/lib", 17))
+    payload = _payload(
+        "linked-reference",
+        operation=None,
+        component=None,
+        condition=None,
+        code="E_TIMEOUT",
+        issue_ref=("example/lib", 17),
+    )
+
+    code, receipt, _, stderr = _submit(tmp_path, db, payload)
+
+    assert code == 0 and stderr == b""
+    assert receipt is not None and receipt["status"] == "recurrence"
+    assert receipt["issue_id"] == "issue-linked"
+
+
+def test_unique_linked_reference_with_covered_coordinates_recurs(tmp_path: Path) -> None:
+    db = tmp_path / "linked" / "intake.sqlite3"
+    _seed_issue(
+        db,
+        "issue-linked",
+        link=("example/lib", 17),
+        applicability=(("app-v1", "1.0.0", None, False),),
+        guidance=(("app-v1", "workaround", "Use the stable registry mirror"),),
+    )
+    payload = _payload(
+        "linked-reference",
+        operation=None,
+        component=None,
+        condition=None,
+        code=None,
+        issue_ref=("https://github.com/example/lib.git", 17),
+    )
+
+    code, receipt, _, stderr = _submit(tmp_path, db, payload)
+
+    assert code == 0, stderr.decode()
+    assert receipt is not None
+    assert receipt["status"] == "recurrence"
+    assert receipt["issue_id"] == "issue-linked"
+    assert receipt["guidance"] == {
+        "disposition": "workaround",
+        "text": "Use the stable registry mirror",
+    }
+
+
+@pytest.mark.parametrize(
+    ("target", "operation", "component", "condition", "code"),
+    [
+        ("other-lib", None, None, None, "E_TIMEOUT"),
+        ("example-lib", "publish", None, None, "E_TIMEOUT"),
+        ("example-lib", None, None, None, "E_OTHER"),
+    ],
+    ids=("target-only", "operation-only", "code-only"),
+)
+def test_linked_reference_rejects_each_supplied_identity_conflict(
+    tmp_path: Path,
+    target: str,
+    operation: str | None,
+    component: str | None,
+    condition: str | None,
+    code: str,
+) -> None:
+    db = tmp_path / "reference-identity" / "intake.sqlite3"
+    _seed_issue(db, "issue-linked", link=("example/lib", 17))
+    payload = _payload(
+        f"reference-{target}-{operation}-{code}",
+        target=target,
+        operation=operation,
+        component=component,
+        condition=condition,
+        code=code,
+        issue_ref=("example/lib", 17),
+    )
+
+    _, receipt, _, _ = _submit(tmp_path, db, payload)
+
+    assert receipt is not None
+    assert receipt["status"] == "pending"
+    assert receipt["pending_reason"] == "unresolved_reference"
+    assert _candidate_ids(receipt) == ["issue-linked"]
+
+
+def test_reference_unknown_nonunique_and_conflicting_fingerprint_stay_pending(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "references" / "intake.sqlite3"
+    _seed_issue(db, "issue-a", link=("example/lib", 17))
+    _seed_issue(db, "issue-a-copy", link=("example/lib", 17))
+    _seed_issue(
+        db,
+        "issue-b",
+        component="postinstall",
+        condition="hook timed out",
+        version="2.0.0",
+    )
+
+    _, unknown, _, _ = _submit(
+        tmp_path,
+        db,
+        _payload("unknown-ref", issue_ref=("example/lib", 404)),
+    )
+    assert unknown is not None
+    assert unknown["status"] == "pending"
+    assert unknown["pending_reason"] == "unresolved_reference"
+    assert _candidate_ids(unknown) == ["issue-a", "issue-a-copy"]
+
+    _, nonunique, _, _ = _submit(
+        tmp_path,
+        db,
+        _payload("nonunique-ref", issue_ref=("example/lib", 17)),
+    )
+    assert nonunique is not None
+    assert nonunique["status"] == "pending"
+    assert _candidate_ids(nonunique) == ["issue-a", "issue-a-copy"]
+
+    conflict_payload = _payload(
+        "reference-conflict",
+        component="postinstall",
+        condition="hook timed out",
+        version="3.0.0",
+        issue_ref=("example/lib", 17),
+    )
+    _, conflict, conflict_bytes, _ = _submit(tmp_path, db, conflict_payload)
+    assert conflict is not None
+    assert conflict["status"] == "pending"
+    assert set(_candidate_ids(conflict)) == {"issue-a", "issue-a-copy", "issue-b"}
+    with sqlite3.connect(db) as connection:
+        evidence = connection.execute(
+            "SELECT issue_id, reason FROM match_candidates "
+            "WHERE observation_id = ? ORDER BY issue_id",
+            (conflict["observation_id"],),
+        ).fetchall()
+    assert {row[0] for row in evidence} == {"issue-a", "issue-a-copy", "issue-b"}
+    _, replay, replay_bytes, _ = _submit(tmp_path, db, conflict_payload)
+    assert replay == conflict
+    assert replay_bytes == conflict_bytes
+
+
+def test_reference_and_fingerprint_use_the_same_applicability_matrix(tmp_path: Path) -> None:
+    db = tmp_path / "matrix" / "intake.sqlite3"
+    _seed_issue(
+        db,
+        "issue-matrix",
+        version="1.0.0",
+        revision="rev-one",
+        link=("example/lib", 22),
+        applicability=(("app-v2", "2.0.0", "rev-two", False),),
+    )
+
+    for route in ("fingerprint", "reference"):
+        reference = ("example/lib", 22) if route == "reference" else None
+        _, same, _, _ = _submit(
+            tmp_path,
+            db,
+            _payload(
+                f"{route}-same",
+                version="1.0.0",
+                revision="rev-one",
+                issue_ref=reference,
+            ),
+        )
+        _, recorded, _, _ = _submit(
+            tmp_path,
+            db,
+            _payload(
+                f"{route}-recorded",
+                version="2.0.0",
+                revision="rev-two",
+                issue_ref=reference,
+            ),
+        )
+        _, uncovered, _, _ = _submit(
+            tmp_path,
+            db,
+            _payload(
+                f"{route}-uncovered",
+                version="3.0.0",
+                revision="rev-three",
+                issue_ref=reference,
+            ),
+        )
+        _, conflicting_revision, _, _ = _submit(
+            tmp_path,
+            db,
+            _payload(
+                f"{route}-conflict-revision",
+                version="1.0.0",
+                revision="other-revision",
+                issue_ref=reference,
+            ),
+        )
+        assert same is not None and same["status"] == "recurrence"
+        assert recorded is not None and recorded["status"] == "recurrence"
+        assert uncovered is not None and uncovered["status"] == "pending"
+        assert conflicting_revision is not None and conflicting_revision["status"] == "pending"
+
+    _, unknown, _, _ = _submit(
+        tmp_path,
+        db,
+        _payload("unknown-coordinates", version=None, revision=None),
+    )
+    assert unknown is not None and unknown["status"] == "pending"
+    with sqlite3.connect(db) as connection:
+        connection.execute(
+            "INSERT INTO issue_applicability VALUES (?, ?, NULL, NULL, 1, ?)",
+            ("app-independent", "issue-matrix", "version-independent maintainer evidence"),
+        )
+    _, independent, _, _ = _submit(
+        tmp_path,
+        db,
+        _payload("independent-coordinates", version=None, revision=None),
+    )
+    assert independent is not None and independent["status"] == "recurrence"
+
+
+@pytest.mark.parametrize("route", ["fingerprint", "reference"])
+def test_version_independence_does_not_cover_conflicting_revisions(
+    tmp_path: Path, route: str
+) -> None:
+    db = tmp_path / f"independent-revision-{route}" / "intake.sqlite3"
+    _seed_issue(
+        db,
+        "issue-independent",
+        revision="rev-one",
+        link=("example/lib", 23),
+        applicability=(
+            ("app-independent-rev-one", None, "rev-one", True),
+            ("app-v9-rev-two", "9.0.0", "rev-two", False),
+        ),
+        guidance=(("app-independent-rev-one", "workaround", "Use revision one"),),
+    )
+    reference = ("example/lib", 23) if route == "reference" else None
+
+    _, matching, _, _ = _submit(
+        tmp_path,
+        db,
+        _payload(
+            f"{route}-independent-matching-revision",
+            version="99.0.0",
+            revision="rev-one",
+            issue_ref=reference,
+        ),
+    )
+    _, conflicting, _, _ = _submit(
+        tmp_path,
+        db,
+        _payload(
+            f"{route}-independent-conflicting-revision",
+            version="99.0.0",
+            revision="rev-two",
+            issue_ref=reference,
+        ),
+    )
+    _, separately_covered, _, _ = _submit(
+        tmp_path,
+        db,
+        _payload(
+            f"{route}-explicitly-covered-revision",
+            version="9.0.0",
+            revision="rev-two",
+            issue_ref=reference,
+        ),
+    )
+
+    assert matching is not None and matching["status"] == "recurrence"
+    assert matching["guidance"] == {
+        "disposition": "workaround",
+        "text": "Use revision one",
+    }
+    assert conflicting is not None and conflicting["status"] == "pending"
+    assert "guidance" not in conflicting
+    assert separately_covered is not None and separately_covered["status"] == "recurrence"
+    assert "guidance" not in separately_covered
+
+
+def test_strong_identity_is_specific_and_incomplete_wording_never_attaches(tmp_path: Path) -> None:
+    db = tmp_path / "identity" / "intake.sqlite3"
+    _, registry, _, _ = _submit(tmp_path, db, _payload("registry"))
+    _, postinstall, _, _ = _submit(
+        tmp_path,
+        db,
+        _payload("postinstall", component="postinstall", condition="hook timed out"),
+    )
+    _, different_operation, _, _ = _submit(
+        tmp_path,
+        db,
+        _payload("different-operation", operation="publish"),
+    )
+    _, different_target, _, _ = _submit(
+        tmp_path,
+        db,
+        _payload("different-target", target="other-lib"),
+    )
+    _, registry_repeat, _, _ = _submit(tmp_path, db, _payload("registry-repeat"))
+    incomplete = _payload(
+        "same-wording-incomplete",
+        component=None,
+        condition=None,
+        code=None,
+    )
+    _, wording_only, _, _ = _submit(tmp_path, db, incomplete)
+
+    assert registry is not None and registry["status"] == "created"
+    assert postinstall is not None and postinstall["status"] == "created"
+    assert different_operation is not None and different_operation["status"] == "created"
+    assert different_target is not None and different_target["status"] == "created"
+    assert registry_repeat is not None and registry_repeat["status"] == "recurrence"
+    assert registry_repeat["issue_id"] == registry["issue_id"]
+    assert wording_only is not None and wording_only["status"] == "pending"
+
+
+def test_six_strong_matches_are_capped_in_receipt_but_preserved_locally(tmp_path: Path) -> None:
+    db = tmp_path / "bounded" / "intake.sqlite3"
+    issue_ids = [f"issue-{index}" for index in range(6)]
+    for issue_id in reversed(issue_ids):
+        _seed_issue(db, issue_id)
+
+    _, pending, _, _ = _submit(tmp_path, db, _payload("six-matches"))
+
+    assert pending is not None
+    assert pending["status"] == "pending"
+    assert _candidate_ids(pending) == issue_ids[:5]
+    with sqlite3.connect(db) as connection:
+        assert connection.execute(
+            "SELECT count(*) FROM match_candidates WHERE observation_id = ?",
+            (pending["observation_id"],),
+        ).fetchone() == (6,)
+        connection.execute(
+            "DELETE FROM match_candidates WHERE observation_id = ?",
+            (pending["observation_id"],),
+        )
+        connection.executemany(
+            "DELETE FROM issues WHERE issue_id = ?",
+            [(issue_id,) for issue_id in issue_ids[1:]],
+        )
+        connection.execute(
+            "INSERT INTO issue_applicability VALUES (?, ?, ?, NULL, 0, ?)",
+            ("app-only", issue_ids[0], "1.0.0", "confirmed version"),
+        )
+        connection.execute(
+            "INSERT INTO issue_guidance VALUES (?, ?, ?, ?)",
+            (issue_ids[0], "workaround", "Use a bounded retry", "app-only"),
+        )
+    _, resolved, _, _ = _submit(tmp_path, db, _payload("resolved-after-reconcile"))
+    assert resolved is not None and resolved["status"] == "recurrence"
+    assert resolved["guidance"] == {"disposition": "workaround", "text": "Use a bounded retry"}
+
+
+def test_one_applicable_strong_match_is_not_vetoed_by_cached_weak_evidence(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "strong-plus-weak" / "intake.sqlite3"
+    _seed_issue(db, "issue-strong")
+    _seed_issue(db, "issue-weak", version="2.0.0")
+    _, first, _, _ = _submit(tmp_path, db, _payload("seed-cached-evidence"))
+    assert first is not None and first["issue_id"] == "issue-strong"
+    with sqlite3.connect(db) as connection:
+        connection.execute(
+            "UPDATE issues SET diagnostic_component = ?, diagnostic_condition = ? "
+            "WHERE issue_id = ?",
+            ("different-component", "different condition", "issue-weak"),
+        )
+
+    _, fresh, _, _ = _submit(tmp_path, db, _payload("strong-with-cached-weak"))
+
+    assert fresh is not None and fresh["status"] == "recurrence"
+    assert fresh["issue_id"] == "issue-strong"
+    with sqlite3.connect(db) as connection:
+        stored = connection.execute(
+            "SELECT issue_id FROM match_candidates WHERE observation_id = ? ORDER BY issue_id",
+            (fresh["observation_id"],),
+        ).fetchall()
+    assert stored == [("issue-strong",), ("issue-weak",)]
+
+
+def test_revoked_applicability_invalidates_cached_recurrence_and_guidance(tmp_path: Path) -> None:
+    db = tmp_path / "revoked" / "intake.sqlite3"
+    _seed_issue(
+        db,
+        "issue-revoked",
+        applicability=(("app-v2", "2.0.0", None, False),),
+        guidance=(("app-v2", "workaround", "Use the v2 workaround"),),
+    )
+    _, before, _, _ = _submit(tmp_path, db, _payload("before-revoke", version="2.0.0"))
+    assert before is not None and before["status"] == "recurrence"
+    assert "guidance" in before
+
+    with sqlite3.connect(db) as connection:
+        connection.execute("DELETE FROM issue_applicability WHERE id = ?", ("app-v2",))
+
+    _, after, _, _ = _submit(tmp_path, db, _payload("after-revoke", version="2.0.0"))
+    assert after is not None and after["status"] == "pending"
+    assert _candidate_ids(after) == ["issue-revoked"]
+    assert "guidance" not in after
+
+
+def test_guidance_is_scoped_screened_and_replay_preserves_accepted_bytes(tmp_path: Path) -> None:
+    db = tmp_path / "guidance" / "intake.sqlite3"
+    marker = "GUIDANCE-ONLY-MARKER"
+    _seed_issue(
+        db,
+        "issue-guidance",
+        applicability=(
+            ("app-v1", "1.0.0", None, False),
+            ("app-v2", "2.0.0", None, False),
+        ),
+        guidance=(("app-v1", "workaround", marker),),
+    )
+    payload_v1 = _payload("guidance-v1", version="1.0.0")
+    _, v1, accepted_bytes, _ = _submit(tmp_path, db, payload_v1)
+    _, v2, _, _ = _submit(tmp_path, db, _payload("guidance-v2", version="2.0.0"))
+    assert v1 is not None and v1["status"] == "recurrence" and "guidance" in v1
+    assert v2 is not None and v2["status"] == "recurrence" and "guidance" not in v2
+    safe_code, safe, _, _ = _submit(
+        tmp_path,
+        db,
+        _payload("guidance-screened", version="1.0.0"),
+        patterns=(marker,),
+    )
+    assert safe_code == 0
+    assert safe is not None and safe["status"] == "recurrence" and "guidance" not in safe
+    with sqlite3.connect(db) as connection:
+        row_count = connection.execute("SELECT count(*) FROM observations").fetchone()
+
+    blocked_code, blocked, blocked_stdout, blocked_stderr = _submit(
+        tmp_path,
+        db,
+        payload_v1,
+        patterns=(marker,),
+    )
+    assert blocked_code == 2
+    assert blocked is None and blocked_stdout == b""
+    assert json.loads(blocked_stderr) == {"code": "receipt_screening_failed", "field": "receipt"}
+    with sqlite3.connect(db) as connection:
+        assert connection.execute("SELECT count(*) FROM observations").fetchone() == row_count
+    _, replay, replay_bytes, _ = _submit(tmp_path, db, payload_v1)
+    assert replay == v1
+    assert replay_bytes == accepted_bytes
+
+
+def test_version_applies_never_compares_versions_to_revisions() -> None:
+    from incedental.intake_match import technical_match, version_applies
+
+    assert version_applies(
+        supplied_version="1.0.0",
+        supplied_revision="rev-one",
+        issue_version="1.0.0",
+        issue_revision="rev-one",
+        applicability=(),
+    )
+    assert not version_applies(
+        supplied_version="rev-one",
+        supplied_revision=None,
+        issue_version=None,
+        issue_revision="rev-one",
+        applicability=(),
+    )
+    issue = {
+        "target_name": "example-lib",
+        "target_ecosystem": "python",
+        "operation": "install",
+        "diagnostic_component": "Registry",
+        "diagnostic_condition": "request  timed out",
+        "diagnostic_code": "E_TIMEOUT",
+    }
+    exact = _payload(
+        "exact-technical",
+        component=" Registry\r\n",
+        condition="request  timed out",
+    )
+    assert technical_match(exact, issue) == (True, True)
+    changed_case = _payload(
+        "case-sensitive-technical",
+        component="registry",
+        condition="request  timed out",
+    )
+    assert technical_match(changed_case, issue) == (False, False)
+    changed_code = _payload(
+        "code-sensitive-technical",
+        component="Registry",
+        condition="request  timed out",
+        code="E_OTHER",
+    )
+    assert technical_match(changed_code, issue) == (False, False)
+
+
+def test_missing_matching_table_fails_closed(tmp_path: Path) -> None:
+    db = tmp_path / "missing-table" / "intake.sqlite3"
+    _seed_issue(db, "issue-required-table")
+    with sqlite3.connect(db) as connection:
+        connection.execute("DROP TABLE issue_guidance")
+    code, receipt, stdout, stderr = _submit(tmp_path, db, _payload("missing-table"))
+    assert code == 2
+    assert receipt is None and stdout == b""
+    assert json.loads(stderr) == {"code": "unsupported_schema", "field": "database"}
+
+
+@pytest.mark.parametrize("links", ["single", "equivalent", "ambiguous"])
+@pytest.mark.parametrize("target", ["example-lib", "other-lib"])
+def test_link_identity_controls_attachment_and_guidance(
+    tmp_path: Path, links: str, target: str
+) -> None:
+    db = tmp_path / "identity" / "intake.sqlite3"
+    _seed_issue(
+        db,
+        "issue-a",
+        link=("example/lib", 17),
+        applicability=(("app", "1.0.0", None, False),),
+        guidance=(("app", "workaround", "Use the mirror"),),
+    )
+    alias = "https://github.com/Example/Lib.git"
+    if links == "equivalent":
+        with sqlite3.connect(db) as connection:
+            connection.execute("INSERT INTO issue_links VALUES ('issue-a', ?, 17)", (alias,))
+    elif links == "ambiguous":
+        _seed_issue(db, "issue-b", link=(alias, 17))
+
+    payload = _payload("identity", target=target, issue_ref=("git@github.com:example/lib.git", 17))
+    code, receipt, stdout, stderr = _submit(tmp_path, db, payload)
+    assert code == 0 and stderr == b""
+    assert receipt is not None
+    confirmed = target == "example-lib" and links != "ambiguous"
+    if confirmed:
+        assert receipt["status"] == "recurrence"
+        assert receipt["issue_id"] == "issue-a"
+        assert receipt["guidance"] == {"disposition": "workaround", "text": "Use the mirror"}
+    else:
+        assert receipt["status"] == "pending"
+        assert receipt["pending_reason"] == "unresolved_reference"
+        assert "issue_id" not in receipt and "guidance" not in receipt
+        assert _candidate_ids(receipt) == (
+            ["issue-a", "issue-b"] if links == "ambiguous" else ["issue-a"]
+        )
+    with sqlite3.connect(db) as connection:
+        assert connection.execute("SELECT issue_id, receipt_json FROM observations").fetchall() == [
+            ("issue-a" if confirmed else None, stdout)
+        ]
