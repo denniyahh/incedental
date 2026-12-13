@@ -1,0 +1,310 @@
+"""SQLite intake CLI acceptance controls."""
+
+import json
+import os
+import sqlite3
+import stat
+import subprocess
+import sys
+from collections.abc import Callable, Mapping
+from pathlib import Path
+
+import pytest
+
+PROJECT_ROOT = Path(__file__).parents[1]
+SOURCE_ROOT = PROJECT_ROOT / "src"
+MAX_INPUT_BYTES = 256 * 1024
+PRIVATE_TOKEN = "ghp_" + "A" * 24
+
+
+def _payload(key: str = "submission-1") -> dict[str, object]:
+    return {
+        "submission_key": key,
+        "target": {"name": "example-lib", "ecosystem": "python"},
+        "title": "Parser drops a field",
+        "observed_behavior": "field  value is absent",
+        "expected_behavior": "field remains present",
+        "reproduction": "run the parser twice",
+        "operation": "parse",
+        "diagnostic": {
+            "component": "decoder",
+            "condition": "missing field",
+            "code": "E_PARSE",
+            "text": "private stack detail",
+        },
+        "workaround": "retry with the stable parser",
+        "external_links": ["https://example.invalid/one", "https://example.invalid/two"],
+        "dependency_version": "1.2.3",
+        "dependency_revision": "abc123",
+        "agent": "pytest-agent",
+        "project": {
+            "name": "sample-project",
+            "repository": "example/project",
+            "revision": "deadbeef",
+        },
+        "publishable_text": "Public reproduction without private paths",
+    }
+
+
+def _environment(extra: Mapping[str, str] | None = None) -> dict[str, str]:
+    environment = dict(os.environ)
+    environment["PYTHONPATH"] = str(SOURCE_ROOT)
+    if extra is not None:
+        environment.update(extra)
+    return environment
+
+
+def _run_log(
+    db: Path,
+    *,
+    payload: object | None = None,
+    raw: bytes | None = None,
+    input_path: Path | str | None = None,
+    config: Path | None = None,
+    cwd: Path | None = None,
+    env: Mapping[str, str] | None = None,
+) -> subprocess.CompletedProcess[bytes]:
+    command = [sys.executable, "-m", "incedental"]
+    if config is not None:
+        command += ["--config", str(config)]
+    command += ["log", "--db", str(db)]
+    if input_path is not None:
+        command += ["--input", str(input_path)]
+    if raw is None and payload is not None:
+        raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    return subprocess.run(
+        command,
+        input=raw,
+        capture_output=True,
+        check=False,
+        timeout=30,
+        cwd=cwd,
+        env=_environment(env),
+    )
+
+
+def _error(result: subprocess.CompletedProcess[bytes]) -> dict[str, object]:
+    assert result.stdout == b""
+    assert result.stderr.endswith(b"\n")
+    return json.loads(result.stderr)
+
+
+def test_log_accepts_and_replays_observation(tmp_path: Path) -> None:
+    db = tmp_path / "private" / "intake.sqlite3"
+    payload = _payload()
+
+    first = _run_log(db, payload=payload)
+    assert first.returncode == 0, first.stderr.decode("utf-8", "replace")
+    receipt = json.loads(first.stdout)
+    assert receipt == {
+        "schema_version": 1,
+        "observation_id": receipt["observation_id"],
+        "status": "created",
+        "issue_id": receipt["issue_id"],
+    }
+    assert first.stderr == b""
+
+    input_file = tmp_path / "observation.json"
+    input_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    replay_file = _run_log(db, input_path=input_file)
+    replay_dash = _run_log(db, payload=payload, input_path="-")
+    assert replay_file.returncode == replay_dash.returncode == 0
+    assert replay_file.stdout == replay_dash.stdout == first.stdout
+
+    changed = _payload()
+    changed["observed_behavior"] = "field value is absent"
+    conflict = _run_log(db, payload=changed)
+    assert conflict.returncode == 2
+    assert _error(conflict) == {"code": "submission_key_conflict", "field": "submission_key"}
+
+    second = _run_log(db, payload=_payload("submission-2"))
+    assert second.returncode == 0
+    second_receipt = json.loads(second.stdout)
+    assert second_receipt["status"] == "recurrence"
+    assert second_receipt["issue_id"] == receipt["issue_id"]
+    assert second_receipt["observation_id"] != receipt["observation_id"]
+
+    with sqlite3.connect(db) as connection:
+        assert connection.execute("SELECT count(*) FROM issues").fetchone() == (1,)
+        assert connection.execute("SELECT count(*) FROM observations").fetchone() == (2,)
+        assert connection.execute("SELECT count(*) FROM publishable_texts").fetchone() == (2,)
+        evidence = connection.execute(
+            "SELECT observed_behavior, diagnostic_text FROM observations "
+            "ORDER BY accepted_at, observation_id LIMIT 1"
+        ).fetchone()
+        assert evidence == ("field  value is absent", "private stack detail")
+        assert connection.execute(
+            "SELECT text FROM publishable_texts ORDER BY observation_id LIMIT 1"
+        ).fetchone() == ("Public reproduction without private paths",)
+
+    assert stat.S_IMODE(db.parent.stat().st_mode) == 0o700
+    assert stat.S_IMODE(db.stat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize(
+    ("remove", "replacement", "reason"),
+    [
+        ("operation", None, "incomplete_evidence"),
+        ("target", None, "unknown_target"),
+        ("dependency_version", None, "uncertain_version"),
+    ],
+)
+def test_log_incomplete_observation_stays_pending(
+    tmp_path: Path, remove: str, replacement: object, reason: str
+) -> None:
+    payload = _payload()
+    if replacement is None and remove != "target":
+        payload.pop(remove)
+    else:
+        payload[remove] = replacement
+    db = tmp_path / remove / "intake.sqlite3"
+
+    result = _run_log(db, payload=payload)
+
+    assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
+    receipt = json.loads(result.stdout)
+    assert receipt == {
+        "schema_version": 1,
+        "observation_id": receipt["observation_id"],
+        "status": "pending",
+        "pending_reason": reason,
+        "candidates": [],
+        "next_action": "reconcile_observation",
+    }
+    with sqlite3.connect(db) as connection:
+        assert connection.execute("SELECT count(*) FROM issues").fetchone() == (0,)
+        assert connection.execute("SELECT count(*) FROM observations").fetchone() == (1,)
+
+
+@pytest.mark.parametrize(
+    ("raw", "code", "field"),
+    [
+        (b"", "invalid_input", "root"),
+        (b"null", "invalid_input", "root"),
+        (b'{"submission_key":"a","submission_key":"b"}', "duplicate_field", "submission_key"),
+        (b"\xff", "invalid_utf8", "root"),
+        (b'{"submission_key":"a","unknown":1}', "unknown_field", "unknown"),
+    ],
+)
+def test_log_rejects_invalid_documents_before_database(
+    tmp_path: Path, raw: bytes, code: str, field: str
+) -> None:
+    db = tmp_path / "private" / "intake.sqlite3"
+    result = _run_log(db, raw=raw)
+    assert result.returncode == 2
+    error = _error(result)
+    assert error["code"] == code
+    assert error["field"] == field
+    assert not db.exists()
+
+
+def test_log_rejects_oversized_input_before_database(tmp_path: Path) -> None:
+    db = tmp_path / "private" / "intake.sqlite3"
+    result = _run_log(db, raw=b" " * (MAX_INPUT_BYTES + 1))
+    assert result.returncode == 2
+    assert _error(result) == {"code": "input_too_large", "field": "root"}
+    assert not db.exists()
+
+
+@pytest.mark.parametrize("number", [True, 1.0, 0, -1, 9223372036854775808])
+def test_log_rejects_invalid_issue_numbers_before_database(tmp_path: Path, number: object) -> None:
+    payload = _payload()
+    payload["issue_ref"] = {"repository": "example/project", "number": number}
+    db = tmp_path / str(number) / "intake.sqlite3"
+    result = _run_log(db, payload=payload)
+    assert result.returncode == 2
+    assert _error(result) == {
+        "code": "invalid_value",
+        "field": "issue_ref.number",
+        "rule": "integer_1_to_9223372036854775807",
+    }
+    assert not db.exists()
+
+
+@pytest.mark.parametrize("number", [1, 9223372036854775807])
+def test_log_accepts_issue_number_bounds(tmp_path: Path, number: int) -> None:
+    payload = _payload(f"issue-{number}")
+    payload["issue_ref"] = {"repository": "example/project", "number": number}
+    result = _run_log(tmp_path / str(number) / "intake.sqlite3", payload=payload)
+    assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
+
+
+def test_log_screening_rejection_claims_no_key_and_never_echoes_value(tmp_path: Path) -> None:
+    db = tmp_path / "private" / "intake.sqlite3"
+    payload = _payload()
+    payload["diagnostic"] = {
+        "component": "decoder",
+        "condition": "missing field",
+        "text": PRIVATE_TOKEN,
+    }
+    rejected = _run_log(db, payload=payload)
+    assert rejected.returncode == 2
+    assert _error(rejected) == {
+        "code": "screening_rejected",
+        "field": "diagnostic.text",
+        "rule": "builtin:github-token",
+    }
+    assert PRIVATE_TOKEN.encode() not in rejected.stdout + rejected.stderr
+    assert not db.exists()
+
+    payload["diagnostic"] = {
+        "component": "decoder",
+        "condition": "missing field",
+        "text": "safe detail",
+    }
+    corrected = _run_log(db, payload=payload)
+    assert corrected.returncode == 0, corrected.stderr.decode("utf-8", "replace")
+
+
+def test_log_uses_explicit_profile_rules_and_rejects_malformed_profile(
+    tmp_path: Path,
+    valid_profile_dict: dict[str, object],
+    write_profile: Callable[[object], Path],
+) -> None:
+    valid_profile_dict["pii_patterns"] = ["PRIVATE-MARKER"]
+    profile = write_profile(valid_profile_dict)
+    payload = _payload()
+    payload["workaround"] = "contains PRIVATE-MARKER"
+    db = tmp_path / "profile" / "intake.sqlite3"
+    rejected = _run_log(db, payload=payload, config=profile)
+    assert rejected.returncode == 2
+    assert _error(rejected) == {
+        "code": "screening_rejected",
+        "field": "workaround",
+        "rule": "profile:0",
+    }
+    assert not db.exists()
+
+    profile.write_text("{", encoding="utf-8")
+    malformed = _run_log(db, payload=_payload(), config=profile)
+    assert malformed.returncode == 2
+    error = _error(malformed)
+    assert error["code"] == "invalid_profile"
+    assert "PRIVATE-MARKER" not in malformed.stderr.decode("utf-8", "replace")
+    assert not db.exists()
+
+
+def test_log_help_is_profile_optional_and_legacy_help_remains_available(tmp_path: Path) -> None:
+    module = subprocess.run(
+        [sys.executable, "-m", "incedental", "log", "--help"],
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=30,
+        env=_environment(),
+    )
+    assert module.returncode == 0
+    assert "--input" in module.stdout and "--db" in module.stdout
+    assert module.stderr == ""
+
+    legacy = subprocess.run(
+        [sys.executable, "-m", "incedental", "--config", str(tmp_path), "parse", "--help"],
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=30,
+        env=_environment(),
+    )
+    assert legacy.returncode == 0
+    assert "usage:" in legacy.stdout
+    assert legacy.stderr == ""
