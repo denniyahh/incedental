@@ -1,43 +1,43 @@
 ---
 gsd_state_version: "1.0"
-current_phase: "04.1"
-current_phase_name: "Supply-chain scanning: gitleaks pre-commit, pip-audit on push/PR and weekly, grouped weekly Dependabot for github-actions, each scanner proven with a planted control"
+milestone: v1.1
+milestone_name: Dependency Incident Management MVP
 status: planning
-stopped_at: Paused after verified Phase 04; Phase 04.1 discussion is next
-last_updated: "2026-12-10T17:41:40.672Z"
-last_activity: 2026-12-10
-last_activity_desc: Phase 04 complete, transitioned to Phase 04.1
-state_head: 5c03ce87eff53b4315175a618b3481c0ee661ff5
+stopped_at: Milestone v1.1 roadmap approved
+last_updated: "2026-12-13T11:12:05.309Z"
+last_activity: 2026-12-13
+last_activity_desc: Operator approved the six-phase v1.1 roadmap
+state_head: f0e22152bdd41102d82d0d3968d2b43a551aae1b
+current_phase: "07"
 progress:
-  total_phases: 7
-  completed_phases: 4
-  total_plans: 25
-  completed_plans: 25
-  percent: 57
+  total_phases: 6
+  completed_phases: 0
+  total_plans: 0
+  completed_plans: 0
+  percent: 0
 ---
 
 # Project State
 
 ## Project Reference
 
-See: .planning/PROJECT.md (updated 2026-12-09)
+See: .planning/PROJECT.md (updated 2026-12-13)
 
 **Core value:** Turn noisy, append-only incident logs into verified, deduplicated, PII-free upstream GitHub issues and idempotent fork mirrors with zero accidental mutations or leaks.
-**Current focus:** Phase 04 — Issue Template Renderer & Fail-Closed PII Guard
+**Current focus:** Phase 07 — SQLite Intake and Duplicate Detection.
 
 ## Current Position
 
-Phase: 04.1 — Supply-chain scanning: gitleaks pre-commit, pip-audit on push/PR and weekly, grouped weekly Dependabot for github-actions, each scanner proven with a planted control
-Plan: Not started
-Status: Ready to plan
-Last activity: 2026-12-10 — Phase 04 complete, transitioned to Phase 04.1
+Phase: 07 — SQLite Intake and Duplicate Detection
+Plan: —
+Status: Ready for discussion
+Last activity: 2026-12-13 — Operator approved the six-phase v1.1 roadmap
 
-Progress: [██████░░░░] 57%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 25
+- Total plans completed: 34
 - Average duration: - min
 - Total execution time: 0.0 hours
 
@@ -49,6 +49,9 @@ Progress: [██████░░░░] 57%
 | 02 | 9 | - | - |
 | 03 | 3 | - | - |
 | 04 | 4 | - | - |
+| 04.1 | 3 | - | - |
+| 05 | 3 | - | - |
+| 06 | 3 | - | - |
 
 **Recent Trend:**
 - Last 5 plans: none yet
@@ -83,6 +86,18 @@ Progress: [██████░░░░] 57%
 
 Decisions are logged in PROJECT.md Key Decisions table.
 Recent decisions affecting current work:
+
+- [Phase 06] Resolve a single upstream commit in a disposable checkout for all verification workers.
+- [Phase 06] Inspect the exact screened payload and ordered entry anchors before selection. Authorize writes separately after preview.
+- [Phase 06] Verify live payload and evidence privacy with the selected profile. Preserve the incident log and remote state during first-target validation.
+
+- [Phase 05] The producer seals the exact status label, selected anchors, destinations, and approved payloads. Unbound envelopes need a fresh approval and digest.
+- [Phase 05] The executor records GitHub intent before writes, verifies recovery identities, and checkpoints clusters in approved order.
+- [Phase 05] Live GitHub permissions and first-target validation are Phase 6 work. [Phase 05 verification](milestones/v1.0-phases/05-github-cli-wrapper-plan-executor-unified-cli/05-VERIFICATION.md)
+
+- [Phase 04.1]: Use staged Gitleaks scanning and preserve existing Git hook configuration.
+- [Phase 04.1]: Advisory findings are successful only after complete lock coverage is verified. CI runs the wrapper with managed Python 3.15.2.
+- [Phase 04.1]: Dependabot alerts are enabled. The default branch will activate the weekly GitHub Actions updates after landing.
 
 - [Phase 02]: The operator approved unindented headings, thematic breaks, and block quotes as field boundaries even without a blank line (D-19).
 
@@ -133,6 +148,9 @@ None yet.
 | # | Description | Date | Commit | Directory |
 |---|-------------|------|--------|-----------|
 | 261204-row | Fix phase-1 external review defects in config.py and cli.py | 2026-12-04 | 0e1f4aa | [261204-row-fix-phase-1-external-review-defects-in-c](./quick/261204-row-fix-phase-1-external-review-defects-in-c/) |
+| 261210-l23 | Address scanner review findings | 2026-12-10 | 99d55b0 | [261210-l23-address-scanner-review-findings](./quick/261210-l23-address-scanner-review-findings/) |
+| 261210-lx5 | Require regular PII input at open | 2026-12-10 | 30b08f3 | [261210-lx5-require-regular-pii-input-at-open](./quick/261210-lx5-require-regular-pii-input-at-open/) |
+| 261210-n2e | Scan Markdown prose containing nonfinite tokens | 2026-12-10 | 073d257 | [261210-n2e-scan-markdown-prose-containing-nonfinite](./quick/261210-n2e-scan-markdown-prose-containing-nonfinite/) |
 
 ### Roadmap Evolution
 
@@ -148,6 +166,10 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-10T17:14:59.503Z
-Stopped at: Paused after verified Phase 04; Phase 04.1 discussion is next
+Last session: 2026-12-13T11:12:05.309Z
+Stopped at: Milestone v1.1 roadmap approved
 Resume file: None
+
+## Operator Next Steps
+
+- Run `$gsd-discuss-phase 07` to settle SQLite intake and duplicate detection decisions.

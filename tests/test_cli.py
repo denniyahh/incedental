@@ -7,6 +7,7 @@ import io
 import json
 import os
 import socket
+import stat
 import subprocess
 import sys
 from collections.abc import Callable
@@ -700,6 +701,36 @@ def test_pii_check_cannot_read_path(
     assert result.err == "incedental: pii-check: cannot read a regular input file\n"
 
 
+@pytest.mark.parametrize("mode", [stat.S_IFREG, stat.S_IFIFO])
+def test_pii_check_validates_opened_descriptor(
+    valid_profile_path: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    mode: int,
+) -> None:
+    target = tmp_path / "draft.md"
+    target.write_text("clean draft", encoding="utf-8")
+    fstat = os.fstat
+
+    def descriptor_status(descriptor: int) -> os.stat_result:
+        return os.stat_result((mode, *fstat(descriptor)[1:]))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fstat", descriptor_status)
+        status = main(["--config", str(valid_profile_path), "pii-check", str(target)])
+
+    result = capsys.readouterr()
+    if mode == stat.S_IFREG:
+        assert status == 0
+        assert json.loads(result.out)["passed"] is True
+        assert result.err == ""
+    else:
+        assert status == 1
+        assert result.out == ""
+        assert result.err == "incedental: pii-check: cannot read a regular input file\n"
+
+
 def test_pii_check_rejects_non_utf8(
     valid_profile_path: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -726,24 +757,8 @@ def test_pii_check_requires_file(valid_profile_path: Path) -> None:
     assert error.value.code == 1
 
 
-@pytest.mark.parametrize(
-    "name",
-    [
-        "check-fork-mirrors",
-        "execute",
-    ],
-)
-def test_subcommand_stub_runs_after_profile_load(
-    name: str, valid_profile_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    assert main(["--config", str(valid_profile_path), name]) == 1
-    captured = capsys.readouterr()
-    assert captured.err == f"incedental: {name}: not implemented yet\n"
-    assert captured.out == ""
-
-
 @pytest.mark.parametrize("name", SUBCOMMANDS)
-def test_stub_not_reached_when_profile_is_malformed(
+def test_subcommand_stub_not_reached_when_profile_is_malformed(
     name: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     path = _write_text_profile(tmp_path, TRAILING_COMMA_JSON)
@@ -752,6 +767,10 @@ def test_stub_not_reached_when_profile_is_malformed(
         argv += ["--updates", str(tmp_path / "updates.json")]
     if name == "pii-check":
         argv.append(str(tmp_path / "draft.md"))
+    if name == "execute":
+        argv += ["--plan", str(tmp_path / "plan.json")]
+    if name == "check-fork-mirrors":
+        argv += ["--upstream-numbers", "12"]
     assert main(argv) == 2
     assert "not implemented yet" not in capsys.readouterr().err
 

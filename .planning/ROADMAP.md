@@ -1,174 +1,117 @@
 # Roadmap: Incedental
 
+## Milestones
+
+- ✅ **v1.0 Incedental v1** — Phases 01–06 including 04.1 (archived 2026-12-12). [Roadmap archive](milestones/v1.0-ROADMAP.md) · [Requirements](milestones/v1.0-REQUIREMENTS.md) · [Audit](milestones/v1.0-MILESTONE-AUDIT.md)
+- 🚧 **v1.1 Dependency Incident Management MVP** — Phases 07–12. [MVP PRD](../docs/MVP-PRD.md) · [Requirements](REQUIREMENTS.md)
+
 ## Overview
 
-Incedental builds a zero-dependency Python 3.15+ CLI (`incedental`) and portable 5-stage AI agent skill (`skills/incident-triage/SKILL.md`) in six horizontal, dependency-ordered layers: starting from shared typed models and validated JSON profiles, moving through lossless markdown parsing and atomic `Status:` updates, deterministic intra-log clustering, GitHub Issue Form rendering and fail-closed PII guards, `gh`-backed plan execution with per-cluster checkpointing, and finally the portable agent skill validated end-to-end in read-only dry-run mode against the real `gsd-core` incident log.
+Agents can recognize and record dependency failures locally. Incedental then reconciles known issues and reports verified new defects to GitHub under the configured policy. The product baseline is v1.0 on `main`. Confirm GSD and DevFlow branch routing before implementation. Research takes place during phase planning.
 
 ## Phases
 
-**Phase Numbering:**
-- Integer phases (1, 2, 3): Planned milestone work
-- Decimal phases (2.1, 2.2): Urgent insertions (marked with INSERTED)
+<details>
+<summary>✅ v1.0 Incedental v1 (7 phases, 34 plans) — completed 2026-12-12</summary>
 
-Decimal phases appear between their surrounding integers in numeric order.
+- [x] Phase 1: Project Scaffold, Shared Models & Profile Config (9/9 plans) — completed 2026-12-04
+- [x] Phase 2: Lossless Markdown Parser & Atomic Status Updater (9/9 plans) — completed 2026-12-09
+- [x] Phase 3: Deterministic Intra-Log Deduplication & Clustering (3/3 plans) — completed 2026-12-09
+- [x] Phase 4: Issue Template Renderer & Fail-Closed PII Guard (4/4 plans) — completed 2026-12-10
+- [x] Phase 04.1: Supply-chain scanning (3/3 plans) — completed 2026-12-10
+- [x] Phase 5: GitHub CLI Wrapper, Plan Executor & Unified CLI (3/3 plans) — completed 2026-12-11
+- [x] Phase 6: Portable 5-Stage Agent Skill & First Target Validation (3/3 plans) — completed 2026-12-11
 
-- [x] **Phase 1: Project Scaffold, Shared Models & Profile Config** - Zero-dependency Python 3.15+ `uv` package, typed domain models, and fail-fast JSON profile loader (completed 2026-12-04)
-- [x] **Phase 2: Lossless Markdown Parser & Atomic Status Updater** - Fenced-block-safe markdown log parser and CAS-guarded atomic `Status:` line updater with dry-run diff preview (completed 2026-12-09)
-- [x] **Phase 3: Deterministic Intra-Log Deduplication & Clustering** - Zero-LLM-cost partitioning of pre-linked vs open entries, artifact/similarity clustering, and semver recency tagging (completed 2026-12-09)
-- [x] **Phase 4: Issue Template Renderer & Fail-Closed PII Guard** - Stdlib YAML-subset GitHub Issue Form renderer, layered fail-closed PII scanner, and negative-control test suite (completed 2026-12-10)
-- [ ] **Phase 04.1: Supply-chain scanning: gitleaks pre-commit, pip-audit on push/PR and weekly, grouped weekly Dependabot for github-actions, each scanner proven with a planted control**
-- [ ] **Phase 5: GitHub CLI Wrapper, Plan Executor & Unified CLI** - Idempotent fork-mirror detection, dry-run/write plan execution with dual-gate PII checks, and per-cluster checkpointing
-- [ ] **Phase 6: Portable 5-Stage Agent Skill & First Target Validation** - Portable `SKILL.md` workflow, PII-free `gsd-core` example profile, and read-only dry-run validation against the real incident log
+</details>
+
+- [ ] **Phase 07: SQLite Intake and Duplicate Detection** - Capture screened observations and consolidate confirmed recurrences.
+- [ ] **Phase 08: Agent Lookup and Upstream Decision History** - Show applicable guidance and explain prior upstream outcomes.
+- [ ] **Phase 09: Ownership Routing and GitHub Publication** - Support immediate personal issue tracking with safeguards shared by overnight publication.
+- [ ] **Phase 10: Resumable Overnight Processing** - Investigate and report queued defects within configured budgets.
+- [ ] **Phase 11: Morning Review and Jev Decision Support** - Surface genuine exceptions and measure whether Jev can resolve them reliably.
+- [ ] **Phase 12: Legacy Ledger Migration and Cutover** - Rehearse the import and verify coordinated cutover and rollback.
 
 ## Phase Details
 
-### Phase 1: Project Scaffold, Shared Models & Profile Config
-**Goal**: Establish the zero-dependency Python 3.15+ `uv` package, shared domain models, and validated JSON profile loader so every downstream module builds on strict types and fail-fast configuration.
-**Depends on**: Nothing (first phase)
-**Requirements**: CONF-01, CONF-02, CONF-03
-**Success Criteria** (what must be TRUE):
-  1. User can install and run `incedental` in a `uv`-managed Python `>=3.15` environment with zero external runtime dependencies (`dependencies = []`), and `ruff check`, `ruff format --check`, `mypy --strict`, and `pytest` all pass cleanly.
-  2. User can load a JSON project profile via `--config <path>` with `name`, `log_path`, `upstream_repo`, `local_checkout`, `base_ref`, `fields`, and optional `fork_repo`, `issue_template`, `fork_labels`, `pii_patterns`, and `min_version_for_active`, with `~` paths automatically expanded.
-  3. Passing malformed JSON, missing required profile fields, or an invalid regex in `pii_patterns` causes the CLI to fail fast with a clear diagnostic message on stderr and a non-zero exit code.
-**Plans**: 9/9 plans complete
+### Phase 07: SQLite Intake and Duplicate Detection
 
-Plans:
-- [x] 01-08-PLAN.md
-- [x] 01-07-PLAN.md
-- [x] 01-06-PLAN.md
-
-**Wave 1**
-- [x] 01-01-PLAN.md — Pin the uv/Python 3.15 toolchain, operator vets locked packages, install, gates green on the package skeleton (models.py)
-
-**Wave 2** *(blocked on Wave 1 completion)*
-- [x] 01-02-PLAN.md — Tracer: valid profile reaches the parse stub end to end; CLI contract (seven stubs, exit codes 0/1/2, D-14 stderr lines)
-
-**Wave 3** *(blocked on Wave 2 completion)*
-- [x] 01-03-PLAN.md — TDD: profile schema shape (required/unknown/duplicate keys, JSON types, collect-all)
-
-**Wave 4** *(blocked on Wave 3 completion)*
-- [x] 01-04-PLAN.md — TDD: profile value formats (field roles, owner/name, X.Y.Z version, pii_patterns regexes)
-
-**Wave 5** *(blocked on Wave 4 completion)*
-- [x] 01-05-PLAN.md — TDD: profile paths (~ expansion, absolute rule, normalisation, issue_template containment) and phase gate
-
-**Wave 6** *(blocked on Wave 5 completion)*
-- [x] 01-09-PLAN.md
-
-**Cross-cutting constraints:** <!-- gsd:generated -->
-- ruff check, ruff format --check, mypy --strict and the full pytest suite exit 0 (CONF-03)
-
-### Phase 2: Lossless Markdown Parser & Atomic Status Updater
-**Goal**: Users can losslessly parse real-world append-only markdown incident logs into versioned JSON and atomically update targeted `Status:` lines without corrupting untouched prose, symlinks, or file metadata.
-**Depends on**: Phase 1
-**Requirements**: PARSE-01, PARSE-02, PARSE-03, PARSE-04
-**Success Criteria** (what must be TRUE):
-  1. User can run `incedental parse` to emit `schema_version: 1` JSON containing deterministic stable anchors (`date + heading hash`), `status_kind`, `inline_urls`, normalized `version`, and exact line-span indices for every entry.
-  2. Parser accurately handles fenced code blocks containing `## ` headings, multi-line fields, parenthetical `Status:` notes (`open (recurrence; ...)`, `bypassed (...)`), missing `Status:` lines, and mixed version formats (`@org/pkg 1.23.0`, backtick-wrapped JSON, `unknown`).
-  3. User can run `incedental apply-status --updates <json>` in dry-run mode (default) to inspect a unified diff of planned `Status:` line edits while leaving `log_path` untouched on disk.
-  4. Passing `--write` atomically updates only targeted `Status:` lines via same-directory `tempfile` + `os.fsync` + `os.replace`, preserving symlinks, permissions, line endings, and byte-for-byte untouched prose while rejecting stale status lines via compare-and-swap.
-**Plans**: 9/9 plans complete
-
-Plans:
-**Wave 1**
-- [x] 02-01-PLAN.md — Tracer: `parse` end to end with the full entry shape; LF-only line model and byte-exact losslessness
-
-**Wave 2** *(blocked on Wave 1 completion)*
-- [x] 02-02-PLAN.md — CommonMark fences, undated-heading and unclosed-fence errors, duplicate-anchor suffixes
-
-**Wave 3** *(blocked on Wave 2 completion)*
-- [x] 02-03-PLAN.md — Labelled fields with continuation lines, extra_fields, multi-line Status, duplicate-label error
-
-**Wave 4** *(blocked on Wave 3 completion)*
-- [x] 02-04-PLAN.md — Version package/norm, inline URLs, upstream refs; real-log count check for the operator
-
-**Wave 5** *(blocked on Wave 4 completion)*
-- [x] 02-05-PLAN.md — `apply-status --updates` dry run: CAS plan, exact unified diff, read-only proof
-
-**Wave 6** *(blocked on Wave 5 completion)*
-- [x] 02-06-PLAN.md — Collect-all validation of hostile `--updates` files
-
-**Wave 7** *(blocked on Wave 6 completion)*
-- [x] 02-07-PLAN.md — Remaining conflict codes, ordered and all-or-nothing
-
-**Wave 8** *(blocked on Wave 7 completion)*
-- [x] 02-08-PLAN.md — `--write`: atomic same-directory temp + fsync + replace, symlink/mode/line-ending preservation
-
-**Wave 9** *(blocked on Wave 8 completion)*
-- [x] 02-09-PLAN.md — Write-time guards: stale_file re-read, hard_links refusal, directory-sync reporting
-
-### Phase 3: Deterministic Intra-Log Deduplication & Clustering
-**Goal**: Users can deterministically separate already-linked entries from un-triaged `open` incidents and cluster recurrences by artifact and text similarity at zero LLM cost.
-**Depends on**: Phase 2
-**Requirements**: CLUST-01, CLUST-02, CLUST-03
-**Success Criteria** (what must be TRUE):
-  1. User can run `incedental cluster` to partition entries citing an `upstream_repo#NNN` URL separately from genuinely un-triaged `open` entries without invoking any LLM or network call.
-  2. Un-triaged `open` entries are deterministically grouped into stable cluster IDs by normalized `(component, artifact)` and stdlib lexical similarity (Union-Find) without collapsing unrelated bugs on hot shared files.
-  3. Clusters whose newest entry predates `min_version_for_active` (using numeric semver comparison) are explicitly tagged for prioritized `fixed-on-base` verification.
-**Plans**: 3/3 plans complete
-**Wave 1**
-- [x] 03-01-PLAN.md
-
-**Wave 2** *(blocked on Wave 1 completion)*
-- [x] 03-02-PLAN.md
-
-**Wave 3** *(blocked on Wave 2 completion)*
-- [x] 03-03-PLAN.md
-
-### Phase 4: Issue Template Renderer & Fail-Closed PII Guard
-**Goal**: Users can render upstream-compliant issue drafts from GitHub Issue Form YAML templates and block any outbound PII or private-path leak with negative-control-verified fail-closed scanning.
-**Depends on**: Phase 1
-**Requirements**: SAFE-01, SAFE-02, SAFE-03
-**Success Criteria** (what must be TRUE):
-  1. User can run `incedental render-template` to parse `.github/ISSUE_TEMPLATE/*.yml` (`input`, `textarea` with `render:` code fences, `dropdown`, `checkboxes`, skipping `markdown` banners) via stdlib Python, falling back cleanly to standard Markdown when no template exists or YAML features are unsupported.
-  2. User can run `incedental pii-check <file>` to scan titles, upstream bodies, comments, and fork bodies against profile `pii_patterns` plus built-in path/secret regexes (Unix/macOS/Windows home paths, dash-encoded session paths, URL-encoded paths), failing closed with a non-zero exit code on any hit or scanner error.
-  3. Automated test suite includes must-trip and must-pass negative-control tests for PII scanning, parser edge cases, and atomic writes, proving each safety guard catches real failure modes without false passes.
-**Plans**: 4/4 plans complete
-- [x] 04-01-PLAN.md
-- [x] 04-02-PLAN.md
-- [x] 04-03-PLAN.md
-- [x] 04-04-PLAN.md
-
-### Phase 04.1: Supply-chain scanning: gitleaks pre-commit, pip-audit on push/PR and weekly, grouped weekly Dependabot for github-actions, each scanner proven with a planted control (INSERTED)
-
-**Goal:** [Urgent work - to be planned]
-**Requirements**: TBD
-**Depends on:** Phase 4
-**Plans:** 0 plans
-
-Plans:
-- [ ] TBD (run /gsd-plan-phase 04.1 to break down)
-
-### Phase 5: GitHub CLI Wrapper, Plan Executor & Unified CLI
-**Goal**: Users can idempotently detect existing personal-fork mirrors, preview full triage execution plans in dry-run mode, and safely execute approved upstream and fork-mirror actions with per-cluster log checkpointing.
-**Depends on**: Phase 2, Phase 3, Phase 4
-**Requirements**: GHUB-01, GHUB-02, GHUB-03
-**Success Criteria** (what must be TRUE):
-  1. User can run `incedental check-fork-mirrors --upstream-numbers <csv>` to query `fork_repo` via `gh` across all states with pagination/high-limit and digit-bounded `#NNN` matching to detect existing mirrors idempotently, or cleanly skip when `fork_repo` is omitted.
-  2. User can run `incedental execute --plan <approved-plan.json>` in dry-run mode (default) to run pre-flight `pii-check` across all outbound fields and preview planned `CREATE_NEW`, `ADD_EVIDENCE`, `LINK_ONLY`, fork-mirror, and `apply-status` actions with zero GitHub or file mutations.
-  3. Passing `--write` to `execute` unconditionally re-runs pre-flight `pii-check`, passes bodies safely via `--body-file -` (`shell=False`), creates/comments upstream issues and idempotent fork mirrors with configured `fork_labels`, and checkpoints `apply-status --write` per cluster so partial failures do not duplicate issues on retry.
+**Goal**: Agents can record a dependency failure locally and receive a durable result without losing distinct observations or conflating uncertain matches.
+**Depends on**: Nothing
+**Requirements**: AGT-03, DUP-01, DUP-02, DUP-03, DB-01
+**Success Criteria**:
+1. An agent can submit structured evidence for a named, unconfigured or unknown target. The stored observation preserves supplied details and reliably available provenance.
+2. Concurrent confirmed recurrences produce one canonical issue with distinct occurrences and their evidence. An exact replay returns its original result, and conflicting reuse of a submission key is rejected.
+3. An agent gets known guidance for a confirmed match. Target and operation differences remain distinguishable, and ambiguous observations stay available for reconciliation with match evidence intact.
+4. Issue and observation IDs survive reopening and schema upgrades. Interrupted transactions recover without partial records, and publishable text stays separate from private evidence.
 **Plans**: TBD
 
-### Phase 6: Portable 5-Stage Agent Skill & First Target Validation
-**Goal**: Users can run the complete portable 5-stage incident-triage workflow through an AI agent skill and verify end-to-end read-only safety against the real `gsd-core` incident log and fork mirrors.
-**Depends on**: Phase 5
-**Requirements**: SKILL-01, SKILL-02, SKILL-03
-**Success Criteria** (what must be TRUE):
-  1. `skills/incident-triage/SKILL.md` defines the portable 5-stage workflow (Stage 1 `cluster` → Stage 2 parallel read-only `base_ref` verification with mandatory `file:line`/commit evidence and 5 exact verdicts → Stage 3 open+closed `gh search issues` duplicate check → Stage 4 template draft, `pii-check`, `check-fork-mirrors`, and single compact per-cluster batch approval table → Stage 5 `execute --write` only after explicit approval).
-  2. `profiles/gsd-core.example.json` provides a PII-free, ready-to-adapt example profile for `open-gsd/gsd-core` + `denniyahh/gsd-core`.
-  3. A full read-only dry-run against `~/.config/agents/gsd-manual-fix-incidents.md` losslessly parses and clusters the real log, passes `pii-check` with zero leaks, and detects existing `denniyahh/gsd-core` `#1`–`#10` mirrors without creating duplicates or mutating the log.
+### Phase 08: Agent Lookup and Upstream Decision History
+
+**Goal**: Agents can find applicable workarounds and understand earlier upstream decisions before beginning a new investigation.
+**Depends on**: Phase 07
+**Requirements**: AGT-01, AGT-02, AGT-04, AGT-05, HIS-01, HIS-02, HIS-03
+**Success Criteria**:
+1. An agent can use the portable skill to get a bounded briefing scoped to the current project and known dependency versions, and perform a read-only lookup with match evidence and a suggested action. A failed lookup is distinguishable from an empty result.
+2. An agent can consume structured IDs, results and validation errors, and an operator can list, search and inspect observations and issues by project, target or ID.
+3. With networking, GitHub and model access disabled, the local workflow still works without a daemon or complete target profile. Unsafe submissions are screened before persistence and rejected sensitive content is absent from logs and errors.
+4. A matched prior rejection shows the dated rationale, its source, applicability and any workaround. Closure alone leaves the reason uncertain, and a fix unavailable in the installed version leaves the local guidance active.
+5. An equivalent recurrence returns the previous suppression reason without another investigation. Material new evidence allows reassessment while retaining the prior decision.
+**Plans**: TBD
+
+### Phase 09: Ownership Routing and GitHub Publication
+
+**Goal**: An agent doing an authorized personal fix can obtain the required issue immediately, and each remote action can be validated and safely resumed.
+**Depends on**: Phase 08
+**Requirements**: OWN-01, OWN-02, OWN-03, OWN-04, DUP-04, BAT-04
+**Success Criteria**:
+1. An authorized immediate personal fix obtains an existing or newly filed issue with required attribution before work starts. The recorded link prevents a later duplicate filing.
+2. Personal observations without an immediate fix and third-party observations remain queued for overnight processing. An unknown or ambiguous target stays local until authority and destination are established.
+3. Reports sharing a candidate get one investigation after checking rejection history and open and closed upstream issue and PR matches. An incomplete search or a duplicate found during the final check prevents creation.
+4. Outbound actions require a verified destination, adequate evidence, applicable contribution rules and a screened payload bound to recorded authorization. Changing the payload requires new validation.
+5. After an interruption between GitHub creation and local acknowledgement, a retry reconciles the existing issue before considering any further write.
+**Plans**: TBD
+
+### Phase 10: Resumable Overnight Processing
+
+**Goal**: A scheduled run can reconcile and report verified defects without routine approval while staying within configured resource limits.
+**Depends on**: Phase 09
+**Requirements**: BAT-01, BAT-02, BAT-03
+**Success Criteria**:
+1. The operator can schedule processing with limits for time, concurrency, candidates, GitHub and AI use. A second run cannot overlap, and a later run resumes deferred work without repeating completed effects.
+2. The run resolves interrupted actions and refreshes upstream outcomes first. It performs cheaper duplicate checks before deeper work and reuses earlier findings until relevant inputs change.
+3. An eligible novel defect yields exactly one template-compliant issue with verified version, current upstream behavior and reproduction evidence. The run links existing issues locally and comments only with authorization and materially new evidence.
+**Plans**: TBD
+
+### Phase 11: Morning Review and Jev Decision Support
+
+**Goal**: The operator can see which cases need judgment and whether Jev can resolve eligible decisions without weakening publication checks.
+**Depends on**: Phase 10
+**Requirements**: BAT-05, BAT-06, JEV-01, JEV-02
+**Success Criteria**:
+1. Temporary outages retry within configured limits, and cases with insufficient evidence wait for new information. A genuine judgment call shows the issue ID, evidence, unresolved decision and recommended next action.
+2. The morning summary identifies matches, suppressions, submissions with links, deferrals and exceptions. It distinguishes an incomplete run from a complete run requiring no action.
+3. Jev evaluates only unresolved discretionary choices and receives minimal screened context. Publication safeguards continue to block unsafe actions even when Jev expresses high confidence.
+4. The operator can review recorded model versions, predictions, confidence, policy and outcomes, including incorrect authorizations and avoided interruptions. Automation is available only for decision classes with approved calibration and demonstrated benefit, and model changes trigger reassessment. Routine eligible cases still proceed with Jev unavailable.
+**Plans**: TBD
+
+### Phase 12: Legacy Ledger Migration and Cutover
+
+**Goal**: The operator can switch the legacy incident workflow to SQLite while preserving prior history and later observations.
+**Depends on**: Phase 11
+**Requirements**: DB-02, DB-03
+**Success Criteria**:
+1. An import rehearsal on a copy verifies fresh counts, old-anchor mappings, status notes, links and cluster parity. Repeating the rehearsal does not produce duplicate records.
+2. Before cutover, the operator can verify the backup and reconciliation of pending approvals and recovery journals against the original ledger.
+3. The coordinated switch updates instructions, profiles and retrospective readers and retains a restricted historical snapshot. One authoritative writer remains active, and a rollback rehearsal preserves post-cutover observations.
 **Plans**: TBD
 
 ## Progress
 
-**Execution Order:**
-Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6
-
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Project Scaffold, Shared Models & Profile Config | 9/9 | Complete    | 2026-12-09 |
-| 2. Lossless Markdown Parser & Atomic Status Updater | 9/9 | Complete    | 2026-12-09 |
-| 3. Deterministic Intra-Log Deduplication & Clustering | 3/3 | Complete    | 2026-12-09 |
-| 4. Issue Template Renderer & Fail-Closed PII Guard | 4/4 | Complete    | 2026-12-10 |
-| 5. GitHub CLI Wrapper, Plan Executor & Unified CLI | 0/TBD | Not started | - |
-| 6. Portable 5-Stage Agent Skill & First Target Validation | 0/TBD | Not started | - |
+| 07. SQLite Intake and Duplicate Detection | 0/TBD | Not started | — |
+| 08. Agent Lookup and Upstream Decision History | 0/TBD | Not started | — |
+| 09. Ownership Routing and GitHub Publication | 0/TBD | Not started | — |
+| 10. Resumable Overnight Processing | 0/TBD | Not started | — |
+| 11. Morning Review and Jev Decision Support | 0/TBD | Not started | — |
+| 12. Legacy Ledger Migration and Cutover | 0/TBD | Not started | — |

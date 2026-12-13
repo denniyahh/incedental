@@ -44,6 +44,43 @@ def test_pii_non_json_draft_remains_raw_text() -> None:
     assert [finding.location for finding in scan_input(payload, ".md", ()).findings] == ["text"]
 
 
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+def test_pii_check_scans_prose_with_nonfinite_tokens(
+    constant: str,
+    valid_profile_path: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    draft = tmp_path / "draft.md"
+    args = ["--config", str(valid_profile_path), "pii-check", str(draft)]
+    prose = f"[{constant}] is a value"
+    draft.write_text(prose, encoding="utf-8")
+    assert main(args) == 0
+    result = capsys.readouterr()
+    assert json.loads(result.out)["passed"] is True
+    assert result.err == ""
+
+    private_path = "/home/fixture-user/work"
+    draft.write_text(f"{prose} in {private_path}", encoding="utf-8")
+    assert main(args) == 2
+    result = capsys.readouterr()
+    scan = json.loads(result.out)
+    assert scan["passed"] is False
+    assert [(item["rule_id"], item["location"]) for item in scan["findings"]] == [
+        ("builtin:unix-home", "text")
+    ]
+    assert result.err == ""
+    assert "fixture-user" not in result.out
+
+
+@pytest.mark.parametrize("constant", [b"NaN", b"Infinity", b"-Infinity"])
+@pytest.mark.parametrize("suffix", [".md", ".json"])
+def test_pii_rejects_complete_documents_with_nonfinite_tokens(constant: bytes, suffix: str) -> None:
+    with pytest.raises(ScanError, match="input is not valid JSON") as error:
+        scan_input(b"[" + constant + b"]", suffix, ())
+    assert error.value.invalid_input
+
+
 @pytest.mark.parametrize("text", ["~/project", "/var/home/<REDACTED>/project", ""])
 def test_pii_plain_redacted_draft_passes(text: str) -> None:
     assert scan_strings((ScanSubject("text", text),), ()) == ()
