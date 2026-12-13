@@ -120,7 +120,7 @@ Agents can recognize and record dependency failures locally. Incedental then rec
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 07. SQLite Intake and Duplicate Detection | 0/TBD | Not started | — |
+| 07. SQLite Intake and Duplicate Detection | 0/4 | Ready to execute | — |
 | 08. Agent Lookup and Upstream Decision History | 0/TBD | Not started | — |
 | 09. Ownership Routing and GitHub Publication | 0/TBD | Not started | — |
 | 10. Resumable Overnight Processing | 0/TBD | Not started | — |

@@ -18,6 +18,7 @@ Use the current checkout's project virtual environment, pytest and isolated file
 | Task | Wave | Requirement | Threat | Automated verification |
 |---|---:|---|---|---|
 | 07-01-01 | 1 | AGT-03, DUP-01, DB-01 | T-07-01 | `timeout 90s .venv/bin/python -m pytest -q tests/test_intake_cli.py tests/test_cli.py` |
+| 07-01-02 | 1 | AGT-03, DUP-01 | T-07-01 | `timeout 90s .venv/bin/python -m pytest -q tests/test_intake_cli.py tests/test_cli.py` |
 | 07-02-01 | 2 | DUP-01, DB-01 | T-07-03 | `timeout 90s .venv/bin/python -m pytest -q tests/test_intake_db.py tests/test_intake_cli.py` |
 | 07-03-01 | 3 | DUP-02, DUP-03 | T-07-02 | `timeout 90s .venv/bin/python -m pytest -q tests/test_intake_matching.py tests/test_intake_cli.py` |
 | 07-04-01 | 4 | All five | T-07-04 | `timeout 120s .venv/bin/python -m pytest -q tests/test_intake_acceptance.py` |
