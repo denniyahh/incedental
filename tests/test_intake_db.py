@@ -1,0 +1,327 @@
+"""Private SQLite schema migration, recovery, and path-safety controls."""
+
+import os
+import sqlite3
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from incedental import intake_db
+
+PROJECT_ROOT = Path(__file__).parents[1]
+SOURCE_ROOT = PROJECT_ROOT / "src"
+V1_SCHEMA = """
+CREATE TABLE issues (
+    issue_id TEXT PRIMARY KEY, target_name TEXT NOT NULL, target_ecosystem TEXT,
+    operation TEXT NOT NULL, diagnostic_component TEXT NOT NULL,
+    diagnostic_condition TEXT NOT NULL, diagnostic_code TEXT,
+    dependency_version TEXT, dependency_revision TEXT, created_at TEXT NOT NULL
+);
+CREATE INDEX issues_strong_match ON issues (
+    target_name, target_ecosystem, operation, diagnostic_component,
+    diagnostic_condition, dependency_version, dependency_revision
+);
+CREATE TABLE observations (
+    observation_id TEXT PRIMARY KEY, submission_key TEXT NOT NULL UNIQUE,
+    caller_hash TEXT NOT NULL, caller_json TEXT NOT NULL, receipt_json BLOB NOT NULL,
+    issue_id TEXT REFERENCES issues(issue_id), accepted_at TEXT NOT NULL,
+    title TEXT NOT NULL, observed_behavior TEXT NOT NULL, expected_behavior TEXT,
+    reproduction TEXT, diagnostic_text TEXT, workaround TEXT,
+    external_links_json TEXT NOT NULL, dependency_version TEXT,
+    dependency_revision TEXT, agent TEXT, target_name TEXT, target_ecosystem TEXT,
+    project_name TEXT, project_repository TEXT, project_revision TEXT,
+    project_name_source TEXT, project_repository_source TEXT,
+    project_revision_source TEXT
+);
+CREATE INDEX observations_issue ON observations(issue_id);
+CREATE TABLE publishable_texts (
+    observation_id TEXT PRIMARY KEY REFERENCES observations(observation_id) ON DELETE CASCADE,
+    text TEXT NOT NULL
+);
+CREATE TABLE match_candidates (
+    observation_id TEXT NOT NULL REFERENCES observations(observation_id) ON DELETE CASCADE,
+    issue_id TEXT NOT NULL REFERENCES issues(issue_id), rank INTEGER NOT NULL,
+    reason TEXT NOT NULL, PRIMARY KEY (observation_id, issue_id)
+);
+"""
+
+
+def _private_db(tmp_path: Path, name: str = "intake.sqlite3") -> Path:
+    parent = tmp_path / "private"
+    parent.mkdir(mode=0o700)
+    return parent / name
+
+
+def _v1_store(path: Path) -> bytes:
+    receipt = b'{"schema_version":1,"observation_id":"obs-1","status":"pending"}\n'
+    connection = sqlite3.connect(path, autocommit=True)
+    connection.executescript(V1_SCHEMA)
+    connection.execute(f"PRAGMA application_id = {intake_db.APPLICATION_ID}")
+    connection.execute("PRAGMA user_version = 1")
+    connection.execute(
+        "INSERT INTO issues VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ("issue-1", "example-lib", "python", "parse", "decoder", "missing", "E1", "1", None, "now"),
+    )
+    connection.execute(
+        "INSERT INTO observations VALUES "
+        "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            "obs-1",
+            "key-1",
+            "hash",
+            "{}",
+            receipt,
+            None,
+            "now",
+            "title",
+            "private evidence",
+            None,
+            None,
+            "diagnostic",
+            None,
+            "[]",
+            "1",
+            None,
+            "agent",
+            "example-lib",
+            "python",
+            "project",
+            "example/project",
+            "rev",
+            "caller",
+            "caller",
+            "caller",
+        ),
+    )
+    connection.execute("INSERT INTO publishable_texts VALUES ('obs-1', 'public')")
+    connection.close()
+    path.chmod(0o600)
+    return receipt
+
+
+def _tables(connection: sqlite3.Connection) -> set[str]:
+    return {
+        str(row[0])
+        for row in connection.execute(
+            "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+        )
+    }
+
+
+def test_v1_store_upgrades_atomically_preserving_rows_and_receipt(tmp_path: Path) -> None:
+    db = _private_db(tmp_path)
+    receipt = _v1_store(db)
+
+    connection = intake_db.open_intake_db(db)
+
+    assert intake_db.SCHEMA_VERSION == 2
+    assert connection.execute("PRAGMA user_version").fetchone() == (2,)
+    assert connection.execute("SELECT issue_id FROM issues").fetchone() == ("issue-1",)
+    assert connection.execute(
+        "SELECT observation_id, receipt_json FROM observations"
+    ).fetchone() == (
+        "obs-1",
+        receipt,
+    )
+    assert connection.execute("SELECT observation_id, state FROM processing_state").fetchone() == (
+        "obs-1",
+        "pending",
+    )
+    assert {
+        "issue_links",
+        "issue_applicability",
+        "issue_guidance",
+        "processing_state",
+        "authorization_events",
+    } <= _tables(connection)
+    connection.close()
+
+
+def test_failed_v2_statement_rolls_back_v1_schema_and_data(tmp_path: Path) -> None:
+    db = _private_db(tmp_path)
+    receipt = _v1_store(db)
+    connection = sqlite3.connect(db, autocommit=True)
+    connection.execute("PRAGMA foreign_keys = ON")
+
+    with (
+        pytest.raises(RuntimeError, match="injected migration fault"),
+        intake_db.write_transaction(connection),
+    ):
+        intake_db.migrate_schema(
+            connection,
+            after_statement=lambda number: (
+                (_ for _ in ()).throw(RuntimeError("injected migration fault"))
+                if number == 1
+                else None
+            ),
+        )
+
+    assert connection.execute("PRAGMA user_version").fetchone() == (1,)
+    assert connection.execute("SELECT receipt_json FROM observations").fetchone() == (receipt,)
+    assert "issue_links" not in _tables(connection)
+    connection.close()
+
+
+@pytest.mark.parametrize("kind", ["newer", "foreign", "unidentified"])
+def test_refused_store_is_byte_identical(tmp_path: Path, kind: str) -> None:
+    db = _private_db(tmp_path)
+    connection = sqlite3.connect(db)
+    connection.execute("CREATE TABLE unrelated (value TEXT)")
+    if kind == "newer":
+        connection.execute(f"PRAGMA application_id = {intake_db.APPLICATION_ID}")
+        connection.execute("PRAGMA user_version = 99")
+    elif kind == "foreign":
+        connection.execute("PRAGMA application_id = 1234")
+        connection.execute("PRAGMA user_version = 1")
+    connection.commit()
+    connection.close()
+    db.chmod(0o600)
+    before = db.read_bytes()
+
+    with pytest.raises(intake_db.IntakeDatabaseError) as captured:
+        intake_db.open_intake_db(db)
+
+    assert captured.value.reason == "unsupported_schema"
+    assert db.read_bytes() == before
+
+
+def test_missing_required_v1_table_is_refused_without_migration(tmp_path: Path) -> None:
+    db = _private_db(tmp_path)
+    _v1_store(db)
+    connection = sqlite3.connect(db)
+    connection.execute("DROP TABLE match_candidates")
+    connection.commit()
+    connection.close()
+    before = db.read_bytes()
+
+    with pytest.raises(intake_db.IntakeDatabaseError, match="unsupported_schema"):
+        intake_db.open_intake_db(db)
+
+    assert db.read_bytes() == before
+
+
+def test_fresh_schema_uses_v2_constraints_and_pending_trigger(tmp_path: Path) -> None:
+    db = _private_db(tmp_path)
+    connection = intake_db.open_intake_db(db)
+    with intake_db.write_transaction(connection):
+        intake_db.initialize_schema(connection)
+        connection.execute(
+            "INSERT INTO observations (observation_id, submission_key, caller_hash, caller_json, "
+            "receipt_json, accepted_at, title, observed_behavior, external_links_json) "
+            "VALUES ('obs-new', 'key-new', 'hash', '{}', X'7B7D', 'now', 'title', 'private', '[]')"
+        )
+    assert connection.execute("PRAGMA user_version").fetchone() == (2,)
+    assert connection.execute("SELECT * FROM processing_state").fetchone() == (
+        "obs-new",
+        "pending",
+    )
+    with pytest.raises(sqlite3.IntegrityError):
+        connection.execute(
+            "INSERT INTO issue_applicability "
+            "(id, issue_id, version_independent, evidence) VALUES ('a', 'missing', 2, 'bad')"
+        )
+    connection.close()
+
+
+def test_private_modes_hold_under_permissive_umask_with_live_journal(tmp_path: Path) -> None:
+    db = _private_db(tmp_path)
+    old_umask = os.umask(0)
+    try:
+        connection = intake_db.open_intake_db(db)
+        connection.execute("BEGIN IMMEDIATE")
+        intake_db.initialize_schema(connection)
+        journal = Path(f"{db}-journal")
+        assert journal.exists()
+        assert stat.S_IMODE(db.parent.stat().st_mode) == 0o700
+        assert stat.S_IMODE(db.stat().st_mode) == 0o600
+        assert stat.S_IMODE(journal.stat().st_mode) == 0o600
+        connection.execute("ROLLBACK")
+        connection.close()
+    finally:
+        os.umask(old_umask)
+
+
+@pytest.mark.parametrize("unsafe", ["symlink", "hardlink", "parent", "sidecar"])
+def test_unsafe_paths_fail_closed_preserving_bytes(tmp_path: Path, unsafe: str) -> None:
+    db = _private_db(tmp_path)
+    protected = tmp_path / "protected"
+    protected.write_bytes(b"do not replace")
+    protected.chmod(0o600)
+    if unsafe == "symlink":
+        db.symlink_to(protected)
+    elif unsafe == "hardlink":
+        os.link(protected, db)
+    elif unsafe == "parent":
+        db.parent.chmod(0o755)
+    else:
+        db.touch(mode=0o600)
+        Path(f"{db}-journal").symlink_to(protected)
+
+    with pytest.raises(intake_db.IntakeDatabaseError):
+        intake_db.open_intake_db(db)
+
+    assert protected.read_bytes() == b"do not replace"
+
+
+def test_default_location_honors_only_absolute_xdg(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    for value in (None, "", "relative"):
+        if value is None:
+            monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+        else:
+            monkeypatch.setenv("XDG_DATA_HOME", value)
+        assert intake_db.default_db_path() == home / ".local/share/incedental/intake.sqlite3"
+    absolute = tmp_path / "xdg"
+    monkeypatch.setenv("XDG_DATA_HOME", str(absolute))
+    assert intake_db.default_db_path() == absolute / "incedental/intake.sqlite3"
+
+
+def test_busy_timeout_is_retryable_after_lock_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = _private_db(tmp_path)
+    first = intake_db.open_intake_db(db)
+    with intake_db.write_transaction(first):
+        intake_db.initialize_schema(first)
+    first.execute("BEGIN IMMEDIATE")
+    monkeypatch.setattr(intake_db, "BUSY_TIMEOUT_SECONDS", 0.05)
+    second = intake_db.open_intake_db(db)
+    with (
+        pytest.raises(intake_db.IntakeDatabaseError, match="database_busy"),
+        intake_db.write_transaction(second),
+    ):
+        pass
+    first.execute("ROLLBACK")
+    with intake_db.write_transaction(second):
+        second.execute("SELECT 1")
+    first.close()
+    second.close()
+
+
+def test_killed_uncommitted_writer_leaves_no_partial_rows(tmp_path: Path) -> None:
+    db = _private_db(tmp_path)
+    connection = intake_db.open_intake_db(db)
+    with intake_db.write_transaction(connection):
+        intake_db.initialize_schema(connection)
+    connection.close()
+    script = (
+        "import os, sqlite3, sys; "
+        "c=sqlite3.connect(sys.argv[1], autocommit=True); c.execute('PRAGMA foreign_keys=ON'); "
+        "c.execute('BEGIN IMMEDIATE'); "
+        'c.execute("INSERT INTO issues VALUES '
+        "('partial','x',NULL,'op','c','d',NULL,NULL,NULL,'now')\"); "
+        "os._exit(23)"
+    )
+    result = subprocess.run([sys.executable, "-c", script, str(db)], check=False, timeout=10)
+    assert result.returncode == 23
+    reopened = intake_db.open_intake_db(db)
+    assert reopened.execute("SELECT count(*) FROM issues").fetchone() == (0,)
+    reopened.close()
