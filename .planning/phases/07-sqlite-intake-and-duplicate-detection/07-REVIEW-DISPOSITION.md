@@ -3,6 +3,18 @@ phase: 07
 review: 07-REVIEW.md
 titles: json
 findings:
+  - id: CR-03
+    severity: critical
+    disposition: open
+    title: "Equivalent link rows let contradictory evidence attach to an issue"
+  - id: WR-04
+    severity: warning
+    disposition: open
+    title: "Malformed repository URLs escape the JSON result contract"
+  - id: WR-05
+    severity: warning
+    disposition: open
+    title: "Linux path expectations fail on macOS"
   - id: CR-01
     severity: critical
     disposition: fixed
@@ -23,20 +35,23 @@ findings:
     severity: warning
     disposition: fixed
     title: "The stale-read negative control does not exercise the production race"
-open: 0
-total: 5
-recorded: 2026-12-13T16:23:30.717Z
+open: 3
+total: 8
+recorded: 2026-12-13T17:30:32.835Z
 ---
 
 # Phase 07: Code Review Disposition
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
-| CR-01 | critical | fixed | 07-REVIEW-FIX.md |
-| CR-02 | critical | fixed | 07-REVIEW-FIX.md |
-| WR-01 | warning | fixed | 07-REVIEW-FIX.md |
-| WR-02 | warning | fixed | 07-REVIEW-FIX.md |
-| WR-03 | warning | fixed | 07-REVIEW-FIX.md |
+| CR-03 | critical | open | - |
+| WR-04 | warning | open | - |
+| WR-05 | warning | open | - |
+| CR-01 | critical | fixed | 07-REVIEW-FIX.md (not in the current review) |
+| CR-02 | critical | fixed | 07-REVIEW-FIX.md (not in the current review) |
+| WR-01 | warning | fixed | 07-REVIEW-FIX.md (not in the current review) |
+| WR-02 | warning | fixed | 07-REVIEW-FIX.md (not in the current review) |
+| WR-03 | warning | fixed | 07-REVIEW-FIX.md (not in the current review) |
 
 Dispositions: `open` (recorded, not yet triaged), `fixed`, `skipped`, `deferred`.
 Set `deferred` by hand and put the reason in the Source cell; both are preserved. A `|` in the reason is kept as prose and escaped on the next run.
