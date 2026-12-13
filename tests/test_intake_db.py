@@ -1,5 +1,6 @@
 """Private SQLite schema migration, recovery, and path-safety controls."""
 
+import json
 import os
 import sqlite3
 import stat
@@ -117,7 +118,7 @@ def test_v1_store_upgrades_atomically_preserving_rows_and_receipt(tmp_path: Path
 
     connection = intake_db.open_intake_db(db)
 
-    assert intake_db.SCHEMA_VERSION == 2
+    assert intake_db.DATABASE_SCHEMA_VERSION == 2
     assert connection.execute("PRAGMA user_version").fetchone() == (2,)
     assert connection.execute("SELECT issue_id FROM issues").fetchone() == ("issue-1",)
     assert connection.execute(
@@ -325,3 +326,164 @@ def test_killed_uncommitted_writer_leaves_no_partial_rows(tmp_path: Path) -> Non
     reopened = intake_db.open_intake_db(db)
     assert reopened.execute("SELECT count(*) FROM issues").fetchone() == (0,)
     reopened.close()
+
+
+def _concurrent_payload(key: str, evidence: str) -> dict[str, object]:
+    return {
+        "submission_key": key,
+        "target": {"name": "race-lib", "ecosystem": "python"},
+        "title": "Concurrent failure",
+        "observed_behavior": evidence,
+        "operation": "parse",
+        "diagnostic": {"component": "decoder", "condition": "missing field"},
+        "dependency_version": "1.0",
+    }
+
+
+def test_fresh_key_processes_serialize_matching_and_preserve_evidence(tmp_path: Path) -> None:
+    db = tmp_path / "race" / "intake.sqlite3"
+    environment = {**os.environ, "PYTHONPATH": str(SOURCE_ROOT), "PATH": ""}
+    command = [sys.executable, "-m", "incedental", "log", "--db", str(db)]
+    payloads = [
+        _concurrent_payload("race-one", "private evidence one"),
+        _concurrent_payload("race-two", "private evidence two"),
+    ]
+    workers = [
+        subprocess.Popen(
+            command,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=environment,
+            cwd=tmp_path,
+        )
+        for _ in payloads
+    ]
+    for worker, payload in zip(workers, payloads, strict=True):
+        assert worker.stdin is not None
+        worker.stdin.write(json.dumps(payload).encode())
+        worker.stdin.close()
+        worker.stdin = None
+    results = [worker.communicate(timeout=20) for worker in workers]
+    for worker, (_, stderr) in zip(workers, results, strict=True):
+        assert worker.returncode == 0, stderr.decode("utf-8", "replace")
+    receipts = [json.loads(stdout) for stdout, _ in results]
+    assert {receipt["status"] for receipt in receipts} == {"created", "recurrence"}
+    assert len({receipt["issue_id"] for receipt in receipts}) == 1
+
+    with sqlite3.connect(db) as connection:
+        assert connection.execute("SELECT count(*) FROM issues").fetchone() == (1,)
+        assert connection.execute("SELECT count(*) FROM observations").fetchone() == (2,)
+        assert connection.execute(
+            "SELECT observed_behavior FROM observations ORDER BY observed_behavior"
+        ).fetchall() == [("private evidence one",), ("private evidence two",)]
+
+    for payload, (expected, _) in zip(payloads, results, strict=True):
+        replay = subprocess.run(
+            command,
+            input=json.dumps(payload).encode(),
+            capture_output=True,
+            check=False,
+            timeout=20,
+            env=environment,
+            cwd=tmp_path,
+        )
+        assert replay.returncode == 0
+        assert replay.stdout == expected
+
+
+def test_stale_read_control_would_create_duplicate_canonical_issues(tmp_path: Path) -> None:
+    """Prove the production race assertion detects candidate reads outside the lock."""
+    db = _private_db(tmp_path)
+    connection = intake_db.open_intake_db(db)
+    with intake_db.write_transaction(connection):
+        intake_db.initialize_schema(connection)
+    stale_counts = [
+        connection.execute("SELECT count(*) FROM issues").fetchone()[0] for _ in range(2)
+    ]
+    assert stale_counts == [0, 0]
+    for issue_id in ("stale-one", "stale-two"):
+        with intake_db.write_transaction(connection):
+            connection.execute(
+                "INSERT INTO issues VALUES (?, 'race-lib', 'python', 'parse', "
+                "'decoder', 'missing field', NULL, '1.0', NULL, 'now')",
+                (issue_id,),
+            )
+    assert connection.execute("SELECT count(*) FROM issues").fetchone() == (2,)
+    connection.close()
+
+
+@pytest.mark.parametrize("xdg_value", [None, "", "relative-data"])
+def test_cli_default_location_falls_back_to_isolated_home(
+    tmp_path: Path, xdg_value: str | None
+) -> None:
+    home = tmp_path / "home"
+    cwd = tmp_path / "cwd"
+    home.mkdir()
+    cwd.mkdir()
+    environment = {
+        **os.environ,
+        "PYTHONPATH": str(SOURCE_ROOT),
+        "HOME": str(home),
+        "PATH": "",
+    }
+    if xdg_value is None:
+        environment.pop("XDG_DATA_HOME", None)
+    else:
+        environment["XDG_DATA_HOME"] = xdg_value
+    result = subprocess.run(
+        [sys.executable, "-m", "incedental", "log"],
+        input=json.dumps(_concurrent_payload(f"location-{xdg_value}", "evidence")).encode(),
+        capture_output=True,
+        check=False,
+        timeout=20,
+        env=environment,
+        cwd=cwd,
+    )
+    assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
+    assert (home / ".local/share/incedental/intake.sqlite3").is_file()
+    assert not (cwd / "relative-data").exists()
+
+
+def test_cli_absolute_xdg_and_override_create_only_selected_database(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    cwd = tmp_path / "cwd"
+    xdg = tmp_path / "xdg"
+    override = tmp_path / "override" / "intake.sqlite3"
+    home.mkdir()
+    cwd.mkdir()
+    environment = {
+        **os.environ,
+        "PYTHONPATH": str(SOURCE_ROOT),
+        "HOME": str(home),
+        "XDG_DATA_HOME": str(xdg),
+        "PATH": "",
+    }
+    default_result = subprocess.run(
+        [sys.executable, "-m", "incedental", "log"],
+        input=json.dumps(_concurrent_payload("absolute-xdg", "evidence")).encode(),
+        capture_output=True,
+        check=False,
+        timeout=20,
+        env=environment,
+        cwd=cwd,
+    )
+    assert default_result.returncode == 0
+    xdg_db = xdg / "incedental/intake.sqlite3"
+    assert xdg_db.is_file()
+    xdg_db.unlink()
+    xdg_db.parent.rmdir()
+
+    override_result = subprocess.run(
+        [sys.executable, "-m", "incedental", "log", "--db", str(override)],
+        input=json.dumps(_concurrent_payload("override", "evidence")).encode(),
+        capture_output=True,
+        check=False,
+        timeout=20,
+        env=environment,
+        cwd=cwd,
+    )
+    assert override_result.returncode == 0
+    assert override.is_file()
+    assert not xdg_db.exists()
+    assert not (home / ".local/share/incedental/intake.sqlite3").exists()

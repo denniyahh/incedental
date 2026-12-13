@@ -7,7 +7,9 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from incedental.intake_db import APPLICATION_ID, SCHEMA_VERSION
+from incedental.intake_db import APPLICATION_ID, DATABASE_SCHEMA_VERSION
+
+RECEIPT_SCHEMA_VERSION = 1
 
 
 class IntakeStoreError(Exception):
@@ -32,7 +34,7 @@ class IntakeReceipt:
 
     def as_dict(self) -> dict[str, object]:
         result: dict[str, object] = {
-            "schema_version": SCHEMA_VERSION,
+            "schema_version": RECEIPT_SCHEMA_VERSION,
             "observation_id": self.observation_id,
             "status": self.status,
         }
@@ -85,21 +87,22 @@ def inspect_submission(
     connection: sqlite3.Connection, submission_key: str
 ) -> tuple[str, bytes] | None:
     """Inspect one existing supported store in a short read-only snapshot."""
-    application_id = int(connection.execute("PRAGMA application_id").fetchone()[0])
-    version = int(connection.execute("PRAGMA user_version").fetchone()[0])
-    table_count = int(
-        connection.execute(
-            "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
-        ).fetchone()[0]
-    )
-    if application_id == 0 and version == 0 and table_count == 0:
-        return None
-    if application_id != APPLICATION_ID:
-        raise IntakeStoreError("foreign_database", field="database")
-    if version != SCHEMA_VERSION:
-        raise IntakeStoreError("unsupported_schema", field="database")
     connection.execute("BEGIN")
     try:
+        application_id = int(connection.execute("PRAGMA application_id").fetchone()[0])
+        version = int(connection.execute("PRAGMA user_version").fetchone()[0])
+        table_count = int(
+            connection.execute(
+                "SELECT count(*) FROM sqlite_schema "
+                "WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+            ).fetchone()[0]
+        )
+        if application_id == 0 and version == 0 and table_count == 0:
+            return None
+        if application_id != APPLICATION_ID:
+            raise IntakeStoreError("foreign_database", field="database")
+        if version != DATABASE_SCHEMA_VERSION:
+            raise IntakeStoreError("unsupported_schema", field="database")
         return lookup_submission(connection, submission_key)
     finally:
         connection.execute("COMMIT")
