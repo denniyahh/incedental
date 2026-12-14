@@ -86,7 +86,7 @@ def _observation(
     observation_id: str,
     *,
     issue_id: str | None,
-    target: str = "example-lib",
+    target: str | None = "example-lib",
     project_name: str = "demo",
     repository: str | None = "example/demo",
     receipt: bytes | None = None,
@@ -118,7 +118,7 @@ def _observation(
                     None,
                     "agent",
                     target,
-                    "python",
+                    "python" if target is not None else None,
                     project_name,
                     repository,
                     "abc123",
@@ -549,3 +549,68 @@ def test_brief_cli_json_and_quiet_human(tmp_path: Path, capsys: pytest.CaptureFi
         "items": [],
         "has_more": False,
     }
+
+
+@pytest.mark.parametrize("entry", ["list", "search", "json", "human"])
+def test_issue40_unknown_observation_is_visible(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], entry: str
+) -> None:
+    db = _private_db(tmp_path)
+    _initialize(db)
+    observation_id = "observation-unknown"
+    _observation(db, observation_id, issue_id=None, target=None)
+
+    if entry == "list":
+        document = lookup.list_records(db, resource="observations").as_dict()
+        [record] = cast(list[dict[str, object]], document["records"])
+    elif entry == "search":
+        document = lookup.search_records(db, query=observation_id).as_dict()
+        [record] = cast(list[dict[str, object]], document["records"])
+    else:
+        assert main(["show", observation_id, "--db", str(db), "--format", entry]) == 0
+        output = capsys.readouterr()
+        assert output.err == ""
+        record = json.loads(output.out)
+        if entry == "json":
+            record = record["record"]
+    assert record["observation_id"] == observation_id
+    assert record["target"] is None
+    filtered = lookup.list_records(db, resource="observations", target="unknown").as_dict()
+    assert filtered["records"] == []
+
+
+def test_issue40_target_filter_respects_ecosystem(tmp_path: Path) -> None:
+    db = _private_db(tmp_path)
+    _initialize(db)
+    _issue(db, "issue-python", target="foo-bar")
+    _issue(db, "issue-cargo", target="foo_bar", ecosystem="cargo")
+    _issue(db, "issue-cargo-other", target="foo-bar", ecosystem="cargo")
+    _observation(db, "observation-python", target="foo-bar", issue_id="issue-python")
+
+    listed = lookup.list_records(db, resource="issues", target="FOO_bar").as_dict()
+    assert [record["issue_id"] for record in cast(list[dict[str, object]], listed["records"])] == [
+        "issue-cargo",
+        "issue-python",
+    ]
+    searched = lookup.search_records(db, query="foo", target="foo.bar").as_dict()
+    assert [record["type"] for record in cast(list[dict[str, object]], searched["records"])] == [
+        "issue",
+        "observation",
+    ]
+
+
+def test_issue40_exact_search_limit_requires_eligible_continuation(tmp_path: Path) -> None:
+    db = _private_db(tmp_path)
+    _initialize(db)
+    _issue(db, "issue-one")
+    _observation(db, "observation-unrelated", issue_id=None, target="another-lib")
+
+    def search() -> dict[str, object]:
+        return lookup.search_records(db, query="example-lib", limit=1).as_dict()
+
+    page = search()
+    assert page["has_more"] is False
+    _observation(db, "observation-match", issue_id="issue-one")
+    next_page = search()
+    assert next_page["records"] == page["records"]
+    assert next_page["has_more"] is True

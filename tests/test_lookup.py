@@ -221,7 +221,8 @@ def test_check_candidates_withhold_issue_guidance(
     for forbidden in ("workaround", "rationale", "excerpt", "suppression", "next_action"):
         assert forbidden not in serialized
     assert all(
-        set(candidate) <= {"issue_id", "reason_codes", "matched", "missing", "coordinates"}
+        set(candidate)
+        <= {"issue_id", "reason_codes", "matched", "mismatched", "missing", "coordinates"}
         for candidate in candidates
     )
 
@@ -1200,3 +1201,110 @@ def test_brief_respects_revision_and_live_bindings(tmp_path: Path) -> None:
     finally:
         connection.close()
     assert _brief(tmp_path, db, request("99.0", "rev-one"))["items"] == []
+
+
+def test_issue40_cache_bounds_relevant_issue_ids(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = _private_db(tmp_path)
+    _seed_issue(db, "issue-exact")
+    for index in range(33):
+        observation_id = f"observation-{index:02}"
+        _seed_issue(db, f"issue-{index:02}", target="other-lib")
+        _seed_observation(
+            db,
+            observation_id,
+            project_name="demo",
+            project_repository=None,
+            dependency_version="1.2.3",
+        )
+    connection = open_intake_db(db)
+    try:
+        with write_transaction(connection):
+            connection.execute(
+                "UPDATE observations SET caller_json = ?",
+                (json.dumps(_request(target={"name": "other-lib", "ecosystem": "python"})),),
+            )
+            connection.executemany(
+                "INSERT INTO match_candidates VALUES (?, ?, 1, 'partial_fingerprint')",
+                [(f"observation-{i:02}", f"issue-{i:02}") for i in range(32)],
+            )
+        for count in (32, 33):
+            if count == 33:
+                with write_transaction(connection):
+                    connection.execute(
+                        "INSERT INTO match_candidates VALUES "
+                        "('observation-32', 'issue-32', 1, 'partial_fingerprint')"
+                    )
+            code, result, _ = _run_check(tmp_path, capsys, db, _request())
+            assert code == 0 and isinstance(result, dict)
+            assert result["status"] == "match", count
+            assert result["issue_id"] == "issue-exact"
+
+        with write_transaction(connection):
+            connection.execute(
+                "UPDATE observations SET caller_json = ?",
+                (json.dumps(_request(target={"name": "Example_Lib", "ecosystem": "PYTHON"})),),
+            )
+        _, result, _ = _run_check(tmp_path, capsys, db, _request())
+        assert isinstance(result, dict) and result["status"] == "candidates"
+        assert result["has_more"] is True
+        assert any(
+            "cached_evidence" in candidate["reason_codes"]
+            for candidate in cast(list[dict[str, list[str]]], result["candidates"])
+        )
+    finally:
+        connection.close()
+
+
+def test_issue40_reference_bounds_canonical_repository(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = _private_db(tmp_path)
+    _seed_issue(db, "issue-exact", link=("https://github.com/Owner/Repo.git", 9))
+    request = _request(issue_ref={"repository": "owner/repo", "number": 9})
+    _, result, _ = _run_check(tmp_path, capsys, db, request)
+    assert isinstance(result, dict) and result["status"] == "match"
+    for index in range(33):
+        _seed_issue(db, f"issue-{index:02}", target="other-lib", link=("foreign/repo", 9))
+    _, result, _ = _run_check(tmp_path, capsys, db, request)
+    assert isinstance(result, dict) and result["status"] == "match"
+    assert result["issue_id"] == "issue-exact"
+
+    connection = open_intake_db(db)
+    try:
+        with write_transaction(connection):
+            connection.execute(
+                "UPDATE issue_links SET repository = 'Owner/Repo' WHERE repository = 'foreign/repo'"
+            )
+    finally:
+        connection.close()
+    _, result, _ = _run_check(tmp_path, capsys, db, request)
+    assert isinstance(result, dict) and result["status"] == "candidates"
+    assert result["has_more"] is True
+    assert result["candidates"]
+
+
+def test_issue40_candidate_coordinates_compare_values(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = _private_db(tmp_path)
+    _seed_issue(db, "issue-exact")
+    request = _request(
+        target={"name": "Example_Lib", "ecosystem": "PYTHON"},
+        operation=" install ",
+        dependency_version="2.0",
+        dependency_revision="new-revision",
+    )
+    _, result, _ = _run_check(tmp_path, capsys, db, request)
+    assert isinstance(result, dict) and result["status"] == "candidates"
+    [candidate] = cast(list[dict[str, object]], result["candidates"])
+    assert candidate["matched"] == [
+        "target",
+        "operation",
+        "diagnostic.component",
+        "diagnostic.condition",
+    ]
+    assert candidate["mismatched"] == ["dependency_version"]
+    assert candidate["missing"] == ["dependency_revision"]
+    assert candidate["coordinates"] == {"dependency_version": "1.2.3"}

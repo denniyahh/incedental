@@ -301,71 +301,65 @@ def _pending_reason(observation: Mapping[str, object]) -> str | None:
     return None
 
 
+_ISSUE_COLUMNS = (
+    "issue_id",
+    "target_name",
+    "target_ecosystem",
+    "operation",
+    "diagnostic_component",
+    "diagnostic_condition",
+    "diagnostic_code",
+    "dependency_version",
+    "dependency_revision",
+)
+_ISSUE_SELECT = (
+    "SELECT issue_id, target_name, target_ecosystem, operation, "
+    "diagnostic_component, diagnostic_condition, diagnostic_code, "
+    "dependency_version, dependency_revision FROM issues"
+)
+
+
 def _issue_rows(
     connection: sqlite3.Connection,
     observation: Mapping[str, object] | None = None,
     *,
     candidate_limit: int | None = None,
 ) -> tuple[dict[str, dict[str, object]], bool]:
-    columns = (
-        "issue_id",
-        "target_name",
-        "target_ecosystem",
-        "operation",
-        "diagnostic_component",
-        "diagnostic_condition",
-        "diagnostic_code",
-        "dependency_version",
-        "dependency_revision",
-    )
-    target_name: str | None = None
-    target_ecosystem: str | None = None
+    sql = _ISSUE_SELECT
+    params: list[object] = []
     if observation is not None:
         target = _mapping(observation.get("target"))
-        target_name, target_ecosystem = normalize_target(
-            target.get("name"), target.get("ecosystem")
-        )
-    select = (
-        "SELECT issue_id, target_name, target_ecosystem, operation, "
-        "diagnostic_component, diagnostic_condition, diagnostic_code, "
-        "dependency_version, dependency_revision FROM issues"
-    )
-    if target_name is not None and target_ecosystem is not None:
-        if candidate_limit is None:
-            rows = connection.execute(
-                select + " WHERE target_name = ? AND target_ecosystem = ? ORDER BY issue_id",
-                (target_name, target_ecosystem),
-            ).fetchall()
-        else:
-            rows = connection.execute(
-                select
-                + " WHERE target_name = ? AND target_ecosystem = ? ORDER BY issue_id LIMIT ?",
-                (target_name, target_ecosystem, candidate_limit + 1),
-            ).fetchall()
-    elif target_name is not None:
-        if candidate_limit is None:
-            rows = connection.execute(
-                select + " WHERE target_name = ? ORDER BY issue_id",
-                (target_name,),
-            ).fetchall()
-        else:
-            rows = connection.execute(
-                select + " WHERE target_name = ? ORDER BY issue_id LIMIT ?",
-                (target_name, candidate_limit + 1),
-            ).fetchall()
-    elif candidate_limit is None:
-        rows = connection.execute(select + " ORDER BY issue_id").fetchall()
-    else:
-        rows = connection.execute(
-            select + " ORDER BY issue_id LIMIT ?", (candidate_limit + 1,)
-        ).fetchall()
-    has_more = candidate_limit is not None and len(rows) > candidate_limit
+        name, ecosystem = normalize_target(target.get("name"), target.get("ecosystem"))
+        if name is not None:
+            sql += " WHERE target_name = ?"
+            params.append(name)
+            if ecosystem is not None:
+                sql += " AND target_ecosystem = ?"
+                params.append(ecosystem)
+    sql += " ORDER BY issue_id"
     if candidate_limit is not None:
-        rows = rows[:candidate_limit]
+        sql += " LIMIT ?"
+        params.append(candidate_limit + 1)
+    rows = connection.execute(sql, params).fetchall()
     return (
-        {str(row[0]): dict(zip(columns, row, strict=True)) for row in rows},
-        has_more,
+        {
+            str(row[0]): dict(zip(_ISSUE_COLUMNS, row, strict=True))
+            for row in rows[:candidate_limit]
+        },
+        candidate_limit is not None and len(rows) > candidate_limit,
     )
+
+
+def _load_missing_issues(
+    connection: sqlite3.Connection,
+    issues: dict[str, dict[str, object]],
+    issue_ids: set[str],
+) -> None:
+    # Bounded cache and reference evidence can point outside the direct target query.
+    for issue_id in sorted(issue_ids - issues.keys()):
+        row = connection.execute(_ISSUE_SELECT + " WHERE issue_id = ?", (issue_id,)).fetchone()
+        if row is not None:
+            issues[issue_id] = dict(zip(_ISSUE_COLUMNS, row, strict=True))
 
 
 def _has_table(connection: sqlite3.Connection, table: str) -> bool:
@@ -436,48 +430,31 @@ def _candidate(
     )
 
 
-def _reference_candidates(
+def _reference_candidate_ids(
     connection: sqlite3.Connection,
     observation: Mapping[str, object],
-    issues: Mapping[str, Mapping[str, object]],
     *,
     candidate_limit: int | None,
-    applicability_predicate: Callable[..., bool],
-) -> tuple[IssueCandidate, ...]:
+) -> tuple[set[str], bool]:
     reference = _mapping(observation.get("issue_ref"))
     repository = normalize_repository(reference.get("repository"))
     number = reference.get("number")
-    if repository is None or type(number) is not int:
-        return ()
-    if not _has_table(connection, "issue_links"):
-        return ()
-    if candidate_limit is None:
-        link_rows = connection.execute(
-            "SELECT issue_id, repository FROM issue_links WHERE issue_number = ? ORDER BY issue_id",
-            (number,),
-        )
-    else:
-        link_rows = connection.execute(
-            "SELECT issue_id, repository FROM issue_links WHERE issue_number = ? "
-            "ORDER BY issue_id LIMIT ?",
-            (number, candidate_limit + 1),
-        )
-    linked_ids = {
-        issue_id
-        for issue_id, stored_repository in link_rows
-        if normalize_repository(stored_repository) == repository
-    }
-    return tuple(
-        _candidate(
-            connection,
-            observation,
-            issues[issue_id],
-            reasons=("reference_match",),
-            referenced=True,
-            applicability_predicate=applicability_predicate,
-        )
-        for issue_id in sorted(linked_ids)
-        if issue_id in issues
+    if repository is None or type(number) is not int or not _has_table(connection, "issue_links"):
+        return set(), False
+
+    connection.create_function("canonical_repository", 1, normalize_repository, deterministic=True)
+    sql = (
+        "SELECT DISTINCT l.issue_id FROM issue_links l JOIN issues i ON i.issue_id = l.issue_id "
+        "WHERE l.issue_number = ? AND canonical_repository(l.repository) = ? ORDER BY l.issue_id"
+    )
+    params: list[object] = [number, repository]
+    if candidate_limit is not None:
+        sql += " LIMIT ?"
+        params.append(candidate_limit + 1)
+    rows = connection.execute(sql, params).fetchall()
+    return (
+        {str(row[0]) for row in rows[:candidate_limit]},
+        candidate_limit is not None and len(rows) > candidate_limit,
     )
 
 
@@ -487,35 +464,16 @@ def _cached_candidate_ids(
     *,
     candidate_limit: int | None,
 ) -> tuple[set[str], bool]:
-    result: set[str] = set()
-    if candidate_limit is None:
-        rows = connection.execute(
-            "SELECT mc.issue_id, o.caller_json FROM match_candidates mc "
-            "JOIN observations o ON o.observation_id = mc.observation_id "
-            "JOIN issues i ON i.issue_id = mc.issue_id "
-            "ORDER BY mc.issue_id, o.observation_id"
-        ).fetchall()
-    else:
-        rows = connection.execute(
-            "SELECT mc.issue_id, o.caller_json FROM match_candidates mc "
-            "JOIN observations o ON o.observation_id = mc.observation_id "
-            "JOIN issues i ON i.issue_id = mc.issue_id "
-            "ORDER BY mc.issue_id, o.observation_id LIMIT ?",
-            (candidate_limit + 1,),
-        ).fetchall()
-    has_more = candidate_limit is not None and len(rows) > candidate_limit
-    if candidate_limit is not None:
-        rows = rows[:candidate_limit]
-    for issue_id, caller_json in rows:
+    def relevant(caller_json: object) -> bool:
         try:
             historical = json.loads(str(caller_json))
-        except json.JSONDecodeError, TypeError, ValueError:
-            continue
+        except json.JSONDecodeError, TypeError, ValueError, RecursionError:
+            return False
         if not isinstance(historical, Mapping):
-            continue
+            return False
         historical_target = _mapping(historical.get("target"))
         historical_diagnostic = _mapping(historical.get("diagnostic"))
-        evidence_issue: dict[str, object] = {
+        evidence_issue = {
             "target_name": historical_target.get("name"),
             "target_ecosystem": historical_target.get("ecosystem"),
             "operation": historical.get("operation"),
@@ -523,10 +481,30 @@ def _cached_candidate_ids(
             "diagnostic_condition": historical_diagnostic.get("condition"),
             "diagnostic_code": historical_diagnostic.get("code"),
         }
-        strong, plausible = technical_match(observation, evidence_issue)
-        if strong or plausible:
-            result.add(str(issue_id))
-    return result, has_more
+        _, plausible = technical_match(observation, evidence_issue)
+        return plausible
+
+    connection.create_function("relevant_cached_evidence", 1, relevant, deterministic=True)
+    # Count distinct eligible issues. Multiple historical observations of one issue
+    # add corroboration without consuming the candidate budget.
+    sql = (
+        "SELECT DISTINCT mc.issue_id FROM match_candidates mc "
+        "JOIN observations o ON o.observation_id = mc.observation_id "
+        "JOIN issues i ON i.issue_id = mc.issue_id "
+        "WHERE relevant_cached_evidence(o.caller_json) ORDER BY mc.issue_id"
+    )
+    params: tuple[int, ...] = ()
+    if candidate_limit is not None:
+        sql += " LIMIT ?"
+        params = (candidate_limit + 1,)
+    try:
+        rows = connection.execute(sql, params).fetchall()
+    finally:
+        connection.create_function("relevant_cached_evidence", 1, None)
+    return (
+        {str(row[0]) for row in rows[:candidate_limit]},
+        candidate_limit is not None and len(rows) > candidate_limit,
+    )
 
 
 def _fingerprint_candidates(
@@ -651,19 +629,28 @@ def select_match(
         candidate_limit=candidate_limit,
     )
     reference_supplied = observation.get("issue_ref") is not None
-    reference_candidates = _reference_candidates(
-        connection,
-        observation,
-        issues,
-        candidate_limit=candidate_limit,
-        applicability_predicate=applicability_predicate,
+    reference_ids, reference_overflow = _reference_candidate_ids(
+        connection, observation, candidate_limit=candidate_limit
     )
+    _load_missing_issues(connection, issues, cached_ids)
     fingerprint_candidates = _fingerprint_candidates(
         connection,
         observation,
         issues,
         cached_ids,
         applicability_predicate=applicability_predicate,
+    )
+    _load_missing_issues(connection, issues, reference_ids)
+    reference_candidates = tuple(
+        _candidate(
+            connection,
+            observation,
+            issues[issue_id],
+            reasons=("reference_match",),
+            referenced=True,
+            applicability_predicate=applicability_predicate,
+        )
+        for issue_id in sorted(reference_ids)
     )
     base_pending_reason = _pending_reason(observation)
     if base_pending_reason is None:
@@ -681,7 +668,7 @@ def select_match(
         complete_evidence=complete_distinct_evidence(observation),
         incomplete_reason=base_pending_reason,
     )
-    has_more = issue_overflow or cached_overflow
+    has_more = issue_overflow or cached_overflow or reference_overflow
     if has_more:
         decision = MatchDecision(None, "incomplete_evidence", decision.candidates)
     return MatchSelection(decision=decision, issues=issues, has_more=has_more)
