@@ -19,7 +19,12 @@ from incedental.intake_db import (
     open_existing_intake_db,
     write_transaction,
 )
-from incedental.intake_match import normalize_target, scope_applies, technical_match
+from incedental.intake_match import (
+    normalize_coordinate,
+    normalize_target,
+    scope_applies,
+    technical_match,
+)
 from incedental.models import ExitCode
 from incedental.pii import ScanError, ScanSubject, scan_strings
 
@@ -1055,8 +1060,8 @@ def _fixed_event_relevant(
     if event.disposition != "fixed" or not any(scope.live for scope in event.scopes):
         return False
     return (
-        supplied_version is None
-        or supplied_version == event.fixed_version
+        (supplied_version is None and supplied_revision is None)
+        or (supplied_version is not None and supplied_version == event.fixed_version)
         or (supplied_revision is not None and supplied_revision == event.fixed_revision)
     )
 
@@ -1124,25 +1129,32 @@ def evaluate_decision_policy(
     ordered = tuple(events)
     if not ordered:
         return PolicyResult("none", False, False, "no_sourced_history", timeline=())
-    applicable = {
-        event.decision_id: bool(
-            event.authoritative
-            and event.disposition != "unclear"
-            and (
-                _event_scope_applies(event, supplied_version, supplied_revision)
-                or _fixed_event_relevant(event, supplied_version, supplied_revision)
-            )
-        )
+    scoped = {
+        event.decision_id
         for event in ordered
+        if event.authoritative and _event_scope_applies(event, supplied_version, supplied_revision)
     }
-    retired: set[str] = set()
-    for event in ordered:
-        if applicable[event.decision_id] and event.change_kind in CHANGE_KINDS:
-            retired.update(event.prior_decision_ids)
+    retired = {
+        prior_id
+        for event in ordered
+        if event.decision_id in scoped and event.change_kind in CHANGE_KINDS
+        for prior_id in event.prior_decision_ids
+    }
     active = [
         event
         for event in ordered
-        if applicable[event.decision_id] and event.decision_id not in retired
+        if event.decision_id not in retired
+        and (
+            (
+                event.decision_id in scoped
+                and (event.disposition != "unclear" or event.change_kind == "resubmission_invited")
+            )
+            or (
+                event.authoritative
+                and event.change_kind != "resubmission_invited"
+                and _fixed_event_relevant(event, supplied_version, supplied_revision)
+            )
+        )
     ]
     active_ids = {event.decision_id for event in active}
     timeline = tuple(
@@ -1341,18 +1353,19 @@ def classify_material_change(
     *,
     new_sourced_guidance: bool = False,
     possible_regression: bool = False,
+    covered_by_prior_decision: bool = False,
 ) -> MaterialChange:
     """Classify only structured applicability, technical, and sourced changes."""
     reasons: list[str] = []
     prior_coordinates = (
-        prior_evidence.get("dependency_version"),
-        prior_evidence.get("dependency_revision"),
+        normalize_coordinate(prior_evidence.get("dependency_version")),
+        normalize_coordinate(prior_evidence.get("dependency_revision")),
     )
     submitted_coordinates = (
-        submitted_evidence.get("dependency_version"),
-        submitted_evidence.get("dependency_revision"),
+        normalize_coordinate(submitted_evidence.get("dependency_version")),
+        normalize_coordinate(submitted_evidence.get("dependency_revision")),
     )
-    if prior_coordinates != submitted_coordinates:
+    if prior_coordinates != submitted_coordinates and not covered_by_prior_decision:
         reasons.append("applicability_changed")
     if possible_regression:
         reasons.append("possible_regression")
