@@ -94,6 +94,105 @@ def _error(result: subprocess.CompletedProcess[bytes]) -> dict[str, object]:
     return cast(dict[str, object], parsed)
 
 
+def test_public_log_decision_check_recurrence_without_scope_fixtures(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "public-flow" / "intake.sqlite3"
+    original_payload = _payload("public-original")
+    original = _run_log(db, payload=original_payload)
+    assert original.returncode == 0 and original.stderr == b""
+    issue_id = str(json.loads(original.stdout)["issue_id"])
+
+    decision = {
+        "issue_id": issue_id,
+        "source_ref": "https://github.com/example/project/issues/41#issuecomment-900",
+        "decision_date": "2026-12-14",
+        "disposition": "intended_behavior",
+        "rationale": "The maintainer confirmed the parser contract.",
+        "attribution": "maintainer_statement",
+        "maintainer_attested": True,
+        "use_issue_coordinates": True,
+        "guidance": {
+            "text": "Keep the stable parser configuration.",
+            "use_issue_coordinates": True,
+        },
+    }
+    decision_path = tmp_path / "decision.json"
+    decision_path.write_text(json.dumps(decision), encoding="utf-8")
+    recorded = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "incedental",
+            "record-decision",
+            "--db",
+            str(db),
+            "--input",
+            str(decision_path),
+            "--format",
+            "json",
+        ],
+        capture_output=True,
+        check=False,
+        timeout=30,
+        cwd=tmp_path,
+        env=_environment(),
+    )
+    assert recorded.returncode == 0 and recorded.stderr == b""
+
+    check_path = tmp_path / "check.json"
+    check_path.write_text(
+        json.dumps(
+            {
+                "target": original_payload["target"],
+                "operation": original_payload["operation"],
+                "diagnostic": {
+                    "component": cast(dict[str, object], original_payload["diagnostic"])[
+                        "component"
+                    ],
+                    "condition": cast(dict[str, object], original_payload["diagnostic"])[
+                        "condition"
+                    ],
+                    "code": cast(dict[str, object], original_payload["diagnostic"])["code"],
+                },
+                "dependency_version": original_payload["dependency_version"],
+                "dependency_revision": original_payload["dependency_revision"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    checked = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "incedental",
+            "check",
+            "--db",
+            str(db),
+            "--input",
+            str(check_path),
+            "--format",
+            "json",
+        ],
+        capture_output=True,
+        check=False,
+        timeout=30,
+        cwd=tmp_path,
+        env=_environment(),
+    )
+    assert checked.returncode == 0 and checked.stderr == b""
+    assert json.loads(checked.stdout)["policy"]["suppress"] is True
+
+    recurrence_payload = _payload("public-recurrence")
+    recurrence = _run_log(db, payload=recurrence_payload)
+    assert recurrence.returncode == 0 and recurrence.stderr == b""
+    receipt = json.loads(recurrence.stdout)
+    assert receipt["schema_version"] == 2
+    assert receipt["status"] == "recurrence"
+    assert receipt["issue_id"] == issue_id
+    assert receipt["policy_snapshot"]["suppress"] is True
+
+
 def test_log_accepts_and_replays_observation(tmp_path: Path) -> None:
     db = tmp_path / "private" / "intake.sqlite3"
     payload = _payload()
