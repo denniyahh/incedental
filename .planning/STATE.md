@@ -5,16 +5,16 @@ milestone_name: Dependency Incident Management MVP
 current_phase: 08
 current_phase_name: Agent Lookup and Upstream Decision History
 status: executing
-stopped_at: Completed 08-03-PLAN.md
-last_updated: "2026-12-14T18:29:50.219Z"
+stopped_at: Completed 08-04-PLAN.md
+last_updated: "2026-12-14T18:45:56.641Z"
 last_activity: 2026-12-14
 last_activity_desc: Phase 08 execution started
-state_head: 2a0684972202c7f8fbc70084be96ebe140aeca25
+state_head: bd0da882734894a8bbf1fc51060be6efdfee5302
 progress:
   total_phases: 6
   completed_phases: 1
   total_plans: 11
-  completed_plans: 7
+  completed_plans: 8
   percent: 17
 ---
 
@@ -30,7 +30,7 @@ See: .planning/PROJECT.md (updated 2026-12-13)
 ## Current Position
 
 Phase: 08 (Agent Lookup and Upstream Decision History) — EXECUTING
-Plan: 4 of 7
+Plan: 5 of 7
 Status: Ready to execute
 Last activity: 2026-12-14 — Phase 08 execution started
 
@@ -84,6 +84,7 @@ Last activity: 2026-12-14 — Phase 08 execution started
 | Phase 08 P01 | 20 min | 1 tasks | 5 files |
 | Phase 08 P02 | 20min | 1 tasks | 6 files |
 | Phase 08 P03 | 12min | 1 tasks | 5 files |
+| Phase 08 P04 | 14min | 1 tasks | 4 files |
 
 ## Accumulated Context
 
@@ -146,6 +147,9 @@ Recent decisions affecting current work:
 - [Phase 08]: A scope constrains only recorded dimensions: exact recorded versions and revisions are required, safe extra coordinates are allowed, and unconstrained rows require explicit independence.
 - [Phase 08]: Explicit applicable change relationships retire only linked statements from the active policy while preserving the full timeline; compatible statements display the greatest append sequence.
 - [Phase 08]: Lookup uses the strict policy scope predicate before confirmation while Phase 07 intake retains version_applies until Plan 08-04 integrates policy receipts.
+- [Phase 08]: Schema 2 is emitted only for policy_snapshot or prior_decision receipts; unaffected schema-1 shapes and bytes remain unchanged.
+- [Phase 08]: Material reassessment requires complete structured corroboration plus authoritative prior policy; target, code, title, or prose alone cannot ground it.
+- [Phase 08]: Optional workaround content is omitted when screened; rejected required provenance yields a non-suppressing redacted snapshot.
 
 ### Pending Todos
 
@@ -179,8 +183,8 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-14T18:29:50.093Z
-Stopped at: Completed 08-03-PLAN.md
+Last session: 2026-12-14T18:45:56.197Z
+Stopped at: Completed 08-04-PLAN.md
 Resume file: None
 
 ## Operator Next Steps
