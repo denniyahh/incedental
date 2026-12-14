@@ -2,11 +2,12 @@
 
 import argparse
 import json
+import sqlite3
 import sys
 import unicodedata
 from collections.abc import Sequence
 from pathlib import Path
-from typing import NoReturn
+from typing import NoReturn, cast
 
 from incedental.cluster import cluster_output
 from incedental.config import Profile, ProfileError, ProfileReadError, load_profile
@@ -14,6 +15,14 @@ from incedental.execution_plan import load_approved_plan
 from incedental.executor import ExecutionError, execute_plan
 from incedental.github import GitHubError, find_mirrors, list_issues, parse_issue_numbers
 from incedental.intake import run_log
+from incedental.intake_db import IntakeDatabaseError
+from incedental.lookup import (
+    LookupError,
+    LookupResult,
+    check_issue,
+    read_lookup_request,
+    unavailable_result,
+)
 from incedental.models import ExitCode
 from incedental.parser import (
     MAX_LOG_BYTES,
@@ -70,6 +79,7 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", required=True)
     commands = {name: subparsers.add_parser(name, color=False) for name in SUBCOMMANDS}
     commands["log"] = subparsers.add_parser("log", color=False)
+    commands["check"] = subparsers.add_parser("check", color=False)
     commands["pii-check"].add_argument("file", metavar="FILE")
     commands["check-fork-mirrors"].add_argument("--upstream-numbers", required=True, metavar="CSV")
     commands["apply-status"].add_argument("--updates", required=True, metavar="PATH")
@@ -78,7 +88,70 @@ def build_parser() -> argparse.ArgumentParser:
     commands["execute"].add_argument("--write", action="store_true")
     commands["log"].add_argument("--input", metavar="FILE", default=None)
     commands["log"].add_argument("--db", metavar="PATH", default=None)
+    commands["check"].add_argument("--input", metavar="FILE", default=None)
+    commands["check"].add_argument("--db", metavar="PATH", default=None)
+    commands["check"].add_argument("--format", default="json")
     return parser
+
+
+def _optional_profile_patterns(config: str | None) -> tuple[str, ...]:
+    if config is None:
+        return ()
+    try:
+        return load_profile(Path(config)).pii_patterns
+    except ProfileReadError as error:
+        raise LookupError(
+            "profile_unavailable",
+            field="config",
+            exit_code=ExitCode.RUNTIME,
+        ) from error
+    except ProfileError as error:
+        raise LookupError("invalid_profile", field="config") from error
+
+
+def _render_lookup_human(result: LookupResult) -> str:
+    document = result.as_dict()
+    if result.status == "match":
+        return f"match: {_escaped(str(document['issue_id']))}; next action: inspect_issue\n"
+    if result.status == "candidates":
+        lines = [f"candidates: {len(result.candidates)}; has more: {str(result.has_more).lower()}"]
+        for candidate in result.candidates:
+            candidate_reasons = cast(list[object], candidate["reason_codes"])
+            lines.append(
+                f"- {_escaped(str(candidate['issue_id']))}: "
+                f"{','.join(_escaped(str(reason)) for reason in candidate_reasons)}"
+            )
+        return "\n".join(lines) + "\n"
+    if result.status == "unavailable":
+        return f"unavailable: {_escaped(str(document['reason_code']))}; continue local diagnosis\n"
+    return "no_match: no known issue matched the supplied evidence\n"
+
+
+def _run_check(
+    *,
+    input_path: str | None,
+    db_path: Path | None,
+    output_format: str,
+    profile_patterns: Sequence[str],
+) -> int:
+    try:
+        request = read_lookup_request(input_path)
+        result = check_issue(request, db_path, profile_patterns=profile_patterns)
+    except LookupError as error:
+        if error.exit_code == ExitCode.RUNTIME and error.code == "output_screening_failed":
+            result = LookupResult("unavailable", reason_code=error.code)
+        else:
+            sys.stderr.buffer.write(error.output())
+            return error.exit_code
+    except (IntakeDatabaseError, sqlite3.Error) as error:
+        result = unavailable_result(error)
+    if output_format == "human":
+        sys.stdout.write(_render_lookup_human(result))
+    else:
+        sys.stdout.write(
+            json.dumps(result.as_dict(), separators=(",", ":"), ensure_ascii=True) + "\n"
+        )
+    return ExitCode.RUNTIME if result.status == "unavailable" else ExitCode.OK
 
 
 def _report_profile_failure(config: str, error: ProfileError | ProfileReadError) -> int:
@@ -238,23 +311,39 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Run the CLI and return the process exit code."""
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "check":
+        if args.format not in {"json", "human"}:
+            format_error = LookupError("invalid_value", field="format", rule="json_or_human")
+            sys.stderr.buffer.write(format_error.output())
+            return format_error.exit_code
+        try:
+            lookup_patterns = _optional_profile_patterns(args.config)
+        except LookupError as lookup_error:
+            sys.stderr.buffer.write(lookup_error.output())
+            return lookup_error.exit_code
+        return _run_check(
+            input_path=args.input,
+            db_path=None if args.db is None else Path(args.db),
+            output_format=args.format,
+            profile_patterns=lookup_patterns,
+        )
     if args.command == "log":
-        patterns: tuple[str, ...] = ()
+        log_patterns: tuple[str, ...] = ()
         if args.config is not None:
             try:
-                patterns = load_profile(Path(args.config)).pii_patterns
+                log_patterns = load_profile(Path(args.config)).pii_patterns
             except ProfileReadError:
-                error = {"code": "profile_unavailable", "field": "config"}
-                sys.stderr.write(json.dumps(error, separators=(",", ":")) + "\n")
+                profile_failure = {"code": "profile_unavailable", "field": "config"}
+                sys.stderr.write(json.dumps(profile_failure, separators=(",", ":")) + "\n")
                 return ExitCode.RUNTIME
             except ProfileError:
-                error = {"code": "invalid_profile", "field": "config"}
-                sys.stderr.write(json.dumps(error, separators=(",", ":")) + "\n")
+                profile_failure = {"code": "invalid_profile", "field": "config"}
+                sys.stderr.write(json.dumps(profile_failure, separators=(",", ":")) + "\n")
                 return ExitCode.VALIDATION
         exit_code, stdout, stderr = run_log(
             input_path=args.input,
             db_path=None if args.db is None else Path(args.db),
-            profile_patterns=patterns,
+            profile_patterns=log_patterns,
         )
         sys.stdout.buffer.write(stdout)
         sys.stderr.buffer.write(stderr)

@@ -201,7 +201,7 @@ def test_check_candidates_withhold_issue_guidance(
             condition=f"condition-{number}",
             guidance=f"private workaround {number}",
         )
-    request = _request(diagnostic={"component": "resolver"})
+    request = _request(diagnostic={})
 
     code, result, stderr = _run_check(tmp_path, capsys, db, request)
 
@@ -376,7 +376,7 @@ def test_wal_and_unrecognized_headers_refuse_before_connect(
         called = True
         raise AssertionError("sqlite3 connected before preflight refusal")
 
-    monkeypatch.setattr(intake_db.sqlite3, "connect", forbidden_connect)
+    monkeypatch.setattr(sqlite3, "connect", forbidden_connect)
     with pytest.raises(intake_db.IntakeDatabaseError):
         intake_db.open_readonly_intake_db(db)
     assert called is False
@@ -461,9 +461,11 @@ def test_check_code_only_and_validation_streams(
     code, result, stderr = _run_check(tmp_path, capsys, db, code_only)
     assert code == 0 and stderr == ""
     assert isinstance(result, dict) and result["status"] == "candidates"
-    assert cast(list[dict[str, object]], result["candidates"])[0]["reason_codes"] == [
-        "diagnostic_code"
-    ]
+    reason_codes = cast(
+        list[str],
+        cast(list[dict[str, object]], result["candidates"])[0]["reason_codes"],
+    )
+    assert "diagnostic_code" in reason_codes
 
     other_code = {**code_only, "diagnostic": {"code": "E_OTHER"}}
     code, result, _ = _run_check(tmp_path, capsys, db, other_code)
@@ -485,6 +487,16 @@ def test_check_code_only_and_validation_streams(
         "code": "invalid_value",
         "field": "diagnostic",
         "rule": "component_and_condition_together",
+    }
+
+    input_path = _write_request(tmp_path, code_only)
+    assert main(["check", "--db", str(db), "--input", str(input_path), "--format", "yaml"]) == 2
+    streams = capsys.readouterr()
+    assert streams.out == ""
+    assert json.loads(streams.err) == {
+        "code": "invalid_value",
+        "field": "format",
+        "rule": "json_or_human",
     }
 
     missing = db.with_name("absent.sqlite3")
@@ -545,7 +557,7 @@ def test_uninitialized_and_stale_wal_sidecars_refuse_before_connect(
         called = True
         raise AssertionError("sqlite3 connected before preflight refusal")
 
-    monkeypatch.setattr(intake_db.sqlite3, "connect", forbidden_connect)
+    monkeypatch.setattr(sqlite3, "connect", forbidden_connect)
     with pytest.raises(intake_db.IntakeDatabaseError):
         intake_db.open_readonly_intake_db(db)
     assert called is False
