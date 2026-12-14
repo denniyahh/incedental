@@ -224,6 +224,14 @@ def _render_brief_human(result: BriefingResult) -> str:
     return "\n".join(lines) + ("\n" if lines else "")
 
 
+def _write_brief_unavailable(result: LookupResult, *, output_format: str) -> int:
+    if output_format == "human":
+        sys.stderr.write(_render_lookup_human(result))
+    else:
+        sys.stderr.write(json.dumps(result.as_dict(), separators=(",", ":")) + "\n")
+    return ExitCode.RUNTIME
+
+
 def _run_brief(
     *,
     input_path: str | None,
@@ -241,18 +249,14 @@ def _run_brief(
             profile_patterns=profile_patterns,
         )
     except LookupError as error:
+        if error.exit_code == ExitCode.RUNTIME and error.code == "output_screening_failed":
+            return _write_brief_unavailable(
+                LookupResult("unavailable", reason_code=error.code), output_format=output_format
+            )
         sys.stderr.buffer.write(error.output())
         return error.exit_code
     except (IntakeDatabaseError, sqlite3.Error) as error:
-        unavailable = unavailable_result(error).as_dict()
-        if output_format == "human":
-            sys.stderr.write(
-                f"unavailable: {_escaped(str(unavailable['reason_code']))}; "
-                "continue local diagnosis\n"
-            )
-        else:
-            sys.stderr.write(json.dumps(unavailable, separators=(",", ":")) + "\n")
-        return ExitCode.RUNTIME
+        return _write_brief_unavailable(unavailable_result(error), output_format=output_format)
     if output_format == "human":
         sys.stdout.write(_render_brief_human(result))
     else:

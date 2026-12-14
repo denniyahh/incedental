@@ -9,6 +9,7 @@ import sqlite3
 import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from heapq import merge
 from pathlib import Path
 from typing import NoReturn, cast
 
@@ -466,30 +467,17 @@ def _brief_applicability(
 def _brief_candidates(
     connection: sqlite3.Connection,
     dependency: BriefingDependency,
-) -> Iterator[Sequence[object]]:
+) -> Iterator[tuple[Sequence[object], BriefingDependency]]:
     after = ""
     while True:
-        if dependency.target_ecosystem is None:
-            page = connection.execute(
-                "SELECT issue_id, target_name, target_ecosystem, dependency_version, "
-                "dependency_revision FROM issues WHERE lower(target_name)=lower(?) "
-                "AND target_ecosystem IS NULL AND issue_id>? ORDER BY issue_id LIMIT ?",
-                (dependency.target_name, after, BRIEF_CANDIDATE_PAGE),
-            ).fetchall()
-        else:
-            page = connection.execute(
-                "SELECT issue_id, target_name, target_ecosystem, dependency_version, "
-                "dependency_revision FROM issues WHERE lower(target_name)=lower(?) "
-                "AND lower(target_ecosystem)=lower(?) AND issue_id>? "
-                "ORDER BY issue_id LIMIT ?",
-                (
-                    dependency.target_name,
-                    dependency.target_ecosystem,
-                    after,
-                    BRIEF_CANDIDATE_PAGE,
-                ),
-            ).fetchall()
-        yield from page
+        page = connection.execute(
+            "SELECT issue_id, target_name, target_ecosystem, dependency_version, "
+            "dependency_revision FROM issues WHERE target_name=? "
+            "AND target_ecosystem IS ? AND issue_id>? ORDER BY issue_id LIMIT ?",
+            (dependency.target_name, dependency.target_ecosystem, after, BRIEF_CANDIDATE_PAGE),
+        ).fetchall()
+        for row in page:
+            yield row, dependency
         if len(page) < BRIEF_CANDIDATE_PAGE:
             return
         after = str(page[-1][0])
@@ -512,62 +500,58 @@ def brief_issues(
 
     def collect(connection: sqlite3.Connection) -> BriefingResult:
         selected: dict[str, BriefingItem] = {}
-        for dependency in request.dependencies:
-            for row in _brief_candidates(connection, dependency):
-                issue_id = str(row[0])
-                if issue_id in selected:
-                    continue
-                issue_version = None if row[3] is None else str(row[3])
-                issue_revision = None if row[4] is None else str(row[4])
-                if not _lookup_scope_applies(
-                    supplied_version=dependency.dependency_version,
-                    supplied_revision=dependency.dependency_revision,
-                    issue_version=issue_version,
-                    issue_revision=issue_revision,
-                    applicability=_brief_applicability(connection, issue_id),
-                ):
-                    continue
-                try:
-                    policy = evaluate_decision_policy(
-                        iter_decision_timeline(connection, issue_id),
-                        supplied_version=dependency.dependency_version,
-                        supplied_revision=dependency.dependency_revision,
-                        profile_patterns=profile_patterns,
-                    )
-                except DecisionError as error:
-                    raise LookupError(
-                        error.code,
-                        field=error.field,
-                        rule=error.rule,
-                        exit_code=error.exit_code,
-                    ) from error
-                if not policy.applicable or policy.state in {"none", "lead"}:
-                    continue
-                selected[issue_id] = BriefingItem(
-                    issue_id,
-                    str(row[1]),
-                    None if row[2] is None else str(row[2]),
-                    dependency.dependency_version,
-                    dependency.dependency_revision,
-                    policy.as_dict(),
-                )
-                if len(selected) > limit:
-                    break
-            if len(selected) > limit:
-                break
-        ordered = sorted(
-            selected.values(),
-            key=lambda item: (
-                item.target_name.casefold(),
-                (item.target_ecosystem or "").casefold(),
-                item.issue_id,
+        # Every exact-target page is already ordered by issue ID. Merge the streams
+        # in display order before counting eligible results or dropping duplicates.
+        rows = merge(
+            *(_brief_candidates(connection, dependency) for dependency in request.dependencies),
+            key=lambda entry: (
+                entry[1].target_name.casefold(),
+                (entry[1].target_ecosystem or "").casefold(),
+                str(entry[0][0]),
             ),
         )
-        result = BriefingResult(
-            request.project,
-            tuple(ordered[:limit]),
-            len(ordered) > limit,
-        )
+        for row, dependency in rows:
+            issue_id = str(row[0])
+            if issue_id in selected:
+                continue
+            issue_version = None if row[3] is None else str(row[3])
+            issue_revision = None if row[4] is None else str(row[4])
+            if not _lookup_scope_applies(
+                supplied_version=dependency.dependency_version,
+                supplied_revision=dependency.dependency_revision,
+                issue_version=issue_version,
+                issue_revision=issue_revision,
+                applicability=_brief_applicability(connection, issue_id),
+            ):
+                continue
+            try:
+                policy = evaluate_decision_policy(
+                    iter_decision_timeline(connection, issue_id),
+                    supplied_version=dependency.dependency_version,
+                    supplied_revision=dependency.dependency_revision,
+                    profile_patterns=profile_patterns,
+                )
+            except DecisionError as error:
+                raise LookupError(
+                    error.code,
+                    field=error.field,
+                    rule=error.rule,
+                    exit_code=error.exit_code,
+                ) from error
+            if not policy.applicable or policy.state in {"none", "lead"}:
+                continue
+            selected[issue_id] = BriefingItem(
+                issue_id,
+                str(row[1]),
+                None if row[2] is None else str(row[2]),
+                dependency.dependency_version,
+                dependency.dependency_revision,
+                policy.as_dict(),
+            )
+            if len(selected) > limit:
+                break
+        ordered = tuple(selected.values())
+        result = BriefingResult(request.project, ordered[:limit], len(ordered) > limit)
         try:
             screen_observation(result.as_dict(), profile_patterns)
         except IntakeError as error:
@@ -780,10 +764,8 @@ def check_issue(
         connection.close()
 
 
-def unavailable_result(error: IntakeDatabaseError | sqlite3.Error) -> LookupResult:
-    """Map storage failures to one safe visible result without exposing SQLite text."""
-    reason = error.reason if isinstance(error, IntakeDatabaseError) else "database_unavailable"
-    safe = {
+UNAVAILABLE_DATABASE_REASONS = frozenset(
+    {
         "database_unavailable",
         "database_parent_unavailable",
         "database_parent_unsafe",
@@ -793,8 +775,15 @@ def unavailable_result(error: IntakeDatabaseError | sqlite3.Error) -> LookupResu
         "database_identity_changed",
         "unsupported_schema",
     }
+)
+
+
+def unavailable_result(error: IntakeDatabaseError | sqlite3.Error) -> LookupResult:
+    """Map storage failures to one safe visible result without exposing SQLite text."""
+    reason = error.reason if isinstance(error, IntakeDatabaseError) else "database_unavailable"
     return LookupResult(
-        "unavailable", reason_code=reason if reason in safe else "database_unavailable"
+        "unavailable",
+        reason_code=reason if reason in UNAVAILABLE_DATABASE_REASONS else "database_unavailable",
     )
 
 
@@ -834,21 +823,18 @@ def _escape_like(value: str) -> str:
 
 
 def _project_clause(
-    project: str | None,
-    *,
-    observation_alias: str,
+    connection: sqlite3.Connection, project: str | None
 ) -> tuple[str, list[object]]:
     if project is None:
         return "", []
     selected = _inspection_text(project, "project")
     repository = normalize_repository(selected)
     if repository is not None:
-        return f" AND {observation_alias}.project_repository = ?", [repository]
-    return (
-        f" AND {observation_alias}.project_name = ? "
-        f"AND {observation_alias}.project_repository IS NULL",
-        [selected],
-    )
+        connection.create_function(
+            "canonical_repository", 1, normalize_repository, deterministic=True
+        )
+        return " AND canonical_repository(o.project_repository) = ?", [repository]
+    return " AND o.project_name = ? AND o.project_repository IS NULL", [selected]
 
 
 def _target_clause(connection: sqlite3.Connection, target: str | None, *, alias: str) -> str:
@@ -940,22 +926,12 @@ def _collection_query(
         )
         params: list[object] = []
         sql += _target_clause(connection, target, alias="i")
-        if project is not None:
-            selected_project = _inspection_text(project, "project")
-            repository = normalize_repository(selected_project)
-            if repository is not None:
-                sql += (
-                    " AND EXISTS (SELECT 1 FROM observations o "
-                    "WHERE o.issue_id = i.issue_id AND o.project_repository = ?)"
-                )
-                params.append(repository)
-            else:
-                sql += (
-                    " AND EXISTS (SELECT 1 FROM observations o "
-                    "WHERE o.issue_id = i.issue_id AND o.project_name = ? "
-                    "AND o.project_repository IS NULL)"
-                )
-                params.append(selected_project)
+        project_sql, project_params = _project_clause(connection, project)
+        if project_sql:
+            sql += " AND EXISTS (SELECT 1 FROM observations o WHERE o.issue_id = i.issue_id"
+            sql += project_sql
+            sql += ")"
+            params.extend(project_params)
         if search is not None:
             sql += (
                 " AND (i.issue_id LIKE ? ESCAPE '\\' OR i.target_name LIKE ? ESCAPE '\\' "
@@ -974,7 +950,7 @@ def _collection_query(
         )
         params = []
         sql += _target_clause(connection, target, alias="o")
-        project_sql, project_params = _project_clause(project, observation_alias="o")
+        project_sql, project_params = _project_clause(connection, project)
         sql += project_sql
         params.extend(project_params)
         if search is not None:
@@ -1075,12 +1051,6 @@ def search_records(
             if more:
                 has_more = True
                 break
-        records.sort(
-            key=lambda item: (
-                str(item["type"]),
-                str(item.get("issue_id") or item.get("observation_id")),
-            )
-        )
         return _screen_inspection(
             {
                 "schema_version": LOOKUP_SCHEMA_VERSION,

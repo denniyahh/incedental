@@ -65,7 +65,9 @@ Handle the structured status conservatively:
 
 An uninitialized store is `unavailable`; lookup must not initialize or migrate it. Allow only the
 following unavailable reason codes in an agent handoff: `database_unavailable`,
-`unsupported_database`, `busy_snapshot`, and `output_screening_failed`. Do not copy exception text
+`database_parent_unavailable`, `database_parent_unsafe`, `database_metadata_unsafe`,
+`unsupported_journal_format`, `readonly_barrier_unavailable`, `database_identity_changed`,
+`unsupported_schema`, and `output_screening_failed`. Do not copy exception text
 or stored content into the note.
 
 <!-- unavailable-handoff:start -->

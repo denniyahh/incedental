@@ -923,3 +923,61 @@ def test_legacy_decision_iterator_is_empty(tmp_path: Path, schema_version: int) 
     decisions = _policy_api()
     assert tuple(decisions.iter_decision_timeline(connection, "issue-1")) == ()
     connection.close()
+
+
+@pytest.mark.parametrize(
+    ("kind", "expected"),
+    [
+        ("resubmission_invited", "reassessment"),
+        ("support_policy_changed", "lead"),
+        ("supersedes", "lead"),
+    ],
+)
+def test_unclear_scoped_change_retires_only_its_named_prior(
+    tmp_path: Path, kind: str, expected: str
+) -> None:
+    db = _private_db(tmp_path)
+    _seed_issue(db)
+    first = _record(db, _payload())
+    plain = _record(
+        db,
+        _payload(
+            source_ref="https://github.com/example/project/issues/41#issuecomment-101",
+            disposition="unclear",
+        ),
+    )
+    unchanged = _policy(db, version="1.0")
+    assert unchanged.suppress is True
+    assert plain.decision_id != unchanged.decision_id
+
+    _record(
+        db,
+        _payload(
+            source_ref="https://github.com/example/project/issues/41#issuecomment-102",
+            disposition="unclear",
+            change={"kind": kind, "prior_decision_ids": [first.decision_id]},
+        ),
+    )
+    result = _policy(db, version="1.0")
+    assert result.state == expected
+    assert result.suppress is False
+    assert not any(item.active for item in result.timeline if item.decision_id == first.decision_id)
+
+
+def test_revision_only_fixed_evidence_excludes_an_unrelated_revision(tmp_path: Path) -> None:
+    db = _private_db(tmp_path)
+    _seed_issue(db, version=None, revision="affected-revision")
+    _record(
+        db,
+        _payload(
+            disposition="fixed",
+            fixed_revision="fixed-revision",
+            fixed_source="https://github.com/example/project/commit/abcdef1234567",
+        ),
+    )
+    assert _policy(db, version=None, revision="affected-revision").state == "fixed"
+    assert _policy(db, version=None, revision="unrelated-revision").state == "lead"
+    assert _policy(db, version=None, revision="fixed-revision").next_action == (
+        "investigate_possible_regression"
+    )
+    assert _policy(db, version=None, revision=None).next_action == "inspect_fix_location"

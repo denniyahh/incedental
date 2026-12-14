@@ -1308,3 +1308,172 @@ def test_issue40_candidate_coordinates_compare_values(
     assert candidate["mismatched"] == ["dependency_version"]
     assert candidate["missing"] == ["dependency_revision"]
     assert candidate["coordinates"] == {"dependency_version": "1.2.3"}
+
+
+def test_issue41_lookup_filters_technical_relevance_before_scan_limit(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = _private_db(tmp_path)
+    _seed_issue(db, "issue-z", link=("example/project", 19))
+    for index in range(33):
+        _seed_issue(db, f"issue-{index:02}", operation="build", code="E_BUILD")
+    for reference in ({}, {"issue_ref": {"repository": "example/project", "number": 19}}):
+        code, result, stderr = _run_check(tmp_path, capsys, db, _request(**reference))
+        assert code == 0 and stderr == ""
+        assert isinstance(result, dict)
+        assert (result["status"], result["issue_id"]) == ("match", "issue-z")
+
+    _, absent, _ = _run_check(tmp_path, capsys, db, _request(operation="unknown"))
+    assert isinstance(absent, dict) and absent["status"] == "no_match"
+
+
+def test_issue41_lookup_omitted_ecosystem_is_exact_for_code_only(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = _private_db(tmp_path)
+    _seed_issue(db, "issue-python")
+    code_only = {"target": {"name": "example-lib"}, "diagnostic": {"code": "E_LOOKUP"}}
+    _, result, _ = _run_check(tmp_path, capsys, db, code_only)
+    assert isinstance(result, dict) and result["status"] == "no_match"
+    _seed_issue(db, "issue-unspecified", ecosystem=None)
+    _, result, _ = _run_check(tmp_path, capsys, db, code_only)
+    assert isinstance(result, dict) and result["status"] == "candidates"
+    assert [row["issue_id"] for row in cast(list[dict[str, object]], result["candidates"])] == [
+        "issue-unspecified"
+    ]
+
+
+def test_issue41_brief_matches_exact_case_in_case_sensitive_ecosystem(tmp_path: Path) -> None:
+    db = _private_db(tmp_path)
+    _seed_issue(db, "issue-case", target="ExampleLib", ecosystem="go")
+    _record_lookup_policy(db, "issue-case")
+
+    def for_target(name: str) -> object:
+        return _brief(
+            tmp_path,
+            db,
+            _brief_document(
+                dependencies=[
+                    {"target": {"name": name, "ecosystem": "go"}, "dependency_version": "1.2.3"}
+                ]
+            ),
+        )["items"]
+
+    assert for_target("examplelib") == []
+    assert for_target("ExampleLib")
+
+
+def test_issue41_brief_limit_returns_prefix_of_same_stable_order(tmp_path: Path) -> None:
+    db = _private_db(tmp_path)
+    for issue_id, name in (("issue-z1", "Z-lib"), ("issue-z2", "Z-lib"), ("issue-a", "a-lib")):
+        _seed_issue(db, issue_id, target=name, ecosystem="go")
+        _record_lookup_policy(db, issue_id)
+
+    document = _brief_document(
+        dependencies=[
+            {"target": {"name": name, "ecosystem": "go"}, "dependency_version": "1.2.3"}
+            for name in ("Z-lib", "a-lib")
+        ]
+    )
+    full = cast(list[dict[str, object]], _brief(tmp_path, db, document)["items"])
+    limited = _brief(tmp_path, db, document, limit=1)
+    assert full[0]["issue_id"] == "issue-a"
+    assert limited["items"] == full[:1]
+    assert limited["has_more"] is True
+
+
+@pytest.fixture
+def linked_inspection_records(tmp_path: Path) -> Path:
+    db = _private_db(tmp_path)
+    for observation_id, issue_id in (("obs-1", "issue-z"), ("obs-2", "issue-a")):
+        _seed_issue(db, issue_id)
+        _seed_observation(
+            db,
+            observation_id,
+            project_name="demo",
+            project_repository="https://github.com/Owner/Repo.git",
+            dependency_version="1.2.3",
+        )
+        with sqlite3.connect(db) as connection:
+            connection.execute(
+                "UPDATE observations SET issue_id=? WHERE observation_id=?",
+                (issue_id, observation_id),
+            )
+    return db
+
+
+def test_issue41_search_orders_observations_by_their_own_id(
+    linked_inspection_records: Path,
+) -> None:
+    result = (
+        _lookup()
+        .search_records(linked_inspection_records, query="example-lib", resource="observations")
+        .as_dict()
+    )
+    assert [item["observation_id"] for item in result["records"]] == ["obs-1", "obs-2"]
+
+
+@pytest.mark.parametrize("resource", ["issues", "observations"])
+def test_issue41_project_filter_normalizes_stored_rows(
+    linked_inspection_records: Path,
+    resource: str,
+) -> None:
+    db = linked_inspection_records
+    lookup = _lookup()
+    assert (
+        len(lookup.list_records(db, resource=resource, project="owner/repo").as_dict()["records"])
+        == 2
+    )
+    assert (
+        len(
+            lookup.search_records(
+                db, query="example-lib", resource=resource, project="Owner/Repo"
+            ).as_dict()["records"]
+        )
+        == 2
+    )
+    assert (
+        lookup.list_records(db, resource=resource, project="other/repo").as_dict()["records"] == []
+    )
+
+
+def test_issue41_unavailable_handoff_covers_cli_storage_reason(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = _private_db(tmp_path)
+    _initialize(db)
+    with sqlite3.connect(db) as connection:
+        connection.execute("PRAGMA user_version=99")
+    code, result, stderr = _run_check(tmp_path, capsys, db, _request())
+    assert code == 1 and stderr == ""
+    assert isinstance(result, dict) and result["status"] == "unavailable"
+    skill = Path("skills/incident-lookup/SKILL.md").read_text()
+    reasons = skill.split("following unavailable reason codes in an agent handoff:", 1)[1]
+    reasons = reasons.split("Do not copy exception text", 1)[0]
+    assert f"`{result['reason_code']}`" in reasons
+
+
+def test_issue41_brief_screening_failure_is_typed_and_keeps_stored_text_private(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from incedental.cli import _run_brief
+
+    db = _private_db(tmp_path)
+    marker = "Synthetic review-only marker"
+    _seed_issue(db, "issue-screening")
+    _record_lookup_policy(db, "issue-screening", rationale=marker)
+    request = _write_brief_request(tmp_path, _brief_document())
+    code = _run_brief(
+        input_path=str(request),
+        db_path=db,
+        output_format="json",
+        limit=10,
+        profile_patterns=[marker],
+    )
+    streams = capsys.readouterr()
+    assert code == 1 and streams.out == ""
+    assert marker not in streams.err
+    result = json.loads(streams.err)
+    assert result["status"] == "unavailable"
+    assert result["reason_code"] == "output_screening_failed"

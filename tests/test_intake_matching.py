@@ -995,3 +995,54 @@ def test_link_identity_controls_attachment_and_guidance(
         assert connection.execute("SELECT issue_id, receipt_json FROM observations").fetchall() == [
             ("issue-a" if confirmed else None, stdout)
         ]
+
+
+def test_live_decision_scope_controls_material_recurrence(tmp_path: Path) -> None:
+    db = tmp_path / "scoped" / "intake.sqlite3"
+    _seed_issue(db, "issue-scoped", applicability=(("scope-current", "2.0.0", None, False),))
+    _record_policy(db, "issue-scoped", applicability_ids=["scope-current"])
+    _, covered, _, _ = _submit(tmp_path, db, _payload("covered-nonseed", version="2.0.0"))
+    _, uncovered, _, _ = _submit(tmp_path, db, _payload("uncovered-nonseed", version="3.0.0"))
+    assert covered is not None and uncovered is not None
+    assert covered["status"] == "recurrence"
+    assert cast(dict[str, object], covered["policy_snapshot"])["suppress"] is True
+    assert uncovered["status"] == "pending"
+    assert uncovered["pending_reason"] == "material_change"
+
+
+def test_independent_decision_scope_does_not_make_new_version_material(tmp_path: Path) -> None:
+    db = tmp_path / "independent" / "intake.sqlite3"
+    _seed_issue(db, "issue-scoped", applicability=(("scope-current", None, None, True),))
+    _record_policy(db, "issue-scoped", applicability_ids=["scope-current"])
+    _, result, _, _ = _submit(tmp_path, db, _payload("same-scope-new-version", version="2.0.0"))
+    assert result is not None and result["status"] == "recurrence"
+    assert cast(dict[str, object], result["policy_snapshot"])["suppress"] is True
+
+
+@pytest.mark.parametrize("target", ["another-lib", None])
+def test_code_only_cannot_establish_an_unrelated_prior(tmp_path: Path, target: str | None) -> None:
+    db = tmp_path / "code-only" / "intake.sqlite3"
+    _seed_issue(db, "issue-scoped")
+    _record_policy(db, "issue-scoped")
+    payload = _payload("code-only", operation=None, component=None, condition=None)
+    payload["target"] = {"name": target, "ecosystem": "python"} if target else None
+    _, result, _, _ = _submit(tmp_path, db, payload)
+    assert result is not None and result["status"] == "pending"
+    assert result["pending_reason"] in {"incomplete_evidence", "unknown_target"}
+    assert _candidate_ids(result) == []
+    assert "prior_decision" not in result
+
+
+@pytest.mark.parametrize("operation", ["install", " install "])
+def test_corroboration_normalizes_operation_before_material_change(
+    tmp_path: Path, operation: str
+) -> None:
+    db = tmp_path / "normalized-prior" / "intake.sqlite3"
+    _seed_issue(db, "issue-prior")
+    _record_policy(db, "issue-prior")
+    _, result, _, _ = _submit(
+        tmp_path, db, _payload("changed-code", operation=operation, code="E_CHANGED")
+    )
+    assert result is not None and result["status"] == "pending"
+    assert result["pending_reason"] == "material_change"
+    assert "prior_decision" in result

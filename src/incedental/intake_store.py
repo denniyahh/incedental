@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from incedental.decisions import (
+    DecisionTimelineEvent,
     PolicyResult,
     classify_material_change,
     evaluate_decision_policy,
@@ -21,6 +22,7 @@ from incedental.intake_match import (
     complete_distinct_evidence,
     diagnostic_codes_conflict,
     has_dependency_coordinate,
+    normalize_coordinate,
     normalize_repository,
     normalize_target,
     ordered_candidates,
@@ -330,17 +332,40 @@ def _issue_rows(
     if observation is not None:
         target = _mapping(observation.get("target"))
         name, ecosystem = normalize_target(target.get("name"), target.get("ecosystem"))
-        if name is not None:
-            sql += " WHERE target_name = ?"
-            params.append(name)
-            if ecosystem is not None:
-                sql += " AND target_ecosystem = ?"
-                params.append(ecosystem)
+        if name is None:
+            return {}, False
+
+        def fingerprint_relevant(
+            operation: object, component: object, condition: object, code: object
+        ) -> bool:
+            issue = {
+                "target_name": name,
+                "target_ecosystem": ecosystem,
+                "operation": operation,
+                "diagnostic_component": component,
+                "diagnostic_condition": condition,
+                "diagnostic_code": code,
+            }
+            return any(_fingerprint_evidence(observation, issue))
+
+        connection.create_function(
+            "fingerprint_relevant", 4, fingerprint_relevant, deterministic=True
+        )
+        sql += (
+            " WHERE target_name = ? AND target_ecosystem IS ? AND "
+            "fingerprint_relevant(operation, diagnostic_component, diagnostic_condition, "
+            "diagnostic_code)"
+        )
+        params.extend((name, ecosystem))
     sql += " ORDER BY issue_id"
     if candidate_limit is not None:
         sql += " LIMIT ?"
         params.append(candidate_limit + 1)
-    rows = connection.execute(sql, params).fetchall()
+    try:
+        rows = connection.execute(sql, params).fetchall()
+    finally:
+        if observation is not None:
+            connection.create_function("fingerprint_relevant", 4, None)
     return (
         {
             str(row[0]): dict(zip(_ISSUE_COLUMNS, row, strict=True))
@@ -507,6 +532,27 @@ def _cached_candidate_ids(
     )
 
 
+def _fingerprint_evidence(
+    observation: Mapping[str, object], issue: Mapping[str, object]
+) -> tuple[bool, bool, bool]:
+    strong, plausible = technical_match(observation, issue)
+    diagnostic = _mapping(observation.get("diagnostic"))
+    code = normalize_coordinate(diagnostic.get("code"))
+    target = _mapping(observation.get("target"))
+    supplied_target = normalize_target(target.get("name"), target.get("ecosystem"))
+    code_only = (
+        code is not None
+        and code == normalize_coordinate(issue.get("diagnostic_code"))
+        and supplied_target[0] is not None
+        and supplied_target
+        == normalize_target(issue.get("target_name"), issue.get("target_ecosystem"))
+        and normalize_coordinate(observation.get("operation")) is None
+        and normalize_coordinate(diagnostic.get("component")) is None
+        and normalize_coordinate(diagnostic.get("condition")) is None
+    )
+    return strong, plausible, code_only
+
+
 def _fingerprint_candidates(
     connection: sqlite3.Connection,
     observation: Mapping[str, object],
@@ -524,17 +570,9 @@ def _fingerprint_candidates(
             candidate_limit=None,
         )
     result: list[IssueCandidate] = []
-    diagnostic = _mapping(observation.get("diagnostic"))
-    code = _text(diagnostic.get("code"))
-    code_only = (
-        code is not None
-        and _text(observation.get("operation")) is None
-        and _text(diagnostic.get("component")) is None
-        and _text(diagnostic.get("condition")) is None
-    )
     for issue_id, issue in issues.items():
-        strong, plausible = technical_match(observation, issue)
-        if code_only and code == _text(issue.get("diagnostic_code")):
+        strong, plausible, code_only = _fingerprint_evidence(observation, issue)
+        if code_only:
             result.append(
                 _candidate(
                     connection,
@@ -727,9 +765,9 @@ def _conservative_prior_ids(
     target = _mapping(observation.get("target"))
     diagnostic = _mapping(observation.get("diagnostic"))
     supplied_target = normalize_target(target.get("name"), target.get("ecosystem"))
-    operation = _text(observation.get("operation"))
-    component = _text(diagnostic.get("component"))
-    condition = _text(diagnostic.get("condition"))
+    operation = normalize_coordinate(observation.get("operation"))
+    component = normalize_coordinate(diagnostic.get("component"))
+    condition = normalize_coordinate(diagnostic.get("condition"))
     if supplied_target[0] is None or not all((operation, component, condition)):
         return ()
     return tuple(
@@ -737,9 +775,9 @@ def _conservative_prior_ids(
         for issue_id, issue in sorted(issues.items())
         if normalize_target(issue.get("target_name"), issue.get("target_ecosystem"))
         == supplied_target
-        and _text(issue.get("operation")) == operation
-        and _text(issue.get("diagnostic_component")) == component
-        and _text(issue.get("diagnostic_condition")) == condition
+        and normalize_coordinate(issue.get("operation")) == operation
+        and normalize_coordinate(issue.get("diagnostic_component")) == component
+        and normalize_coordinate(issue.get("diagnostic_condition")) == condition
     )
 
 
@@ -813,6 +851,37 @@ def _single_policy_snapshot(
     if workaround is not None:
         snapshot["workaround"] = workaround
     return snapshot
+
+
+def _historical_policy(
+    events: tuple[DecisionTimelineEvent, ...],
+    *,
+    seed_version: str | None,
+    seed_revision: str | None,
+) -> PolicyResult:
+    policy = evaluate_decision_policy(
+        events, supplied_version=seed_version, supplied_revision=seed_revision
+    )
+    if policy.decision_id is not None or policy.state == "conflict":
+        return policy
+
+    # A later decision can cover coordinates beyond the issue's creation coordinates.
+    # Evaluate that live historical scope as a whole, including conflicts and retirements.
+    tried = {(seed_version, seed_revision)}
+    for event in sorted(events, key=lambda item: item.append_sequence, reverse=True):
+        if not event.authoritative:
+            continue
+        for scope in event.scopes:
+            coordinates = (scope.dependency_version, scope.dependency_revision)
+            if not scope.live or coordinates in tried:
+                continue
+            tried.add(coordinates)
+            scoped = evaluate_decision_policy(
+                events, supplied_version=coordinates[0], supplied_revision=coordinates[1]
+            )
+            if scoped.decision_id is not None or scoped.state == "conflict":
+                return scoped
+    return policy
 
 
 def _missing_evidence(change_codes: tuple[str, ...]) -> list[str]:
@@ -958,22 +1027,44 @@ def submit_observation(
     status = "pending"
     prior_decision: Mapping[str, object] | None = None
     grounded_ids = {
-        *(candidate.issue_id for candidate in decision.candidates),
+        *(
+            candidate.issue_id
+            for candidate in decision.candidates
+            if candidate.strong or candidate.referenced
+        ),
         *_conservative_prior_ids(observation, selection.issues),
     }
     material_priors: list[tuple[str, PolicyResult, tuple[str, ...]]] = []
     material_candidates: list[IssueCandidate] = []
+    current_version = normalize_coordinate(observation.get("dependency_version"))
+    current_revision = normalize_coordinate(observation.get("dependency_revision"))
+    recurrence_policy = None
     for prior_id in sorted(grounded_ids):
         prior_issue = selection.issues.get(prior_id)
         if prior_issue is None:
             continue
-        prior_policy = _policy_for_coordinates(
-            connection,
-            prior_id,
-            version=_text(prior_issue.get("dependency_version")),
-            revision=_text(prior_issue.get("dependency_revision")),
+        history = tuple(iter_decision_timeline(connection, prior_id))
+        if not history:
+            continue
+        seed_version = normalize_coordinate(prior_issue.get("dependency_version"))
+        seed_revision = normalize_coordinate(prior_issue.get("dependency_revision"))
+        prior_policy = _historical_policy(
+            history, seed_version=seed_version, seed_revision=seed_revision
         )
-        change = classify_material_change(_issue_evidence(prior_issue), observation)
+        current = evaluate_decision_policy(
+            history, supplied_version=current_version, supplied_revision=current_revision
+        )
+        if decision.issue_id == prior_id:
+            recurrence_policy = current
+        change = classify_material_change(
+            _issue_evidence(prior_issue),
+            observation,
+            possible_regression=current.next_action == "investigate_possible_regression",
+            covered_by_prior_decision=any(
+                entry.active and entry.decision_id == prior_policy.decision_id
+                for entry in current.timeline
+            ),
+        )
         prior_snapshot = _prior_decision_snapshot(prior_id, prior_policy, change.reason_codes)
         if not change.changed or prior_snapshot is None:
             continue
@@ -1044,11 +1135,8 @@ def submit_observation(
     policy_snapshot: Mapping[str, object] | None = None
     if status == "recurrence" and issue_id is not None:
         legacy_guidance = _guidance(connection, issue_id, observation)
-        current_policy = _policy_for_coordinates(
-            connection,
-            issue_id,
-            version=_text(observation.get("dependency_version")),
-            revision=_text(observation.get("dependency_revision")),
+        current_policy = recurrence_policy or _policy_for_coordinates(
+            connection, issue_id, version=current_version, revision=current_revision
         )
         workaround = current_policy.guidance
         if workaround is None and legacy_guidance is not None:
