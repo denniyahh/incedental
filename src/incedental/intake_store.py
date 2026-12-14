@@ -7,6 +7,12 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from incedental.decisions import (
+    PolicyResult,
+    classify_material_change,
+    evaluate_decision_policy,
+    iter_decision_timeline,
+)
 from incedental.intake_db import APPLICATION_ID, DATABASE_SCHEMA_VERSION
 from incedental.intake_match import (
     ApplicabilityEvidence,
@@ -17,12 +23,14 @@ from incedental.intake_match import (
     has_dependency_coordinate,
     normalize_repository,
     normalize_target,
+    ordered_candidates,
     resolve_match,
     technical_match,
     version_applies,
 )
 
 RECEIPT_SCHEMA_VERSION = 1
+POLICY_RECEIPT_SCHEMA_VERSION = 2
 
 
 class IntakeStoreError(Exception):
@@ -45,10 +53,17 @@ class IntakeReceipt:
     candidates: tuple[IssueCandidate, ...] = ()
     next_action: str | None = None
     guidance: tuple[str, str] | None = None
+    policy_snapshot: Mapping[str, object] | None = None
+    prior_decision: Mapping[str, object] | None = None
+    raw: bytes | None = None
 
     def as_dict(self) -> dict[str, object]:
         result: dict[str, object] = {
-            "schema_version": RECEIPT_SCHEMA_VERSION,
+            "schema_version": (
+                POLICY_RECEIPT_SCHEMA_VERSION
+                if self.policy_snapshot is not None or self.prior_decision is not None
+                else RECEIPT_SCHEMA_VERSION
+            ),
             "observation_id": self.observation_id,
             "status": self.status,
         }
@@ -71,12 +86,88 @@ class IntakeReceipt:
                 ],
                 next_action=self.next_action,
             )
+        if self.policy_snapshot is not None:
+            result["policy_snapshot"] = dict(self.policy_snapshot)
+        if self.prior_decision is not None:
+            result["prior_decision"] = dict(self.prior_decision)
         return result
 
     def to_bytes(self) -> bytes:
+        if self.raw is not None:
+            return self.raw
         return (
             json.dumps(self.as_dict(), separators=(",", ":"), ensure_ascii=True) + "\n"
         ).encode()
+
+    @classmethod
+    def from_bytes(cls, raw: bytes) -> IntakeReceipt:
+        """Parse a supported receipt while retaining its authoritative stored bytes."""
+        try:
+            document = json.loads(raw)
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as error:
+            raise IntakeStoreError("invalid_receipt", field="receipt") from error
+        if not isinstance(document, Mapping):
+            raise IntakeStoreError("invalid_receipt", field="receipt")
+        schema = document.get("schema_version")
+        if schema not in {RECEIPT_SCHEMA_VERSION, POLICY_RECEIPT_SCHEMA_VERSION}:
+            raise IntakeStoreError("unsupported_receipt", field="receipt")
+        observation_id = document.get("observation_id")
+        status = document.get("status")
+        if not isinstance(observation_id, str) or status not in {
+            "created",
+            "recurrence",
+            "pending",
+        }:
+            raise IntakeStoreError("invalid_receipt", field="receipt")
+        candidates_value = document.get("candidates", [])
+        if not isinstance(candidates_value, list):
+            raise IntakeStoreError("invalid_receipt", field="receipt")
+        candidates: list[IssueCandidate] = []
+        for value in candidates_value:
+            if not isinstance(value, Mapping):
+                raise IntakeStoreError("invalid_receipt", field="receipt")
+            issue_id = value.get("issue_id")
+            reasons = value.get("reason_codes")
+            if (
+                not isinstance(issue_id, str)
+                or not isinstance(reasons, list)
+                or not all(isinstance(reason, str) for reason in reasons)
+            ):
+                raise IntakeStoreError("invalid_receipt", field="receipt")
+            candidates.append(IssueCandidate(issue_id, tuple(reasons), False, False))
+        guidance_value = document.get("guidance")
+        guidance: tuple[str, str] | None = None
+        if guidance_value is not None:
+            if not isinstance(guidance_value, Mapping):
+                raise IntakeStoreError("invalid_receipt", field="receipt")
+            disposition = guidance_value.get("disposition")
+            text = guidance_value.get("text")
+            if not isinstance(disposition, str) or not isinstance(text, str):
+                raise IntakeStoreError("invalid_receipt", field="receipt")
+            guidance = (disposition, text)
+        policy = document.get("policy_snapshot")
+        prior = document.get("prior_decision")
+        if schema == POLICY_RECEIPT_SCHEMA_VERSION:
+            if (policy is None) == (prior is None):
+                raise IntakeStoreError("invalid_receipt", field="receipt")
+            if policy is not None and not _valid_policy_snapshot(policy):
+                raise IntakeStoreError("invalid_receipt", field="receipt")
+            if prior is not None and not _valid_prior_decision(prior):
+                raise IntakeStoreError("invalid_receipt", field="receipt")
+        elif policy is not None or prior is not None:
+            raise IntakeStoreError("invalid_receipt", field="receipt")
+        return cls(
+            observation_id=observation_id,
+            status=status,
+            issue_id=_text(document.get("issue_id")),
+            pending_reason=_text(document.get("pending_reason")),
+            candidates=tuple(candidates),
+            next_action=_text(document.get("next_action")),
+            guidance=guidance,
+            policy_snapshot=policy if isinstance(policy, Mapping) else None,
+            prior_decision=prior if isinstance(prior, Mapping) else None,
+            raw=raw,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +193,60 @@ def _text(value: object) -> str | None:
 
 def _mapping(value: object) -> Mapping[str, object]:
     return value if isinstance(value, Mapping) else {}
+
+
+def _valid_policy_snapshot(value: object) -> bool:
+    if not isinstance(value, Mapping):
+        return False
+    if (
+        not isinstance(value.get("issue_id"), str)
+        or type(value.get("suppress")) is not bool
+        or not isinstance(value.get("next_action"), str)
+    ):
+        return False
+    if value.get("policy_redacted") is True:
+        return value.get("suppress") is False
+    conflicts = value.get("conflicts")
+    if conflicts is not None:
+        return bool(
+            isinstance(conflicts, list)
+            and conflicts
+            and all(
+                isinstance(item, Mapping)
+                and all(
+                    isinstance(item.get(field), str)
+                    for field in ("decision_id", "source_ref", "decision_date", "disposition")
+                )
+                for item in conflicts
+            )
+        )
+    return all(
+        isinstance(value.get(field), str)
+        for field in (
+            "decision_id",
+            "disposition",
+            "rationale",
+            "decision_date",
+            "source_ref",
+        )
+    )
+
+
+def _valid_prior_decision(value: object) -> bool:
+    if not isinstance(value, Mapping):
+        return False
+    required = ("issue_id", "change_codes", "missing_evidence")
+    if not isinstance(value.get("issue_id"), str) or not all(
+        isinstance(value.get(field), list) and all(isinstance(item, str) for item in value[field])
+        for field in required[1:]
+    ):
+        return False
+    if value.get("policy_redacted") is True:
+        return True
+    return all(
+        isinstance(value.get(field), str)
+        for field in ("decision_id", "decision_date", "source_ref", "rationale")
+    )
 
 
 def lookup_submission(
@@ -570,6 +715,231 @@ def _guidance(
     return None
 
 
+def _issue_evidence(issue: Mapping[str, object]) -> dict[str, object]:
+    return {
+        "target": {
+            "name": issue.get("target_name"),
+            "ecosystem": issue.get("target_ecosystem"),
+        },
+        "operation": issue.get("operation"),
+        "diagnostic": {
+            "component": issue.get("diagnostic_component"),
+            "condition": issue.get("diagnostic_condition"),
+            "code": issue.get("diagnostic_code"),
+        },
+        "dependency_version": issue.get("dependency_version"),
+        "dependency_revision": issue.get("dependency_revision"),
+    }
+
+
+def _conservative_prior_ids(
+    observation: Mapping[str, object],
+    issues: Mapping[str, Mapping[str, object]],
+) -> tuple[str, ...]:
+    """Find corroborated priors without treating target, code, or prose as identity."""
+    target = _mapping(observation.get("target"))
+    diagnostic = _mapping(observation.get("diagnostic"))
+    supplied_target = normalize_target(target.get("name"), target.get("ecosystem"))
+    operation = _text(observation.get("operation"))
+    component = _text(diagnostic.get("component"))
+    condition = _text(diagnostic.get("condition"))
+    if supplied_target[0] is None or not all((operation, component, condition)):
+        return ()
+    return tuple(
+        issue_id
+        for issue_id, issue in sorted(issues.items())
+        if normalize_target(issue.get("target_name"), issue.get("target_ecosystem"))
+        == supplied_target
+        and _text(issue.get("operation")) == operation
+        and _text(issue.get("diagnostic_component")) == component
+        and _text(issue.get("diagnostic_condition")) == condition
+    )
+
+
+def _policy_for_coordinates(
+    connection: sqlite3.Connection,
+    issue_id: str,
+    *,
+    version: str | None,
+    revision: str | None,
+) -> PolicyResult:
+    return evaluate_decision_policy(
+        iter_decision_timeline(connection, issue_id),
+        supplied_version=version,
+        supplied_revision=revision,
+    )
+
+
+def _single_policy_snapshot(
+    issue_id: str,
+    policy: PolicyResult,
+    *,
+    workaround: str | None,
+) -> dict[str, object] | None:
+    if policy.state in {"none", "lead"}:
+        return None
+    if policy.state == "conflict":
+        return {
+            "issue_id": issue_id,
+            "suppress": False,
+            "next_action": policy.next_action,
+            "conflicts": [
+                {
+                    "decision_id": item.decision_id,
+                    "source_ref": item.source_ref,
+                    "decision_date": item.decision_date,
+                    "disposition": item.disposition,
+                }
+                for item in policy.conflicts
+            ],
+        }
+    required = (
+        policy.decision_id,
+        policy.disposition,
+        policy.rationale,
+        policy.decision_date,
+        policy.source_ref,
+    )
+    if not all(isinstance(item, str) for item in required):
+        return None
+    snapshot: dict[str, object] = {
+        "issue_id": issue_id,
+        "decision_id": policy.decision_id,
+        "disposition": policy.disposition,
+        "suppress": policy.suppress,
+        "rationale": policy.rationale,
+        "decision_date": policy.decision_date,
+        "source_ref": policy.source_ref,
+        "next_action": policy.next_action,
+    }
+    fix = {
+        key: value
+        for key, value in (
+            ("version", policy.fixed_version),
+            ("revision", policy.fixed_revision),
+            ("source", policy.fixed_source),
+        )
+        if value is not None
+    }
+    if fix:
+        snapshot["fix"] = fix
+    if workaround is not None:
+        snapshot["workaround"] = workaround
+    return snapshot
+
+
+def _missing_evidence(change_codes: tuple[str, ...]) -> list[str]:
+    missing: list[str] = []
+    if "applicability_changed" in change_codes:
+        missing.append("confirm_applicability")
+    if "technical_failure_changed" in change_codes:
+        missing.append("confirm_issue_identity")
+    if "possible_regression" in change_codes:
+        missing.append("confirm_regression")
+    if "new_sourced_guidance" in change_codes:
+        missing.append("review_new_source")
+    return missing or ["confirm_material_change"]
+
+
+def _prior_decision_snapshot(
+    issue_id: str,
+    policy: PolicyResult,
+    change_codes: tuple[str, ...],
+) -> dict[str, object] | None:
+    required = (
+        policy.decision_id,
+        policy.decision_date,
+        policy.source_ref,
+        policy.rationale,
+    )
+    if policy.state in {"none", "lead", "conflict"} or not all(
+        isinstance(item, str) for item in required
+    ):
+        return None
+    return {
+        "issue_id": issue_id,
+        "decision_id": policy.decision_id,
+        "decision_date": policy.decision_date,
+        "source_ref": policy.source_ref,
+        "rationale": policy.rationale,
+        "change_codes": list(change_codes),
+        "missing_evidence": _missing_evidence(change_codes),
+    }
+
+
+def _screen_new_receipt(
+    receipt_model: IntakeReceipt,
+    screen_receipt: Callable[[bytes], None],
+) -> bytes:
+    def accepted(candidate: bytes) -> bool:
+        try:
+            screen_receipt(candidate)
+        except Exception:
+            return False
+        return True
+
+    receipt = receipt_model.to_bytes()
+    if accepted(receipt):
+        return receipt
+    if receipt_model.policy_snapshot is not None:
+        policy = dict(receipt_model.policy_snapshot)
+        if "workaround" in policy:
+            policy.pop("workaround")
+            without_optional = IntakeReceipt(
+                observation_id=receipt_model.observation_id,
+                status=receipt_model.status,
+                issue_id=receipt_model.issue_id,
+                policy_snapshot=policy,
+            )
+            receipt = without_optional.to_bytes()
+            if accepted(receipt):
+                return receipt
+        redacted = IntakeReceipt(
+            observation_id=receipt_model.observation_id,
+            status=receipt_model.status,
+            issue_id=receipt_model.issue_id,
+            policy_snapshot={
+                "issue_id": receipt_model.issue_id,
+                "suppress": False,
+                "next_action": "review_prior_decision",
+                "policy_redacted": True,
+            },
+        )
+        receipt = redacted.to_bytes()
+        screen_receipt(receipt)
+        return receipt
+    if receipt_model.prior_decision is not None:
+        prior = receipt_model.prior_decision
+        redacted_prior = {
+            "issue_id": prior["issue_id"],
+            "change_codes": prior["change_codes"],
+            "missing_evidence": prior["missing_evidence"],
+            "policy_redacted": True,
+        }
+        redacted = IntakeReceipt(
+            observation_id=receipt_model.observation_id,
+            status=receipt_model.status,
+            pending_reason=receipt_model.pending_reason,
+            candidates=receipt_model.candidates,
+            next_action="reconcile_observation",
+            prior_decision=redacted_prior,
+        )
+        receipt = redacted.to_bytes()
+        screen_receipt(receipt)
+        return receipt
+    if receipt_model.guidance is not None:
+        without_guidance = IntakeReceipt(
+            observation_id=receipt_model.observation_id,
+            status=receipt_model.status,
+            issue_id=receipt_model.issue_id,
+        )
+        receipt = without_guidance.to_bytes()
+        screen_receipt(receipt)
+        return receipt
+    screen_receipt(receipt)
+    return receipt
+
+
 def submit_observation(
     connection: sqlite3.Connection,
     observation: Mapping[str, object],
@@ -589,16 +959,68 @@ def submit_observation(
 
     observation_id = str(uuid.uuid4())
     accepted_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
-    decision = select_match(
+    selection = select_match(
         connection,
         observation,
         candidate_limit=None,
-    ).decision
+    )
+    decision = selection.decision
     candidates = decision.candidates
     pending_reason = decision.pending_reason
     issue_id: str | None = None
     status = "pending"
-    if decision.issue_id is not None:
+    prior_decision: Mapping[str, object] | None = None
+    grounded_ids = {
+        *(candidate.issue_id for candidate in decision.candidates),
+        *_conservative_prior_ids(observation, selection.issues),
+    }
+    material_priors: list[tuple[str, PolicyResult, tuple[str, ...]]] = []
+    material_candidates: list[IssueCandidate] = []
+    for prior_id in sorted(grounded_ids):
+        prior_issue = selection.issues.get(prior_id)
+        if prior_issue is None:
+            continue
+        prior_policy = _policy_for_coordinates(
+            connection,
+            prior_id,
+            version=_text(prior_issue.get("dependency_version")),
+            revision=_text(prior_issue.get("dependency_revision")),
+        )
+        change = classify_material_change(_issue_evidence(prior_issue), observation)
+        prior_snapshot = _prior_decision_snapshot(prior_id, prior_policy, change.reason_codes)
+        if not change.changed or prior_snapshot is None:
+            continue
+        material_priors.append((prior_id, prior_policy, change.reason_codes))
+        existing = next(
+            (candidate for candidate in decision.candidates if candidate.issue_id == prior_id),
+            None,
+        )
+        material_candidates.append(
+            IssueCandidate(
+                issue_id=prior_id,
+                reason_codes=tuple(
+                    dict.fromkeys(
+                        (
+                            *(existing.reason_codes if existing is not None else ()),
+                            "material_change",
+                            *change.reason_codes,
+                        )
+                    )
+                ),
+                applicable=False,
+                strong=False,
+                referenced=bool(existing is not None and existing.referenced),
+            )
+        )
+    if material_priors:
+        status = "pending"
+        pending_reason = "material_change"
+        issue_id = None
+        candidates = ordered_candidates((*decision.candidates, *material_candidates))
+        if len(material_priors) == 1:
+            prior_id, prior_policy, change_codes = material_priors[0]
+            prior_decision = _prior_decision_snapshot(prior_id, prior_policy, change_codes)
+    elif decision.issue_id is not None:
         issue_id = decision.issue_id
         status = "recurrence"
     elif pending_reason is None:
@@ -631,11 +1053,26 @@ def submit_observation(
         )
         status = "created"
 
-    guidance = (
-        _guidance(connection, issue_id, observation)
-        if status == "recurrence" and issue_id is not None
-        else None
-    )
+    guidance: tuple[str, str] | None = None
+    policy_snapshot: Mapping[str, object] | None = None
+    if status == "recurrence" and issue_id is not None:
+        legacy_guidance = _guidance(connection, issue_id, observation)
+        current_policy = _policy_for_coordinates(
+            connection,
+            issue_id,
+            version=_text(observation.get("dependency_version")),
+            revision=_text(observation.get("dependency_revision")),
+        )
+        workaround = current_policy.guidance
+        if workaround is None and legacy_guidance is not None:
+            workaround = legacy_guidance[1]
+        policy_snapshot = _single_policy_snapshot(
+            issue_id,
+            current_policy,
+            workaround=workaround,
+        )
+        if policy_snapshot is None:
+            guidance = legacy_guidance
     receipt_model = IntakeReceipt(
         observation_id=observation_id,
         status=status,
@@ -644,23 +1081,10 @@ def submit_observation(
         candidates=candidates,
         next_action="reconcile_observation" if issue_id is None else None,
         guidance=guidance,
+        policy_snapshot=policy_snapshot,
+        prior_decision=prior_decision,
     )
-    receipt = receipt_model.to_bytes()
-    try:
-        screen_receipt(receipt)
-    except Exception:
-        if guidance is None:
-            raise
-        receipt_model = IntakeReceipt(
-            observation_id=observation_id,
-            status=status,
-            issue_id=issue_id,
-            pending_reason=pending_reason,
-            candidates=candidates,
-            next_action="reconcile_observation" if issue_id is None else None,
-        )
-        receipt = receipt_model.to_bytes()
-        screen_receipt(receipt)
+    receipt = _screen_new_receipt(receipt_model, screen_receipt)
 
     target = _mapping(observation.get("target"))
     diagnostic = _mapping(observation.get("diagnostic"))
