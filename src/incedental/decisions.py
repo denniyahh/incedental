@@ -262,6 +262,7 @@ class PolicyResult:
     fixed_revision: str | None = None
     fixed_source: str | None = None
     timeline: tuple[DecisionSummary, ...] = ()
+    decision_id: str | None = None
 
     def as_dict(self) -> dict[str, object]:
         result: dict[str, object] = {
@@ -272,6 +273,7 @@ class PolicyResult:
             "next_action": self.next_action,
         }
         for key, value in (
+            ("decision_id", self.decision_id),
             ("disposition", self.disposition),
             ("source_ref", self.source_ref),
             ("decision_date", self.decision_date),
@@ -1178,6 +1180,7 @@ def evaluate_decision_policy(
             "reassess_with_material_evidence",
             guidance=guidance,
             timeline=timeline,
+            decision_id=selected.decision_id,
         )
 
     categories: dict[str, list[DecisionTimelineEvent]] = {}
@@ -1232,9 +1235,14 @@ def evaluate_decision_policy(
                 False,
                 True,
                 "applicable_guidance",
+                guidance_event.disposition,
+                guidance_event.source_ref,
+                guidance_event.decision_date,
+                guidance_event.rationale,
                 next_action="apply_local_guidance",
                 guidance=guidance,
                 timeline=timeline,
+                decision_id=guidance_event.decision_id,
             )
         return PolicyResult(
             "lead",
@@ -1260,6 +1268,7 @@ def evaluate_decision_policy(
             "reuse_prior_decision",
             guidance=guidance,
             timeline=timeline,
+            decision_id=selected.decision_id,
         )
     if category == "await":
         return PolicyResult(
@@ -1274,6 +1283,7 @@ def evaluate_decision_policy(
             "collect_material_evidence",
             guidance=guidance,
             timeline=timeline,
+            decision_id=selected.decision_id,
         )
     next_action = "inspect_fix_location"
     if selected.fixed_version is not None and supplied_version is not None:
@@ -1303,6 +1313,7 @@ def evaluate_decision_policy(
         fixed_revision=selected.fixed_revision,
         fixed_source=selected.fixed_source,
         timeline=timeline,
+        decision_id=selected.decision_id,
     )
 
 
