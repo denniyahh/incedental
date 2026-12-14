@@ -981,3 +981,41 @@ def test_revision_only_fixed_evidence_excludes_an_unrelated_revision(tmp_path: P
         "investigate_possible_regression"
     )
     assert _policy(db, version=None, revision=None).next_action == "inspect_fix_location"
+
+
+@pytest.mark.parametrize(
+    ("version", "before"),
+    [
+        ("1.0", "upgrade_to_known_release"),
+        ("2.0", "investigate_possible_regression"),
+        (None, "inspect_fix_location"),
+    ],
+)
+def test_superseded_fix_cannot_drive_policy_at_any_coordinate(
+    tmp_path: Path, version: str | None, before: str
+) -> None:
+    db = _private_db(tmp_path)
+    _seed_issue(db)
+    fix = _record(
+        db,
+        _payload(
+            disposition="fixed",
+            fixed_version="2.0",
+            fixed_source="https://github.com/example/project/releases/tag/v2.0",
+        ),
+    )
+    assert _policy(db, version=version).next_action == before
+    _record(
+        db,
+        _payload(
+            source_ref="https://github.com/example/project/issues/41#issuecomment-103",
+            disposition="unclear",
+            change={"kind": "supersedes", "prior_decision_ids": [fix.decision_id]},
+        ),
+    )
+    result = _policy(db, version=version)
+    assert result.state == "lead"
+    assert result.fixed_source is None
+    assert not any(
+        entry.active for entry in result.timeline if entry.decision_id == fix.decision_id
+    )
