@@ -1,9 +1,9 @@
 ---
 phase: "08"
 slug: "agent-lookup-and-upstream-decision-history"
-status: ready
+status: validated
 nyquist_compliant: true
-wave_0_complete: false
+wave_0_complete: true
 created: "2026-12-13"
 ---
 
@@ -143,4 +143,18 @@ API-coverage note: Phase 08 uses a local Python standard-library/SQLite workflow
 - [x] Every mutation, read-only, snapshot, conflict, privacy, package-origin, and offline guard claim has a named failing control.
 - [x] Every requirement and D-01 through D-12 maps to a direct plan and acceptance test.
 - [x] The incumbent regression passed 79 tests on retry at `1c09ec2`.
-- [ ] Execution must record RED classifier evidence and final sign-off outputs before phase verification marks implementation complete.
+- [x] Plans 08-01 through 08-07 recorded RED classifier evidence and passing task gates in their summaries.
+
+## Execution Evidence
+
+The final implementation is `4c6d8ae`. The offline wheel gate passed 5 tests, including the package origin, process denial, privacy, and executable README controls. The fast gate passed 13 tests, the incumbent intake regression passed 92, and the final combined lookup and decision selection passed 61 at `623f896`, which shares the same implementation. The full suite at `4c6d8ae` passed 1,014 tests and 51 subtests with four opt-in skips. Ruff lint, Ruff formatting, and strict mypy passed.
+
+Waves 2 through 6 used their bounded plan gates and static checks. Full-suite results were recorded at waves 1 and 7.
+
+## Validation Audit 2026-12-14
+
+| Metric | Count |
+|---|---|
+| Gaps found | 0 |
+| Resolved | 0 |
+| Escalated | 0 |
