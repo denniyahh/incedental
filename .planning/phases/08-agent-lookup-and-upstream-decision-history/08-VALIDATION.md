@@ -19,7 +19,7 @@ created: "2026-12-13"
 | Full suite | `timeout 300s .venv/bin/python -m pytest -q` |
 | Static gates | `.venv/bin/ruff check .`, `.venv/bin/ruff format --check .`, and `.venv/bin/mypy src tests` |
 
-The four incumbent suites passed 79 tests in 20.86 seconds on the reviewed branch at `ab9d25c`. Phase 08 implementation tests remain execution work.
+At source baseline `1c09ec2`, the four incumbent suites timed out at 120 seconds on the first run. A retry with `timeout 300s` and the same pytest selection (`-p no:cacheprovider`) passed 79 tests in 84.96 seconds. Phase 08 implementation tests remain execution work.
 
 ## Sampling Rate
 
@@ -40,6 +40,19 @@ The four incumbent suites passed 79 tests in 20.86 seconds on the reviewed branc
 | 08-07 T1 — fast local skill/CLI contract | 7 | all seven | T-08-13, T-08-14, T-08-15 | `timeout 30s .venv/bin/python -m pytest -q tests/test_lookup_skill_contract.py tests/test_lookup_cli.py` | Command exceeds 30 seconds/nonzero, isolated skill mutation survives, command schema drifts, or the failed lookup handoff loses the observation ID. |
 | Phase 08 installed E2E gate | 7, required by 08-07 T1 | all seven | T-08-13, T-08-15 | `timeout 120s .venv/bin/python -m pytest -q tests/test_intake_acceptance.py -k 'lookup or decision or readme'` | Network/forbidden-process controls do not fail first, wrong wheel origin is used, the read environment permits fixture Git, a marked README flag mutation survives, or planted content persists/echoes. |
 
+## Local review regression controls
+
+Run these cases in the owning task commands above. Require each paired control before signing off the installed workflow.
+
+| Wave | Control | Failure condition |
+|---|---|---|
+| 2 | test_scope_binding_tracks_revocation_without_rewriting_history | A committed revocation leaves authority live, rollback loses it, or retry restores it. |
+| 3 | test_check_resolves_version_only_before_confirmation, test_check_independent_version_still_requires_revision, test_check_revoked_scope_loses_authority | Extra revision hides a version-only match, competing matches confirm, or missing, conflicting or revoked scope authorizes advice. |
+| 4 | test_pending_reconciliation_survives_policy_and_redaction, test_recurrence_after_revocation_preserves_original_receipt | New pending output loses reconciliation, a fresh occurrence inherits revoked advice, or accepted bytes change. |
+| 5 | test_show_revoked_scope_preserves_accepted_result | Revocation erases history or inspection reports the old authority as current. |
+| 6 | test_brief_respects_revision_and_live_bindings | Briefing bypasses a revision pin or revocation. |
+| 7 | test_lookup_skill_requires_check_even_after_brief | Skipping brief fails or making check optional passes. |
+
 ## Spec-Less Review Assumptions
 
 No SPEC exists. The deterministic spec-less probe reported `applicable=7` and `unresolved/unclassified=7`, covering every Phase 08 requirement ID. These are review assumptions, not automatic classifications. Each is wired directly to acceptance:
@@ -47,12 +60,12 @@ No SPEC exists. The deterministic spec-less probe reported `applicable=7` and `u
 | Requirement | Focused test | Installed-console assertion in `test_installed_cli_lookup_history_acceptance` unless named separately |
 |---|---|---|
 | AGT-01 | `test_brief_filters_project_and_version_and_is_quiet_when_empty` | Fresh project declaring affected version gets bounded results. Unrelated dependencies are quiet and unavailable has a safe nonzero result. |
-| AGT-02 | `test_check_distinguishes_no_match_from_unavailable`, `test_lookup_skill_contract_and_isolated_mutations` | Early check distinguishes match, candidates, no_match, and unavailable. Candidates withhold guidance and reads add no occurrence. |
+| AGT-02 | `test_check_distinguishes_no_match_from_unavailable`, `test_lookup_skill_contract_and_isolated_mutations` | The skill mutation test requires check with or without briefing. Early check distinguishes match, candidates, no_match, and unavailable. Candidates withhold guidance and reads add no occurrence. |
 | AGT-04 | `test_lookup_cli_json_human_list_search_show` | Use real IDs returned by log and record-decision through list/search/show. Show actual schema-2 accepted and current policy, plus sparse v1 receipt. |
 | AGT-05 | `test_check_code_only_and_validation_streams`, `test_rejected_decision_neither_persists_nor_echoes` | Prove wheel origin and guarded Python paths. `test_installed_lookup_rejected_secret_neither_persists_nor_echoes` checks both safe rejection streams and persistence. |
 | HIS-01 | `test_record_decision_preserves_append_only_attribution_and_source` | Record scoped attested source from the public issue ID. Inspect both conflicting sources and their later resolution, preserving history. |
-| HIS-02 | `test_policy_keeps_disposition_applicability_fix_and_guidance_independent` | Check an affected version with an applicable workaround and a fix elsewhere. Already-fixed version must not suggest that same upgrade. |
-| HIS-03 | `test_public_log_decision_check_recurrence_without_scope_fixtures`, `test_material_change_precedes_identity_outcome` | Public log → record-decision → check → recurrence from an absent store with no SQL scope creation. Compare equivalent suppression, grounded pending reassessment and screened replay. |
+| HIS-02 | `test_policy_keeps_disposition_applicability_fix_and_guidance_independent` | Check a version-only issue with an extra revision. Compare check and brief on a revision-pinned independent scope before and after revocation. Show retains history. Check an affected version with an applicable workaround and a fix elsewhere. Already-fixed version must not suggest that same upgrade. |
+| HIS-03 | `test_public_log_decision_check_recurrence_without_scope_fixtures`, `test_material_change_precedes_identity_outcome` | Public log → record-decision → check → recurrence from an absent store with no SQL scope creation. Compare equivalent suppression, grounded pending reassessment with reconcile_observation and screened replay. |
 
 The installed gate separately selects the fixture-Git denial control and the executable README test, including its single-flag mutation. Scope the offline guard claim to the instrumented Python paths and installed commands.
 
@@ -129,5 +142,5 @@ API-coverage note: Phase 08 uses a local Python standard-library/SQLite workflow
 - [x] All seven tasks have grounded bounded automated checks with immediate observable failure conditions.
 - [x] Every mutation, read-only, snapshot, conflict, privacy, package-origin, and offline guard claim has a named failing control.
 - [x] Every requirement and D-01 through D-12 maps to a direct plan and acceptance test.
-- [x] The incumbent regression passed 79 tests at `ab9d25c`.
+- [x] The incumbent regression passed 79 tests on retry at `1c09ec2`.
 - [ ] Execution must record RED classifier evidence and final sign-off outputs before phase verification marks implementation complete.
