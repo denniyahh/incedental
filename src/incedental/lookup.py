@@ -7,7 +7,7 @@ import binascii
 import json
 import sqlite3
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NoReturn, cast
@@ -40,6 +40,10 @@ MAX_LOOKUP_BYTES = 256 * 1024
 LOOKUP_CANDIDATE_SCAN_LIMIT = 32
 LOOKUP_PRESENTATION_LIMIT = 5
 LOOKUP_SCHEMA_VERSION = 1
+MAX_BRIEF_DEPENDENCIES = 32
+BRIEF_LIMIT_DEFAULT = 10
+BRIEF_LIMIT_MAX = 32
+BRIEF_CANDIDATE_PAGE = 32
 INSPECTION_LIMIT_DEFAULT = 10
 INSPECTION_LIMIT_MAX = 32
 SEARCH_QUERY_MAX_BYTES = 1024
@@ -57,6 +61,9 @@ _ROOT_FIELDS = frozenset(
 _TARGET_FIELDS = frozenset({"name", "ecosystem"})
 _DIAGNOSTIC_FIELDS = frozenset({"component", "condition", "code"})
 _REFERENCE_FIELDS = frozenset({"repository", "number"})
+_BRIEF_ROOT_FIELDS = frozenset({"project", "dependencies"})
+_PROJECT_FIELDS = frozenset({"name", "repository", "revision"})
+_DEPENDENCY_FIELDS = frozenset({"target", "dependency_version", "dependency_revision"})
 _OPTIONAL_STRINGS = ("operation", "dependency_version", "dependency_revision")
 _MATCH_FIELDS = (
     "target",
@@ -115,6 +122,99 @@ class LookupRequest:
     """Strictly validated dependency evidence for one local lookup."""
 
     values: Mapping[str, object]
+
+
+@dataclass(frozen=True, slots=True)
+class BriefingDependency:
+    """One normalized declared dependency tuple supplied by the caller."""
+
+    target_name: str
+    target_ecosystem: str | None
+    dependency_version: str | None
+    dependency_revision: str | None
+
+    def sort_key(self) -> tuple[str, str, str, str]:
+        return (
+            self.target_name,
+            self.target_ecosystem or "",
+            self.dependency_version or "",
+            self.dependency_revision or "",
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class BriefingRequest:
+    """One project context and its bounded declared dependency tuples."""
+
+    project: Mapping[str, object]
+    dependencies: tuple[BriefingDependency, ...]
+
+    def as_dict(self) -> dict[str, object]:
+        dependencies: list[dict[str, object]] = []
+        for dependency in self.dependencies:
+            target: dict[str, object] = {"name": dependency.target_name}
+            if dependency.target_ecosystem is not None:
+                target["ecosystem"] = dependency.target_ecosystem
+            item: dict[str, object] = {"target": target}
+            for key, value in (
+                ("dependency_version", dependency.dependency_version),
+                ("dependency_revision", dependency.dependency_revision),
+            ):
+                if value is not None:
+                    item[key] = value
+            dependencies.append(item)
+        return {"project": dict(self.project), "dependencies": dependencies}
+
+
+@dataclass(frozen=True, slots=True)
+class BriefingItem:
+    """One issue whose live sourced policy applies to a declared dependency."""
+
+    issue_id: str
+    target_name: str
+    target_ecosystem: str | None
+    dependency_version: str | None
+    dependency_revision: str | None
+    policy: Mapping[str, object]
+
+    def as_dict(self) -> dict[str, object]:
+        target: dict[str, object] = {"name": self.target_name}
+        if self.target_ecosystem is not None:
+            target["ecosystem"] = self.target_ecosystem
+        applicability = {
+            key: value
+            for key, value in (
+                ("dependency_version", self.dependency_version),
+                ("dependency_revision", self.dependency_revision),
+            )
+            if value is not None
+        }
+        result: dict[str, object] = {
+            "issue_id": self.issue_id,
+            "target": target,
+            "policy": dict(self.policy),
+        }
+        if applicability:
+            result["applicability"] = applicability
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class BriefingResult:
+    """One bounded briefing document shared by JSON and human rendering."""
+
+    project: Mapping[str, object]
+    items: tuple[BriefingItem, ...]
+    has_more: bool
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "schema_version": LOOKUP_SCHEMA_VERSION,
+            "status": "ok",
+            "project": dict(self.project),
+            "items": [item.as_dict() for item in self.items],
+            "has_more": self.has_more,
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -264,6 +364,229 @@ def read_lookup_request(path: str | None) -> LookupRequest:
     except (json.JSONDecodeError, RecursionError, ValueError) as error:
         raise LookupError("invalid_input", field="root") from error
     return LookupRequest(_validate_document(document))
+
+
+def _validate_briefing_document(document: object) -> BriefingRequest:
+    root = _object(document, "root", _BRIEF_ROOT_FIELDS)
+    for field in ("project", "dependencies"):
+        if field not in root:
+            _fail("missing_field", field)
+
+    project_input = _object(root["project"], "project", _PROJECT_FIELDS)
+    if "name" not in project_input and "repository" not in project_input:
+        _fail("missing_field", "project", "name_or_repository")
+    project: dict[str, object] = {}
+    repository = None
+    if "repository" in project_input:
+        repository_text = _string(project_input["repository"], "project.repository")
+        repository = normalize_repository(repository_text)
+        if repository is None:
+            _fail("invalid_value", "project.repository", "github_owner_repository")
+        project["repository"] = repository
+    elif "name" in project_input:
+        project["name"] = _string(project_input["name"], "project.name")
+    if "revision" in project_input:
+        project["revision"] = _string(project_input["revision"], "project.revision")
+
+    dependencies_input = root["dependencies"]
+    if (
+        not isinstance(dependencies_input, list)
+        or not 1 <= len(dependencies_input) <= MAX_BRIEF_DEPENDENCIES
+    ):
+        _fail("invalid_value", "dependencies", "one_to_32_dependencies")
+    dependencies: list[BriefingDependency] = []
+    seen: set[tuple[str, str | None, str | None, str | None]] = set()
+    for index, dependency_value in enumerate(dependencies_input):
+        field = f"dependencies[{index}]"
+        dependency = _object(dependency_value, field, _DEPENDENCY_FIELDS)
+        if "target" not in dependency:
+            _fail("missing_field", f"{field}.target")
+        target = _object(dependency["target"], f"{field}.target", _TARGET_FIELDS)
+        if "name" not in target:
+            _fail("missing_field", f"{field}.target.name")
+        target_name = _string(target["name"], f"{field}.target.name")
+        target_ecosystem = (
+            _string(target["ecosystem"], f"{field}.target.ecosystem")
+            if "ecosystem" in target
+            else None
+        )
+        normalized_name, normalized_ecosystem = normalize_target(target_name, target_ecosystem)
+        if normalized_name is None:
+            _fail("invalid_value", f"{field}.target.name", "normalized_target")
+        version = (
+            _string(dependency["dependency_version"], f"{field}.dependency_version")
+            if "dependency_version" in dependency
+            else None
+        )
+        revision = (
+            _string(dependency["dependency_revision"], f"{field}.dependency_revision")
+            if "dependency_revision" in dependency
+            else None
+        )
+        key = (normalized_name, normalized_ecosystem, version, revision)
+        if key in seen:
+            raise LookupError("duplicate_dependency", field=field)
+        seen.add(key)
+        dependencies.append(BriefingDependency(*key))
+    dependencies.sort(key=BriefingDependency.sort_key)
+    return BriefingRequest(project, tuple(dependencies))
+
+
+def read_briefing_request(path: str | None) -> BriefingRequest:
+    """Read one bounded project/dependency briefing request."""
+    raw = _read_bounded(path)
+    if len(raw) > MAX_LOOKUP_BYTES:
+        raise LookupError("input_too_large", field="root")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise LookupError("invalid_utf8", field="root") from error
+    try:
+        document = json.loads(text, object_pairs_hook=_Object, parse_constant=_reject_constant)
+    except LookupError:
+        raise
+    except (json.JSONDecodeError, RecursionError, ValueError) as error:
+        raise LookupError("invalid_input", field="root") from error
+    return _validate_briefing_document(document)
+
+
+def _brief_applicability(
+    connection: sqlite3.Connection, issue_id: str
+) -> tuple[ApplicabilityEvidence, ...]:
+    if "issue_applicability" not in getattr(connection, "schema_tables", frozenset()):
+        return ()
+    return tuple(
+        ApplicabilityEvidence(
+            str(row[0]),
+            None if row[1] is None else str(row[1]),
+            None if row[2] is None else str(row[2]),
+            bool(row[3]),
+        )
+        for row in connection.execute(
+            "SELECT id, dependency_version, dependency_revision, version_independent "
+            "FROM issue_applicability WHERE issue_id=? ORDER BY id",
+            (issue_id,),
+        )
+    )
+
+
+def _brief_candidates(
+    connection: sqlite3.Connection,
+    dependency: BriefingDependency,
+) -> Iterator[Sequence[object]]:
+    after = ""
+    while True:
+        if dependency.target_ecosystem is None:
+            page = connection.execute(
+                "SELECT issue_id, target_name, target_ecosystem, dependency_version, "
+                "dependency_revision FROM issues WHERE lower(target_name)=lower(?) "
+                "AND target_ecosystem IS NULL AND issue_id>? ORDER BY issue_id LIMIT ?",
+                (dependency.target_name, after, BRIEF_CANDIDATE_PAGE),
+            ).fetchall()
+        else:
+            page = connection.execute(
+                "SELECT issue_id, target_name, target_ecosystem, dependency_version, "
+                "dependency_revision FROM issues WHERE lower(target_name)=lower(?) "
+                "AND lower(target_ecosystem)=lower(?) AND issue_id>? "
+                "ORDER BY issue_id LIMIT ?",
+                (
+                    dependency.target_name,
+                    dependency.target_ecosystem,
+                    after,
+                    BRIEF_CANDIDATE_PAGE,
+                ),
+            ).fetchall()
+        yield from page
+        if len(page) < BRIEF_CANDIDATE_PAGE:
+            return
+        after = str(page[-1][0])
+
+
+def brief_issues(
+    request: BriefingRequest,
+    db_path: Path | None,
+    *,
+    limit: int = BRIEF_LIMIT_DEFAULT,
+    profile_patterns: Sequence[str] = (),
+) -> BriefingResult:
+    """Return live sourced guidance for declared dependencies without recording history."""
+    if type(limit) is not int or not 1 <= limit <= BRIEF_LIMIT_MAX:
+        _fail("invalid_value", "limit", "integer_1_to_32")
+    try:
+        screen_observation(request.as_dict(), profile_patterns)
+    except IntakeError as error:
+        raise LookupError(error.code, field=error.field, rule=error.rule) from error
+
+    def collect(connection: sqlite3.Connection) -> BriefingResult:
+        selected: dict[str, BriefingItem] = {}
+        for dependency in request.dependencies:
+            for row in _brief_candidates(connection, dependency):
+                issue_id = str(row[0])
+                if issue_id in selected:
+                    continue
+                issue_version = None if row[3] is None else str(row[3])
+                issue_revision = None if row[4] is None else str(row[4])
+                if not _lookup_scope_applies(
+                    supplied_version=dependency.dependency_version,
+                    supplied_revision=dependency.dependency_revision,
+                    issue_version=issue_version,
+                    issue_revision=issue_revision,
+                    applicability=_brief_applicability(connection, issue_id),
+                ):
+                    continue
+                try:
+                    policy = evaluate_decision_policy(
+                        iter_decision_timeline(connection, issue_id),
+                        supplied_version=dependency.dependency_version,
+                        supplied_revision=dependency.dependency_revision,
+                        profile_patterns=profile_patterns,
+                    )
+                except DecisionError as error:
+                    raise LookupError(
+                        error.code,
+                        field=error.field,
+                        rule=error.rule,
+                        exit_code=error.exit_code,
+                    ) from error
+                if not policy.applicable or policy.state in {"none", "lead"}:
+                    continue
+                selected[issue_id] = BriefingItem(
+                    issue_id,
+                    str(row[1]),
+                    None if row[2] is None else str(row[2]),
+                    dependency.dependency_version,
+                    dependency.dependency_revision,
+                    policy.as_dict(),
+                )
+                if len(selected) > limit:
+                    break
+            if len(selected) > limit:
+                break
+        ordered = sorted(
+            selected.values(),
+            key=lambda item: (
+                item.target_name.casefold(),
+                (item.target_ecosystem or "").casefold(),
+                item.issue_id,
+            ),
+        )
+        result = BriefingResult(
+            request.project,
+            tuple(ordered[:limit]),
+            len(ordered) > limit,
+        )
+        try:
+            screen_observation(result.as_dict(), profile_patterns)
+        except IntakeError as error:
+            raise LookupError(
+                "output_screening_failed",
+                field="result",
+                rule=error.rule,
+                exit_code=ExitCode.RUNTIME,
+            ) from error
+        return result
+
+    return _with_readonly_store(db_path, collect)
 
 
 def _candidate_output(
