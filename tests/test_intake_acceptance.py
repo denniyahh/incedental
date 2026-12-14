@@ -603,7 +603,7 @@ def test_offline_intake_acceptance(tmp_path: Path) -> None:
     )
     assert migrated["status"] == "created"
     with sqlite3.connect(legacy_db) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (2,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (3,)
         assert connection.execute(
             "SELECT issue_id FROM issues WHERE issue_id = 'legacy-issue'"
         ).fetchone() == ("legacy-issue",)
