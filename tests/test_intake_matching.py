@@ -997,15 +997,21 @@ def test_link_identity_controls_attachment_and_guidance(
         ]
 
 
-def test_live_decision_scope_controls_material_recurrence(tmp_path: Path) -> None:
+@pytest.mark.parametrize("seed_decision", [False, True])
+def test_live_decision_scope_controls_material_recurrence(
+    tmp_path: Path, seed_decision: bool
+) -> None:
     db = tmp_path / "scoped" / "intake.sqlite3"
     _seed_issue(db, "issue-scoped", applicability=(("scope-current", "2.0.0", None, False),))
-    _record_policy(db, "issue-scoped", applicability_ids=["scope-current"])
+    if seed_decision:
+        _record_policy(db, "issue-scoped", comment=701)
+    current = _record_policy(db, "issue-scoped", applicability_ids=["scope-current"])
     _, covered, _, _ = _submit(tmp_path, db, _payload("covered-nonseed", version="2.0.0"))
     _, uncovered, _, _ = _submit(tmp_path, db, _payload("uncovered-nonseed", version="3.0.0"))
     assert covered is not None and uncovered is not None
     assert covered["status"] == "recurrence"
     assert cast(dict[str, object], covered["policy_snapshot"])["suppress"] is True
+    assert cast(dict[str, object], covered["policy_snapshot"])["decision_id"] == current
     assert uncovered["status"] == "pending"
     assert uncovered["pending_reason"] == "material_change"
 

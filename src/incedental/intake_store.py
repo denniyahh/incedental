@@ -1060,10 +1060,7 @@ def submit_observation(
             _issue_evidence(prior_issue),
             observation,
             possible_regression=current.next_action == "investigate_possible_regression",
-            covered_by_prior_decision=any(
-                entry.active and entry.decision_id == prior_policy.decision_id
-                for entry in current.timeline
-            ),
+            covered_by_prior_decision=any(entry.active for entry in current.timeline),
         )
         prior_snapshot = _prior_decision_snapshot(prior_id, prior_policy, change.reason_codes)
         if not change.changed or prior_snapshot is None:

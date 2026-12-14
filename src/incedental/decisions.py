@@ -1140,6 +1140,14 @@ def evaluate_decision_policy(
         if event.decision_id in scoped and event.change_kind in CHANGE_KINDS
         for prior_id in event.prior_decision_ids
     }
+    retired_scopes: dict[str, set[DecisionScope]] = {}
+    for event in ordered:
+        if event.authoritative and event.change_kind in CHANGE_KINDS:
+            for prior_id in event.prior_decision_ids:
+                retired_scopes.setdefault(prior_id, set()).update(
+                    scope for scope in event.scopes if scope.live
+                )
+
     active = [
         event
         for event in ordered
@@ -1153,6 +1161,11 @@ def evaluate_decision_policy(
                 event.authoritative
                 and event.change_kind != "resubmission_invited"
                 and _fixed_event_relevant(event, supplied_version, supplied_revision)
+                # Fixed-release and location queries can fall outside the affected scope.
+                and any(
+                    scope.live and scope not in retired_scopes.get(event.decision_id, ())
+                    for scope in event.scopes
+                )
             )
         )
     ]
