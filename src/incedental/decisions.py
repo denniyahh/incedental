@@ -7,7 +7,7 @@ import sqlite3
 import sys
 import unicodedata
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -19,6 +19,7 @@ from incedental.intake_db import (
     open_existing_intake_db,
     write_transaction,
 )
+from incedental.intake_match import normalize_target, scope_applies, technical_match
 from incedental.models import ExitCode
 from incedental.pii import ScanError, ScanSubject, scan_strings
 
@@ -174,6 +175,125 @@ class DecisionEvent:
             "issue_id": self.issue_id,
             "outcome": "replayed" if self.replayed else "recorded",
         }
+
+
+@dataclass(frozen=True, slots=True)
+class DecisionScope:
+    """One immutable decision scope plus its current binding authority."""
+
+    dependency_version: str | None
+    dependency_revision: str | None
+    version_independent: bool
+    live: bool
+
+
+@dataclass(frozen=True, slots=True)
+class DecisionTimelineEvent:
+    """One complete immutable event used by the pure policy evaluator."""
+
+    decision_id: str
+    issue_id: str
+    source_ref: str
+    decision_date: str
+    recorded_at: str
+    append_sequence: int
+    attribution: str
+    authoritative: bool
+    disposition: str
+    rationale: str
+    excerpt: str | None
+    fixed_version: str | None
+    fixed_revision: str | None
+    fixed_source: str | None
+    change_kind: str | None
+    prior_decision_ids: tuple[str, ...]
+    scopes: tuple[DecisionScope, ...]
+    guidance: str | None
+    guidance_scope: DecisionScope | None
+
+
+@dataclass(frozen=True, slots=True)
+class DecisionSummary:
+    """Safe inspectable event summary retained in current policy output."""
+
+    decision_id: str
+    source_ref: str
+    decision_date: str
+    disposition: str
+    active: bool
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "decision_id": self.decision_id,
+            "source_ref": self.source_ref,
+            "decision_date": self.decision_date,
+            "disposition": self.disposition,
+            "active": self.active,
+        }
+
+
+DecisionCursor = tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class DecisionPage:
+    """One bounded stable-keyset page from an issue timeline."""
+
+    events: tuple[DecisionTimelineEvent, ...]
+    next_cursor: DecisionCursor | None
+
+
+@dataclass(frozen=True, slots=True)
+class PolicyResult:
+    """Current safe policy derived from an ordered immutable timeline."""
+
+    state: str
+    suppress: bool
+    applicable: bool
+    reason: str
+    disposition: str | None = None
+    source_ref: str | None = None
+    decision_date: str | None = None
+    rationale: str | None = None
+    next_action: str = "continue_local_diagnosis"
+    conflicts: tuple[DecisionSummary, ...] = ()
+    guidance: str | None = None
+    fixed_version: str | None = None
+    fixed_revision: str | None = None
+    fixed_source: str | None = None
+    timeline: tuple[DecisionSummary, ...] = ()
+
+    def as_dict(self) -> dict[str, object]:
+        result: dict[str, object] = {
+            "state": self.state,
+            "suppress": self.suppress,
+            "applicable": self.applicable,
+            "reason": self.reason,
+            "next_action": self.next_action,
+        }
+        for key, value in (
+            ("disposition", self.disposition),
+            ("source_ref", self.source_ref),
+            ("decision_date", self.decision_date),
+            ("rationale", self.rationale),
+            ("guidance", self.guidance),
+            ("fixed_version", self.fixed_version),
+            ("fixed_revision", self.fixed_revision),
+            ("fixed_source", self.fixed_source),
+        ):
+            if value is not None:
+                result[key] = value
+        if self.conflicts:
+            result["conflicts"] = [item.as_dict() for item in self.conflicts]
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class MaterialChange:
+    """Machine-readable material-change classification for later reconciliation."""
+
+    changed: bool
+    reason_codes: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -698,3 +818,539 @@ def record_decision(
     finally:
         if connection is not None:
             connection.close()
+
+
+def _table_exists(connection: sqlite3.Connection, name: str) -> bool:
+    return (
+        connection.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?", (name,)
+        ).fetchone()
+        is not None
+    )
+
+
+def _binding_live(
+    connection: sqlite3.Connection,
+    *,
+    decision_id: str,
+    binding_kind: str,
+    scope_position: int,
+    issue_id: str,
+    origin_kind: str,
+    origin_id: str | None,
+    dependency_version: str | None,
+    dependency_revision: str | None,
+    version_independent: bool,
+) -> bool:
+    if origin_kind == "issue_coordinates":
+        return True
+    if origin_id is None:
+        return False
+    binding = connection.execute(
+        "SELECT 1 FROM upstream_decision_bindings "
+        "WHERE decision_id=? AND binding_kind=? AND scope_position=? AND origin_id=?",
+        (decision_id, binding_kind, scope_position, origin_id),
+    ).fetchone()
+    if binding is None:
+        return False
+    current = connection.execute(
+        "SELECT issue_id, dependency_version, dependency_revision, version_independent "
+        "FROM issue_applicability WHERE id=?",
+        (origin_id,),
+    ).fetchone()
+    return bool(
+        current
+        == (
+            issue_id,
+            dependency_version,
+            dependency_revision,
+            int(version_independent),
+        )
+    )
+
+
+def _load_timeline_event(
+    connection: sqlite3.Connection, row: Sequence[object]
+) -> DecisionTimelineEvent:
+    decision_id = str(row[0])
+    issue_id = str(row[1])
+    scopes: list[DecisionScope] = []
+    for scope_row in connection.execute(
+        "SELECT position, origin_kind, origin_id, dependency_version, "
+        "dependency_revision, version_independent "
+        "FROM upstream_decision_applicability WHERE decision_id=? ORDER BY position",
+        (decision_id,),
+    ):
+        position = int(scope_row[0])
+        origin_kind = str(scope_row[1])
+        origin_id = None if scope_row[2] is None else str(scope_row[2])
+        version = None if scope_row[3] is None else str(scope_row[3])
+        revision = None if scope_row[4] is None else str(scope_row[4])
+        independent = bool(scope_row[5])
+        scopes.append(
+            DecisionScope(
+                version,
+                revision,
+                independent,
+                _binding_live(
+                    connection,
+                    decision_id=decision_id,
+                    binding_kind="decision",
+                    scope_position=position,
+                    issue_id=issue_id,
+                    origin_kind=origin_kind,
+                    origin_id=origin_id,
+                    dependency_version=version,
+                    dependency_revision=revision,
+                    version_independent=independent,
+                ),
+            )
+        )
+
+    guidance_row = connection.execute(
+        "SELECT guidance_text, origin_kind, origin_id, dependency_version, "
+        "dependency_revision, version_independent "
+        "FROM upstream_decision_guidance WHERE decision_id=?",
+        (decision_id,),
+    ).fetchone()
+    guidance: str | None = None
+    guidance_scope: DecisionScope | None = None
+    if guidance_row is not None:
+        guidance = str(guidance_row[0])
+        origin_kind = str(guidance_row[1])
+        origin_id = None if guidance_row[2] is None else str(guidance_row[2])
+        version = None if guidance_row[3] is None else str(guidance_row[3])
+        revision = None if guidance_row[4] is None else str(guidance_row[4])
+        independent = bool(guidance_row[5])
+        guidance_scope = DecisionScope(
+            version,
+            revision,
+            independent,
+            _binding_live(
+                connection,
+                decision_id=decision_id,
+                binding_kind="guidance",
+                scope_position=0,
+                issue_id=issue_id,
+                origin_kind=origin_kind,
+                origin_id=origin_id,
+                dependency_version=version,
+                dependency_revision=revision,
+                version_independent=independent,
+            ),
+        )
+    prior_ids = tuple(
+        str(change[0])
+        for change in connection.execute(
+            "SELECT prior_decision_id FROM upstream_decision_changes "
+            "WHERE decision_id=? ORDER BY position",
+            (decision_id,),
+        )
+    )
+    return DecisionTimelineEvent(
+        decision_id=decision_id,
+        issue_id=issue_id,
+        source_ref=str(row[2]),
+        decision_date=str(row[3]),
+        recorded_at=str(row[4]),
+        append_sequence=int(str(row[5])),
+        attribution=str(row[6]),
+        authoritative=bool(row[7]),
+        disposition=str(row[8]),
+        rationale=str(row[9]),
+        excerpt=None if row[10] is None else str(row[10]),
+        fixed_version=None if row[11] is None else str(row[11]),
+        fixed_revision=None if row[12] is None else str(row[12]),
+        fixed_source=None if row[13] is None else str(row[13]),
+        change_kind=None if row[14] is None else str(row[14]),
+        prior_decision_ids=prior_ids,
+        scopes=tuple(scopes),
+        guidance=guidance,
+        guidance_scope=guidance_scope,
+    )
+
+
+def load_decision_page(
+    connection: sqlite3.Connection,
+    issue_id: str,
+    *,
+    after: DecisionCursor | None = None,
+    limit: int = 32,
+) -> DecisionPage:
+    """Load one issue-scoped keyset page without touching v1/v2-only tables."""
+    if not 1 <= limit <= 32:
+        raise DecisionError("invalid_page_limit", field="limit")
+    if not _table_exists(connection, "upstream_decisions"):
+        return DecisionPage((), None)
+    if after is None:
+        rows = connection.execute(
+            "SELECT decision_id, issue_id, source_ref, decision_date, recorded_at, "
+            "append_sequence, attribution, authoritative, disposition, rationale, excerpt, "
+            "fixed_version, fixed_revision, fixed_source, change_kind "
+            "FROM upstream_decisions WHERE issue_id=? "
+            "ORDER BY decision_date, recorded_at, decision_id LIMIT ?",
+            (issue_id, limit + 1),
+        ).fetchall()
+    else:
+        if len(after) != 3 or not all(isinstance(item, str) for item in after):
+            raise DecisionError("invalid_cursor", field="cursor")
+        rows = connection.execute(
+            "SELECT decision_id, issue_id, source_ref, decision_date, recorded_at, "
+            "append_sequence, attribution, authoritative, disposition, rationale, excerpt, "
+            "fixed_version, fixed_revision, fixed_source, change_kind "
+            "FROM upstream_decisions WHERE issue_id=? AND "
+            "(decision_date, recorded_at, decision_id) > (?, ?, ?) "
+            "ORDER BY decision_date, recorded_at, decision_id LIMIT ?",
+            (issue_id, *after, limit + 1),
+        ).fetchall()
+    has_more = len(rows) > limit
+    selected = rows[:limit]
+    events = tuple(_load_timeline_event(connection, row) for row in selected)
+    next_cursor = (
+        (events[-1].decision_date, events[-1].recorded_at, events[-1].decision_id)
+        if has_more and events
+        else None
+    )
+    return DecisionPage(events, next_cursor)
+
+
+def iter_decision_timeline(
+    connection: sqlite3.Connection, issue_id: str
+) -> Iterator[DecisionTimelineEvent]:
+    """Yield the full stable issue timeline through pages of at most 32 events."""
+    cursor: DecisionCursor | None = None
+    while True:
+        page = load_decision_page(connection, issue_id, after=cursor)
+        yield from page.events
+        if page.next_cursor is None:
+            return
+        cursor = page.next_cursor
+
+
+def _event_scope_applies(
+    event: DecisionTimelineEvent,
+    supplied_version: str | None,
+    supplied_revision: str | None,
+) -> bool:
+    return any(
+        scope.live
+        and scope_applies(
+            supplied_version=supplied_version,
+            supplied_revision=supplied_revision,
+            covered_version=scope.dependency_version,
+            covered_revision=scope.dependency_revision,
+            version_independent=scope.version_independent,
+        )
+        for scope in event.scopes
+    )
+
+
+def _fixed_event_relevant(
+    event: DecisionTimelineEvent,
+    supplied_version: str | None,
+    supplied_revision: str | None,
+) -> bool:
+    if event.disposition != "fixed" or not any(scope.live for scope in event.scopes):
+        return False
+    return (
+        supplied_version is None
+        or supplied_version == event.fixed_version
+        or (supplied_revision is not None and supplied_revision == event.fixed_revision)
+    )
+
+
+def _guidance_applies(
+    event: DecisionTimelineEvent,
+    supplied_version: str | None,
+    supplied_revision: str | None,
+) -> bool:
+    scope = event.guidance_scope
+    return bool(
+        event.authoritative
+        and event.guidance is not None
+        and scope is not None
+        and scope.live
+        and scope_applies(
+            supplied_version=supplied_version,
+            supplied_revision=supplied_revision,
+            covered_version=scope.dependency_version,
+            covered_revision=scope.dependency_revision,
+            version_independent=scope.version_independent,
+        )
+    )
+
+
+def _screen_policy(
+    event: DecisionTimelineEvent,
+    guidance: str | None,
+    profile_patterns: Sequence[str],
+) -> str | None:
+    if not profile_patterns:
+        return guidance
+    required = (
+        ScanSubject("source_ref", event.source_ref),
+        ScanSubject("rationale", event.rationale),
+    )
+    try:
+        findings = scan_strings(required, profile_patterns)
+    except ScanError as error:
+        raise DecisionError(
+            "output_screening_failed", field="policy", exit_code=ExitCode.RUNTIME
+        ) from error
+    if findings:
+        raise DecisionError("output_screening_failed", field="policy", exit_code=ExitCode.RUNTIME)
+    if guidance is None:
+        return None
+    try:
+        return (
+            None
+            if scan_strings((ScanSubject("guidance", guidance),), profile_patterns)
+            else guidance
+        )
+    except ScanError:
+        return None
+
+
+def evaluate_decision_policy(
+    events: Iterable[DecisionTimelineEvent],
+    *,
+    supplied_version: str | None,
+    supplied_revision: str | None,
+    profile_patterns: Sequence[str] = (),
+) -> PolicyResult:
+    """Fold ordered decision evidence into one conflict-preserving current policy."""
+    ordered = tuple(events)
+    if not ordered:
+        return PolicyResult("none", False, False, "no_sourced_history", timeline=())
+    applicable = {
+        event.decision_id: bool(
+            event.authoritative
+            and event.disposition != "unclear"
+            and (
+                _event_scope_applies(event, supplied_version, supplied_revision)
+                or _fixed_event_relevant(event, supplied_version, supplied_revision)
+            )
+        )
+        for event in ordered
+    }
+    retired: set[str] = set()
+    for event in ordered:
+        if applicable[event.decision_id] and event.change_kind in CHANGE_KINDS:
+            retired.update(event.prior_decision_ids)
+    active = [
+        event
+        for event in ordered
+        if applicable[event.decision_id] and event.decision_id not in retired
+    ]
+    active_ids = {event.decision_id for event in active}
+    timeline = tuple(
+        DecisionSummary(
+            event.decision_id,
+            event.source_ref,
+            event.decision_date,
+            event.disposition,
+            event.decision_id in active_ids,
+        )
+        for event in ordered
+    )
+    guidance_events = [
+        event
+        for event in ordered
+        if event.decision_id not in retired
+        and _guidance_applies(event, supplied_version, supplied_revision)
+    ]
+    guidance_event = max(guidance_events, key=lambda event: event.append_sequence, default=None)
+    guidance = None if guidance_event is None else guidance_event.guidance
+
+    invitations = [event for event in active if event.change_kind == "resubmission_invited"]
+    if invitations:
+        selected = max(invitations, key=lambda event: event.append_sequence)
+        guidance = _screen_policy(selected, guidance, profile_patterns)
+        return PolicyResult(
+            "reassessment",
+            False,
+            True,
+            "resubmission_invited",
+            selected.disposition,
+            selected.source_ref,
+            selected.decision_date,
+            selected.rationale,
+            "reassess_with_material_evidence",
+            guidance=guidance,
+            timeline=timeline,
+        )
+
+    categories: dict[str, list[DecisionTimelineEvent]] = {}
+    suppressing = {"duplicate", "intended_behavior", "wont_fix", "out_of_scope"}
+    awaiting = {"insufficient_information", "cannot_reproduce", "unsupported_version"}
+    for event in active:
+        category = (
+            "suppress"
+            if event.disposition in suppressing
+            else "await"
+            if event.disposition in awaiting
+            else "fixed"
+            if event.disposition == "fixed"
+            else "lead"
+        )
+        categories.setdefault(category, []).append(event)
+    actionable_categories = [key for key in ("suppress", "await", "fixed") if key in categories]
+    if len(actionable_categories) > 1:
+        representatives = tuple(
+            max(categories[key], key=lambda event: event.append_sequence)
+            for key in actionable_categories
+        )
+        conflicts = tuple(
+            DecisionSummary(
+                event.decision_id,
+                event.source_ref,
+                event.decision_date,
+                event.disposition,
+                True,
+            )
+            for event in sorted(
+                representatives,
+                key=lambda item: (item.decision_date, item.recorded_at, item.decision_id),
+            )
+        )
+        for representative in representatives:
+            _screen_policy(representative, None, profile_patterns)
+        return PolicyResult(
+            "conflict",
+            False,
+            True,
+            "conflicting_sourced_decisions",
+            next_action="review_conflicting_sources",
+            conflicts=conflicts,
+            timeline=timeline,
+        )
+    if not actionable_categories:
+        if guidance_event is not None:
+            guidance = _screen_policy(guidance_event, guidance, profile_patterns)
+            return PolicyResult(
+                "guidance",
+                False,
+                True,
+                "applicable_guidance",
+                next_action="apply_local_guidance",
+                guidance=guidance,
+                timeline=timeline,
+            )
+        return PolicyResult(
+            "lead",
+            False,
+            False,
+            "non_authoritative_or_unclear_history",
+            timeline=timeline,
+        )
+
+    category = actionable_categories[0]
+    selected = max(categories[category], key=lambda event: event.append_sequence)
+    guidance = _screen_policy(selected, guidance, profile_patterns)
+    if category == "suppress":
+        return PolicyResult(
+            "suppress",
+            True,
+            True,
+            "equivalent_sourced_disposition",
+            selected.disposition,
+            selected.source_ref,
+            selected.decision_date,
+            selected.rationale,
+            "reuse_prior_decision",
+            guidance=guidance,
+            timeline=timeline,
+        )
+    if category == "await":
+        return PolicyResult(
+            "await_material_evidence",
+            False,
+            True,
+            "material_evidence_required",
+            selected.disposition,
+            selected.source_ref,
+            selected.decision_date,
+            selected.rationale,
+            "collect_material_evidence",
+            guidance=guidance,
+            timeline=timeline,
+        )
+    next_action = "inspect_fix_location"
+    if selected.fixed_version is not None and supplied_version is not None:
+        next_action = (
+            "investigate_possible_regression"
+            if supplied_version == selected.fixed_version
+            else "upgrade_to_known_release"
+        )
+    elif (
+        selected.fixed_revision is not None
+        and supplied_revision is not None
+        and supplied_revision == selected.fixed_revision
+    ):
+        next_action = "investigate_possible_regression"
+    return PolicyResult(
+        "fixed",
+        False,
+        True,
+        "sourced_fix",
+        selected.disposition,
+        selected.source_ref,
+        selected.decision_date,
+        selected.rationale,
+        next_action,
+        guidance=guidance,
+        fixed_version=selected.fixed_version,
+        fixed_revision=selected.fixed_revision,
+        fixed_source=selected.fixed_source,
+        timeline=timeline,
+    )
+
+
+def _technical_issue(evidence: Mapping[str, object]) -> dict[str, object]:
+    target = evidence.get("target")
+    target_map = target if isinstance(target, Mapping) else {}
+    diagnostic = evidence.get("diagnostic")
+    diagnostic_map = diagnostic if isinstance(diagnostic, Mapping) else {}
+    target_name, target_ecosystem = normalize_target(
+        target_map.get("name"), target_map.get("ecosystem")
+    )
+    return {
+        "target_name": target_name,
+        "target_ecosystem": target_ecosystem,
+        "operation": evidence.get("operation"),
+        "diagnostic_component": diagnostic_map.get("component"),
+        "diagnostic_condition": diagnostic_map.get("condition"),
+        "diagnostic_code": diagnostic_map.get("code"),
+    }
+
+
+def classify_material_change(
+    prior_evidence: Mapping[str, object],
+    submitted_evidence: Mapping[str, object],
+    *,
+    new_sourced_guidance: bool = False,
+    possible_regression: bool = False,
+) -> MaterialChange:
+    """Classify only structured applicability, technical, and sourced changes."""
+    reasons: list[str] = []
+    prior_coordinates = (
+        prior_evidence.get("dependency_version"),
+        prior_evidence.get("dependency_revision"),
+    )
+    submitted_coordinates = (
+        submitted_evidence.get("dependency_version"),
+        submitted_evidence.get("dependency_revision"),
+    )
+    if prior_coordinates != submitted_coordinates:
+        reasons.append("applicability_changed")
+    if possible_regression:
+        reasons.append("possible_regression")
+    strong, _ = technical_match(submitted_evidence, _technical_issue(prior_evidence))
+    prior_strong, _ = technical_match(prior_evidence, _technical_issue(prior_evidence))
+    if prior_strong and not strong:
+        reasons.append("technical_failure_changed")
+    if new_sourced_guidance:
+        reasons.append("new_sourced_guidance")
+    if not reasons:
+        reasons.append("no_material_change")
+    return MaterialChange(reasons != ["no_material_change"], tuple(reasons))

@@ -10,9 +10,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NoReturn
 
+from incedental.decisions import (
+    DecisionError,
+    evaluate_decision_policy,
+    iter_decision_timeline,
+)
 from incedental.intake import IntakeError, screen_observation
 from incedental.intake_db import IntakeDatabaseError, open_readonly_intake_db
-from incedental.intake_match import IssueCandidate
+from incedental.intake_match import ApplicabilityEvidence, IssueCandidate, scope_applies
 from incedental.intake_store import MatchSelection, select_match
 from incedental.models import ExitCode
 
@@ -103,6 +108,7 @@ class LookupResult:
     candidates: tuple[Mapping[str, object], ...] = ()
     has_more: bool = False
     reason_code: str | None = None
+    policy: Mapping[str, object] | None = None
 
     def as_dict(self) -> dict[str, object]:
         result: dict[str, object] = {
@@ -115,6 +121,8 @@ class LookupResult:
                 match_evidence=list(self.match_evidence),
                 next_action="inspect_issue",
             )
+            if self.policy is not None:
+                result["policy"] = self.policy
         elif self.status == "candidates":
             result.update(candidates=list(self.candidates), has_more=self.has_more)
         elif self.status == "unavailable":
@@ -298,6 +306,30 @@ def _selection_result(selection: MatchSelection, request: LookupRequest) -> Look
     return LookupResult("no_match")
 
 
+def _lookup_scope_applies(
+    *,
+    supplied_version: str | None,
+    supplied_revision: str | None,
+    issue_version: str | None,
+    issue_revision: str | None,
+    applicability: Sequence[ApplicabilityEvidence],
+) -> bool:
+    alternatives = (
+        ApplicabilityEvidence("issue_coordinates", issue_version, issue_revision, False),
+        *applicability,
+    )
+    return any(
+        scope_applies(
+            supplied_version=supplied_version,
+            supplied_revision=supplied_revision,
+            covered_version=evidence.dependency_version,
+            covered_revision=evidence.dependency_revision,
+            version_independent=evidence.version_independent,
+        )
+        for evidence in alternatives
+    )
+
+
 def check_issue(
     request: LookupRequest,
     db_path: Path | None,
@@ -315,8 +347,39 @@ def check_issue(
             connection,
             request.values,
             candidate_limit=LOOKUP_CANDIDATE_SCAN_LIMIT,
+            applicability_predicate=_lookup_scope_applies,
         )
         result = _selection_result(selection, request)
+        if result.status == "match" and result.issue_id is not None:
+            try:
+                policy = evaluate_decision_policy(
+                    iter_decision_timeline(connection, result.issue_id),
+                    supplied_version=(
+                        str(request.values["dependency_version"])
+                        if isinstance(request.values.get("dependency_version"), str)
+                        else None
+                    ),
+                    supplied_revision=(
+                        str(request.values["dependency_revision"])
+                        if isinstance(request.values.get("dependency_revision"), str)
+                        else None
+                    ),
+                    profile_patterns=profile_patterns,
+                )
+            except DecisionError as error:
+                raise LookupError(
+                    error.code,
+                    field=error.field,
+                    rule=error.rule,
+                    exit_code=error.exit_code,
+                ) from error
+            if policy.state != "none":
+                result = LookupResult(
+                    result.status,
+                    issue_id=result.issue_id,
+                    match_evidence=result.match_evidence,
+                    policy=policy.as_dict(),
+                )
         try:
             screen_observation(result.as_dict(), profile_patterns)
         except IntakeError as error:

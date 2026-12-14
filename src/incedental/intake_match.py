@@ -128,6 +128,30 @@ def version_applies(
     )
 
 
+def scope_applies(
+    *,
+    supplied_version: str | None,
+    supplied_revision: str | None,
+    covered_version: str | None,
+    covered_revision: str | None,
+    version_independent: bool,
+) -> bool:
+    """Match every constrained scope dimension without rejecting safe extras."""
+    clean_supplied_version = _clean(supplied_version)
+    clean_supplied_revision = _clean(supplied_revision)
+    clean_covered_version = _clean(covered_version)
+    clean_covered_revision = _clean(covered_revision)
+    if (
+        not version_independent
+        and clean_covered_version is not None
+        and clean_supplied_version != clean_covered_version
+    ):
+        return False
+    if clean_covered_revision is not None:
+        return clean_supplied_revision == clean_covered_revision
+    return clean_covered_version is not None or version_independent
+
+
 def diagnostic_codes_conflict(supplied: object, recorded: object) -> bool:
     """Compare optional diagnostic codes when both reports supply one."""
     supplied_code = _clean(supplied)
