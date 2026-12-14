@@ -566,3 +566,351 @@ def test_scope_binding_tracks_revocation_without_rewriting_history(tmp_path: Pat
     decisions = importlib.import_module("incedental.decisions")
     with pytest.raises(decisions.DecisionError, match="unsupported_schema"):
         _record(db, _payload(rationale="A new event after trigger removal."))
+
+
+def _policy_api() -> object:
+    decisions = importlib.import_module("incedental.decisions")
+    required = (
+        "load_decision_page",
+        "iter_decision_timeline",
+        "evaluate_decision_policy",
+        "classify_material_change",
+    )
+    missing = [name for name in required if not hasattr(decisions, name)]
+    assert not missing, f"decision policy API is missing: {', '.join(missing)}"
+    return decisions
+
+
+def _policy(
+    db: Path,
+    *,
+    version: str | None = "1.0",
+    revision: str | None = None,
+    issue_id: str = "issue-1",
+    patterns: tuple[str, ...] = (),
+) -> object:
+    decisions = _policy_api()
+    with sqlite3.connect(db) as connection:
+        events = decisions.iter_decision_timeline(connection, issue_id)
+        return decisions.evaluate_decision_policy(
+            events,
+            supplied_version=version,
+            supplied_revision=revision,
+            profile_patterns=patterns,
+        )
+
+
+def test_conflicting_sourced_decisions_disable_suppression(tmp_path: Path) -> None:
+    db = _private_db(tmp_path)
+    _seed_issue(db)
+    first = _record(db, _payload(disposition="wont_fix"))
+    accepted = _policy(db)
+    assert accepted.suppress is True
+    assert accepted.state == "suppress"
+
+    second = _record(
+        db,
+        _payload(
+            source_ref="https://github.com/example/project/issues/41#issuecomment-201",
+            decision_date="2026-12-15",
+            disposition="fixed",
+            rationale="The maintainer later identified a fix.",
+            fixed_version="2.0",
+            fixed_source="https://github.com/example/project/releases/tag/v2.0",
+        ),
+    )
+    conflicted = _policy(db)
+
+    assert conflicted.state == "conflict"
+    assert conflicted.suppress is False
+    assert [(item.decision_id, item.decision_date) for item in conflicted.conflicts] == [
+        (first.decision_id, "2026-12-14"),
+        (second.decision_id, "2026-12-15"),
+    ]
+    assert [item.source_ref for item in conflicted.conflicts] == [
+        "https://github.com/example/project/issues/41#issuecomment-100",
+        "https://github.com/example/project/issues/41#issuecomment-201",
+    ]
+
+
+def test_policy_keeps_disposition_applicability_fix_and_guidance_independent(
+    tmp_path: Path,
+) -> None:
+    db = _private_db(tmp_path)
+    _seed_issue(db)
+    _record(
+        db,
+        _payload(
+            disposition="fixed",
+            fixed_version="2.0",
+            fixed_revision="fix-rev",
+            fixed_source="https://github.com/example/project/releases/tag/v2.0",
+            guidance={
+                "text": "Keep the compatibility flag enabled.",
+                "use_issue_coordinates": True,
+            },
+        ),
+    )
+
+    policy = _policy(db)
+    assert policy.disposition == "fixed"
+    assert policy.applicable is True
+    assert policy.fixed_version == "2.0"
+    assert policy.fixed_revision == "fix-rev"
+    assert policy.guidance == "Keep the compatibility flag enabled."
+    assert policy.next_action == "upgrade_to_known_release"
+
+
+def test_material_change_matrix_is_structured() -> None:
+    decisions = _policy_api()
+    prior = {
+        "target": {"name": "example-lib", "ecosystem": "python"},
+        "operation": "parse",
+        "diagnostic": {"component": "decoder", "condition": "missing field", "code": "E1"},
+        "dependency_version": "1.0",
+        "detail": "old prose",
+    }
+    prose = {**prior, "detail": "new prose only"}
+    uncovered = {**prose, "dependency_version": "2.0"}
+    technical = {
+        **prior,
+        "diagnostic": {"component": "decoder", "condition": "wrong token", "code": "E2"},
+    }
+
+    assert decisions.classify_material_change(prior, prose).reason_codes == ("no_material_change",)
+    assert decisions.classify_material_change(prior, uncovered).reason_codes == (
+        "applicability_changed",
+    )
+    assert decisions.classify_material_change(prior, technical).reason_codes == (
+        "technical_failure_changed",
+    )
+    assert decisions.classify_material_change(
+        prior, prose, new_sourced_guidance=True
+    ).reason_codes == ("new_sourced_guidance",)
+
+
+def test_fixed_policy_recommends_only_known_relevant_release(tmp_path: Path) -> None:
+    db = _private_db(tmp_path)
+    _seed_issue(db)
+    _record(
+        db,
+        _payload(
+            disposition="fixed",
+            fixed_revision="fix-rev",
+            fixed_source="https://github.com/example/project/commit/abcdef1",
+            guidance={"text": "Keep the local workaround.", "use_issue_coordinates": True},
+        ),
+    )
+    branch_only = _policy(db)
+    assert branch_only.next_action == "inspect_fix_location"
+    assert branch_only.guidance == "Keep the local workaround."
+
+    release_db = _private_db(tmp_path, "release.sqlite3")
+    _seed_issue(release_db)
+    _record(
+        release_db,
+        _payload(
+            disposition="fixed",
+            fixed_version="2.0",
+            fixed_source="https://github.com/example/project/releases/tag/v2.0",
+        ),
+    )
+    assert _policy(release_db).next_action == "upgrade_to_known_release"
+    assert _policy(release_db, version="2.0").next_action == "investigate_possible_regression"
+    assert _policy(release_db, version=None).next_action == "inspect_fix_location"
+
+
+def test_inference_and_unclear_closure_never_suppress(tmp_path: Path) -> None:
+    db = _private_db(tmp_path)
+    _seed_issue(db)
+    _record(
+        db,
+        _payload(
+            attribution="operator_inference",
+            disposition="wont_fix",
+            rationale="An operator inferred intent from closure.",
+        ),
+    )
+    _record(
+        db,
+        _payload(
+            source_ref="https://github.com/example/project/issues/41#issuecomment-202",
+            decision_date="2026-12-15",
+            disposition="unclear",
+            rationale="The closure does not state a decision.",
+        ),
+    )
+    policy = _policy(db)
+    assert policy.state == "lead"
+    assert policy.suppress is False
+    assert len(policy.timeline) == 2
+
+
+def test_policy_folds_bounded_timeline_pages_without_missing_conflict(tmp_path: Path) -> None:
+    db = _private_db(tmp_path)
+    _seed_issue(db)
+    first = _record(db, _payload(disposition="wont_fix"))
+    for number in range(31):
+        _record(
+            db,
+            _payload(
+                source_ref=(
+                    f"https://github.com/example/project/issues/41#issuecomment-{300 + number}"
+                ),
+                rationale=f"Compatible maintainer restatement {number}.",
+            ),
+        )
+    last = _record(
+        db,
+        _payload(
+            source_ref="https://github.com/example/project/issues/41#issuecomment-400",
+            disposition="fixed",
+            rationale="The maintainer supplied a later fixed release.",
+            fixed_version="2.0",
+            fixed_source="https://github.com/example/project/releases/tag/v2.0",
+        ),
+    )
+
+    decisions = _policy_api()
+    with sqlite3.connect(db) as connection:
+        page = decisions.load_decision_page(connection, "issue-1")
+        assert len(page.events) == 32 and page.next_cursor is not None
+        all_events = tuple(decisions.iter_decision_timeline(connection, "issue-1"))
+        assert len(all_events) == 33
+        policy = decisions.evaluate_decision_policy(
+            iter(all_events), supplied_version="1.0", supplied_revision=None
+        )
+    assert policy.state == "conflict"
+    assert {event.decision_id for event in policy.conflicts} == {
+        first.decision_id,
+        last.decision_id,
+    }
+
+
+def test_policy_authority_requires_only_constrained_coordinates() -> None:
+    match = importlib.import_module("incedental.intake_match")
+    assert hasattr(match, "scope_applies"), "scope_applies is missing"
+    applies = match.scope_applies
+    assert applies(
+        supplied_version="1.0",
+        supplied_revision="extra",
+        covered_version="1.0",
+        covered_revision=None,
+        version_independent=False,
+    )
+    assert not applies(
+        supplied_version=None,
+        supplied_revision="extra",
+        covered_version="1.0",
+        covered_revision=None,
+        version_independent=False,
+    )
+    assert applies(
+        supplied_version="99",
+        supplied_revision="rev-one",
+        covered_version=None,
+        covered_revision="rev-one",
+        version_independent=True,
+    )
+    assert not applies(
+        supplied_version="99",
+        supplied_revision=None,
+        covered_version=None,
+        covered_revision="rev-one",
+        version_independent=True,
+    )
+    assert applies(
+        supplied_version=None,
+        supplied_revision=None,
+        covered_version=None,
+        covered_revision=None,
+        version_independent=True,
+    )
+    assert not applies(
+        supplied_version=None,
+        supplied_revision=None,
+        covered_version=None,
+        covered_revision=None,
+        version_independent=False,
+    )
+
+
+def test_policy_scoped_resolution_preserves_the_timeline(tmp_path: Path) -> None:
+    db = _private_db(tmp_path)
+    _seed_issue(db)
+    first = _record(db, _payload(disposition="wont_fix"))
+    second = _record(
+        db,
+        _payload(
+            source_ref="https://github.com/example/project/issues/41#issuecomment-501",
+            decision_date="2026-12-15",
+            disposition="fixed",
+            rationale="A fixed release was proposed.",
+            fixed_version="2.0",
+            fixed_source="https://github.com/example/project/releases/tag/v2.0",
+        ),
+    )
+    _record(
+        db,
+        _payload(
+            source_ref="https://github.com/example/project/issues/41",
+            decision_date="2026-12-16",
+            attribution="operator_inference",
+            maintainer_attested=False,
+            disposition="unclear",
+            rationale="An unrelated later observation.",
+        ),
+    )
+    assert _policy(db).state == "conflict"
+    resolution = _record(
+        db,
+        _payload(
+            source_ref="https://github.com/example/project/issues/41#issuecomment-502",
+            decision_date="2026-12-17",
+            disposition="wont_fix",
+            rationale="The maintainer resolved both disputed statements.",
+            change={
+                "kind": "supersedes",
+                "prior_decision_ids": [first.decision_id, second.decision_id],
+            },
+        ),
+    )
+    policy = _policy(db)
+    assert policy.state == "suppress"
+    assert policy.suppress is True
+    assert policy.source_ref.endswith("#issuecomment-502")
+    assert len(policy.timeline) == 4
+    assert {item.decision_id for item in policy.timeline if not item.active} >= {
+        first.decision_id,
+        second.decision_id,
+    }
+    assert resolution.decision_id in {item.decision_id for item in policy.timeline}
+
+
+def test_policy_equal_fixed_release_and_required_screening(tmp_path: Path) -> None:
+    db = _private_db(tmp_path)
+    _seed_issue(db)
+    _record(
+        db,
+        _payload(
+            disposition="fixed",
+            fixed_version="2.0",
+            fixed_source="https://github.com/example/project/releases/tag/v2.0",
+        ),
+    )
+    assert _policy(db).next_action == "upgrade_to_known_release"
+    assert _policy(db, version="2.0").next_action == "investigate_possible_regression"
+    with pytest.raises(importlib.import_module("incedental.decisions").DecisionError) as screened:
+        _policy(db, patterns=("github\\.com",))
+    assert screened.value.code == "output_screening_failed"
+
+
+@pytest.mark.parametrize("schema_version", [1, 2])
+def test_legacy_decision_iterator_is_empty(tmp_path: Path, schema_version: int) -> None:
+    db = _private_db(tmp_path, f"legacy-{schema_version}.sqlite3")
+    _seed_issue(db)
+    connection = sqlite3.connect(db, autocommit=True)
+    _set_legacy_schema(connection, schema_version)
+    decisions = _policy_api()
+    assert tuple(decisions.iter_decision_timeline(connection, "issue-1")) == ()
+    connection.close()

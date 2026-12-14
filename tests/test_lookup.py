@@ -561,3 +561,163 @@ def test_uninitialized_and_stale_wal_sidecars_refuse_before_connect(
     with pytest.raises(intake_db.IntakeDatabaseError):
         intake_db.open_readonly_intake_db(db)
     assert called is False
+
+
+def _record_lookup_policy(
+    db: Path,
+    issue_id: str,
+    *,
+    use_issue_coordinates: bool = True,
+    applicability_ids: list[str] | None = None,
+    guidance: dict[str, object] | None = None,
+) -> str:
+    decisions = importlib.import_module("incedental.decisions")
+    payload: dict[str, object] = {
+        "issue_id": issue_id,
+        "source_ref": "https://github.com/example/project/issues/41#issuecomment-700",
+        "decision_date": "2026-12-14",
+        "disposition": "wont_fix",
+        "rationale": "The maintainer confirmed the reported behavior is intentional.",
+        "attribution": "maintainer_statement",
+        "maintainer_attested": True,
+        "use_issue_coordinates": use_issue_coordinates,
+    }
+    if applicability_ids is not None:
+        payload["applicability_ids"] = applicability_ids
+    if guidance is not None:
+        payload["guidance"] = guidance
+    value = decisions.read_decision_input(json.dumps(payload).encode())
+    return str(decisions.record_decision(value, db).decision_id)
+
+
+def _policy_from_result(result: dict[str, object]) -> dict[str, object]:
+    policy = result.get("policy")
+    assert isinstance(policy, dict), "confirmed lookup did not include current policy"
+    return policy
+
+
+def test_check_resolves_version_only_before_confirmation(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = _private_db(tmp_path)
+    _seed_issue(db, "issue-version", version="1.2.3", link=("owner/repo", 9))
+    _record_lookup_policy(db, "issue-version")
+
+    with_revision = _request(dependency_revision="extra-revision")
+    code, result, stderr = _run_check(tmp_path, capsys, db, with_revision)
+    assert code == 0 and stderr == ""
+    assert isinstance(result, dict) and result["status"] == "match"
+    assert result["issue_id"] == "issue-version"
+    assert _policy_from_result(result)["suppress"] is True
+
+    changed_version = _request(dependency_version="9.9.9", dependency_revision="extra-revision")
+    _, uncovered, _ = _run_check(tmp_path, capsys, db, changed_version)
+    assert isinstance(uncovered, dict) and uncovered["status"] == "candidates"
+    assert "policy" not in uncovered
+
+    referenced = _request(
+        issue_ref={"repository": "owner/repo", "number": 9},
+        dependency_revision="extra-revision",
+    )
+    _, linked, _ = _run_check(tmp_path, capsys, db, referenced)
+    assert isinstance(linked, dict) and linked["status"] == "match"
+    assert _policy_from_result(linked)["suppress"] is True
+
+    _seed_issue(db, "issue-competing", version="1.2.3")
+    _, ambiguous, _ = _run_check(tmp_path, capsys, db, with_revision)
+    assert isinstance(ambiguous, dict) and ambiguous["status"] == "candidates"
+    assert "policy" not in ambiguous
+
+
+def test_check_independent_version_still_requires_revision(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = _private_db(tmp_path)
+    _seed_issue(db, "issue-revision", version=None, link=("owner/repo", 10))
+    with sqlite3.connect(db) as connection:
+        connection.execute(
+            "UPDATE issues SET dependency_revision='rev-one' WHERE issue_id=?", ("issue-revision",)
+        )
+        connection.execute(
+            "INSERT INTO issue_applicability VALUES "
+            "('scope-rev','issue-revision',NULL,'rev-one',1,'verified revision')"
+        )
+        connection.commit()
+    _record_lookup_policy(
+        db,
+        "issue-revision",
+        use_issue_coordinates=False,
+        applicability_ids=["scope-rev"],
+        guidance={"text": "Keep revision one.", "applicability_id": "scope-rev"},
+    )
+
+    matching = _request(dependency_version="99.0", dependency_revision="rev-one")
+    _, matched, _ = _run_check(tmp_path, capsys, db, matching)
+    assert isinstance(matched, dict) and matched["status"] == "match"
+    policy = _policy_from_result(matched)
+    assert policy["guidance"] == "Keep revision one."
+
+    for label, revision in (("missing", None), ("different", "rev-two")):
+        request = _request(dependency_version="99.0")
+        if revision is not None:
+            request["dependency_revision"] = revision
+        _, withheld, _ = _run_check(tmp_path, capsys, db, request)
+        assert isinstance(withheld, dict), label
+        assert withheld["status"] != "match", label
+        assert "policy" not in withheld, label
+
+    referenced = _request(
+        issue_ref={"repository": "owner/repo", "number": 10},
+        dependency_version="99.0",
+        dependency_revision="rev-one",
+    )
+    _, linked, _ = _run_check(tmp_path, capsys, db, referenced)
+    assert isinstance(linked, dict) and linked["status"] == "match"
+
+
+def test_check_revoked_scope_loses_authority(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = _private_db(tmp_path)
+    _seed_issue(db, "issue-revoked", version="1.2.3")
+    with sqlite3.connect(db) as connection:
+        connection.execute(
+            "INSERT INTO issue_applicability VALUES "
+            "('scope-decision','issue-revoked','1.2.3',NULL,0,'decision')"
+        )
+        connection.execute(
+            "INSERT INTO issue_applicability VALUES "
+            "('scope-guidance','issue-revoked','1.2.3',NULL,0,'guidance')"
+        )
+        connection.commit()
+    _record_lookup_policy(
+        db,
+        "issue-revoked",
+        use_issue_coordinates=False,
+        applicability_ids=["scope-decision"],
+        guidance={"text": "Retain the scoped workaround.", "applicability_id": "scope-guidance"},
+    )
+
+    _, before, _ = _run_check(tmp_path, capsys, db, _request())
+    assert isinstance(before, dict) and before["status"] == "match"
+    before_policy = _policy_from_result(before)
+    assert before_policy["suppress"] is True
+    assert before_policy["guidance"] == "Retain the scoped workaround."
+
+    with sqlite3.connect(db) as connection:
+        connection.execute("DELETE FROM issue_applicability WHERE id='scope-decision'")
+        connection.commit()
+    _, decision_revoked, _ = _run_check(tmp_path, capsys, db, _request())
+    assert isinstance(decision_revoked, dict) and decision_revoked["status"] == "match"
+    decision_policy = _policy_from_result(decision_revoked)
+    assert decision_policy["suppress"] is False
+    assert decision_policy["guidance"] == "Retain the scoped workaround."
+
+    with sqlite3.connect(db) as connection:
+        connection.execute("DELETE FROM issue_applicability WHERE id='scope-guidance'")
+        connection.commit()
+    _, all_revoked, _ = _run_check(tmp_path, capsys, db, _request())
+    assert isinstance(all_revoked, dict) and all_revoked["status"] == "match"
+    final_policy = _policy_from_result(all_revoked)
+    assert final_policy["suppress"] is False
+    assert "guidance" not in final_policy
