@@ -56,7 +56,7 @@ Agents can recognize and record dependency failures locally. Incedental then rec
 **Wave 4** *(blocked on Wave 3 completion)*
 - [x] 07-04-PLAN.md — Verify the installed offline workflow and document intake.
 
-### Phase 08: Agent Lookup and Upstream Decision History
+### Phase 8: Agent Lookup and Upstream Decision History
 
 **Goal**: Agents can find applicable workarounds and understand earlier upstream decisions before beginning a new investigation.
 **Depends on**: Phase 07
