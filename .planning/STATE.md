@@ -5,16 +5,16 @@ milestone_name: Dependency Incident Management MVP
 current_phase: 08
 current_phase_name: Agent Lookup and Upstream Decision History
 status: executing
-stopped_at: Completed 08-01-PLAN.md
-last_updated: "2026-12-14T17:46:48.445Z"
+stopped_at: Completed 08-02-PLAN.md
+last_updated: "2026-12-14T18:12:57.572Z"
 last_activity: 2026-12-14
 last_activity_desc: Phase 08 execution started
-state_head: 233ecd185e61d5135a076285c530544f1ca5fce1
+state_head: 7db5b674e40e41b309148398437a0d5da77faecd
 progress:
   total_phases: 6
   completed_phases: 1
   total_plans: 11
-  completed_plans: 5
+  completed_plans: 6
   percent: 17
 ---
 
@@ -30,8 +30,8 @@ See: .planning/PROJECT.md (updated 2026-12-13)
 ## Current Position
 
 Phase: 08 (Agent Lookup and Upstream Decision History) — EXECUTING
-Plan: 2 of 7
-Status: Executing Phase 08
+Plan: 3 of 7
+Status: Ready to execute
 Last activity: 2026-12-14 — Phase 08 execution started
 
 
@@ -82,6 +82,7 @@ Last activity: 2026-12-14 — Phase 08 execution started
 | Phase 02 P08 | 3 min | 2 tasks | 3 files |
 | Phase 02 P09 | 3min | 2 tasks | 3 files |
 | Phase 08 P01 | 20 min | 1 tasks | 5 files |
+| Phase 08 P02 | 20min | 1 tasks | 6 files |
 
 ## Accumulated Context
 
@@ -139,6 +140,8 @@ Recent decisions affecting current work:
 - [Phase 02]: Plan 09: only a directory fsync failure after os.replace sets LogWriteError.replaced
 - [Phase 08]: Only verified private v1/v2 rollback-journal stores enter lookup; lookup never initializes or migrates a store.
 - [Phase 08]: Any 32-row lookup-source overflow remains non-actionable and returns candidates rather than match or no_match.
+- [Phase 08]: A decision is authoritative only with maintainer attribution, explicit offline attestation, and a specific HTTPS statement locator; general locators and inference remain leads.
+- [Phase 08]: Immutable decision and guidance scope snapshots are separate from live ID-backed bindings invalidated by delete, update, or replacement.
 
 ### Pending Todos
 
@@ -172,8 +175,8 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-14T17:45:55.525Z
-Stopped at: Completed 08-01-PLAN.md
+Last session: 2026-12-14T18:12:57.205Z
+Stopped at: Completed 08-02-PLAN.md
 Resume file: None
 
 ## Operator Next Steps
