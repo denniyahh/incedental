@@ -5,16 +5,16 @@ milestone_name: Dependency Incident Management MVP
 current_phase: 08
 current_phase_name: Agent Lookup and Upstream Decision History
 status: executing
-stopped_at: Completed 08-04-PLAN.md
-last_updated: "2026-12-14T18:45:56.641Z"
+stopped_at: Completed 08-05-PLAN.md
+last_updated: "2026-12-14T19:03:49.692Z"
 last_activity: 2026-12-14
 last_activity_desc: Phase 08 execution started
-state_head: bd0da882734894a8bbf1fc51060be6efdfee5302
+state_head: e3c6550e4f2d8573ebee95fa2cc1b3e5947a6054
 progress:
   total_phases: 6
   completed_phases: 1
   total_plans: 11
-  completed_plans: 8
+  completed_plans: 9
   percent: 17
 ---
 
@@ -30,7 +30,7 @@ See: .planning/PROJECT.md (updated 2026-12-13)
 ## Current Position
 
 Phase: 08 (Agent Lookup and Upstream Decision History) — EXECUTING
-Plan: 5 of 7
+Plan: 6 of 7
 Status: Ready to execute
 Last activity: 2026-12-14 — Phase 08 execution started
 
@@ -85,6 +85,7 @@ Last activity: 2026-12-14 — Phase 08 execution started
 | Phase 08 P02 | 20min | 1 tasks | 6 files |
 | Phase 08 P03 | 12min | 1 tasks | 5 files |
 | Phase 08 P04 | 14min | 1 tasks | 4 files |
+| Phase 08 P05 | 12 min | 1 tasks | 3 files |
 
 ## Accumulated Context
 
@@ -150,6 +151,9 @@ Recent decisions affecting current work:
 - [Phase 08]: Schema 2 is emitted only for policy_snapshot or prior_decision receipts; unaffected schema-1 shapes and bytes remain unchanged.
 - [Phase 08]: Material reassessment requires complete structured corroboration plus authoritative prior policy; target, code, title, or prose alone cannot ground it.
 - [Phase 08]: Optional workaround content is omitted when screened; rejected required provenance yields a non-suppressing redacted snapshot.
+- [Phase 08]: Search inspection projects only stable displayed IDs and screened target coordinates; private caller and receipt content never enters its predicate.
+- [Phase 08]: Issue history cursors bind issue identity and append generation to a chronological keyset so later backdated events require a fresh traversal.
+- [Phase 08]: Observation inspection keeps immutable accepted_result separate from current live policy.
 
 ### Pending Todos
 
@@ -183,8 +187,8 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-14T18:45:56.197Z
-Stopped at: Completed 08-04-PLAN.md
+Last session: 2026-12-14T19:03:49.550Z
+Stopped at: Completed 08-05-PLAN.md
 Resume file: None
 
 ## Operator Next Steps
