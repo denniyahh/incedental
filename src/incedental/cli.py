@@ -18,11 +18,14 @@ from incedental.github import GitHubError, find_mirrors, list_issues, parse_issu
 from incedental.intake import run_log
 from incedental.intake_db import IntakeDatabaseError
 from incedental.lookup import (
+    BriefingResult,
     InspectionResult,
     LookupError,
     LookupResult,
+    brief_issues,
     check_issue,
     list_records,
+    read_briefing_request,
     read_lookup_request,
     search_records,
     show_record,
@@ -56,6 +59,7 @@ SUBCOMMANDS: tuple[str, ...] = (
 )
 LOCAL_SUBCOMMANDS: tuple[str, ...] = (
     "log",
+    "brief",
     "check",
     "record-decision",
     "list",
@@ -100,6 +104,10 @@ def build_parser() -> argparse.ArgumentParser:
     commands["execute"].add_argument("--write", action="store_true")
     commands["log"].add_argument("--input", metavar="FILE", default=None)
     commands["log"].add_argument("--db", metavar="PATH", default=None)
+    commands["brief"].add_argument("--input", metavar="FILE", default=None)
+    commands["brief"].add_argument("--db", metavar="PATH", default=None)
+    commands["brief"].add_argument("--format", default="json")
+    commands["brief"].add_argument("--limit", default="10")
     commands["check"].add_argument("--input", metavar="FILE", default=None)
     commands["check"].add_argument("--db", metavar="PATH", default=None)
     commands["check"].add_argument("--format", default="json")
@@ -185,6 +193,73 @@ def _run_check(
             json.dumps(result.as_dict(), separators=(",", ":"), ensure_ascii=True) + "\n"
         )
     return ExitCode.RUNTIME if result.status == "unavailable" else ExitCode.OK
+
+
+def _render_brief_human(result: BriefingResult) -> str:
+    lines: list[str] = []
+    for item in result.items:
+        policy = item.policy
+        next_action = _escaped(str(policy.get("next_action", "inspect_issue")))
+        line = f"{_escaped(item.issue_id)}: {_escaped(item.target_name)}; {next_action}"
+        guidance = policy.get("guidance")
+        if isinstance(guidance, str):
+            line += f"; workaround: {_escaped(guidance)}"
+        fixed_version = policy.get("fixed_version")
+        fixed_source = policy.get("fixed_source")
+        if isinstance(fixed_version, str):
+            line += f"; fixed version: {_escaped(fixed_version)}"
+        elif isinstance(fixed_source, str):
+            line += f"; fix: {_escaped(fixed_source)}"
+        conflicts = policy.get("conflicts")
+        if isinstance(conflicts, list):
+            sources = [
+                f"{_escaped(str(item.get('source_ref')))} "
+                f"({_escaped(str(item.get('decision_date')))})"
+                for item in conflicts
+                if isinstance(item, dict)
+            ]
+            if sources:
+                line += f"; review sources: {', '.join(sources)}"
+        lines.append(line)
+    return "\n".join(lines) + ("\n" if lines else "")
+
+
+def _run_brief(
+    *,
+    input_path: str | None,
+    db_path: Path | None,
+    output_format: str,
+    limit: int,
+    profile_patterns: Sequence[str],
+) -> int:
+    try:
+        request = read_briefing_request(input_path)
+        result = brief_issues(
+            request,
+            db_path,
+            limit=limit,
+            profile_patterns=profile_patterns,
+        )
+    except LookupError as error:
+        sys.stderr.buffer.write(error.output())
+        return error.exit_code
+    except (IntakeDatabaseError, sqlite3.Error) as error:
+        unavailable = unavailable_result(error).as_dict()
+        if output_format == "human":
+            sys.stderr.write(
+                f"unavailable: {_escaped(str(unavailable['reason_code']))}; "
+                "continue local diagnosis\n"
+            )
+        else:
+            sys.stderr.write(json.dumps(unavailable, separators=(",", ":")) + "\n")
+        return ExitCode.RUNTIME
+    if output_format == "human":
+        sys.stdout.write(_render_brief_human(result))
+    else:
+        sys.stdout.write(
+            json.dumps(result.as_dict(), separators=(",", ":"), ensure_ascii=True) + "\n"
+        )
+    return ExitCode.OK
 
 
 def _run_record_decision(
@@ -441,6 +516,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Run the CLI and return the process exit code."""
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "brief":
+        if args.format not in {"json", "human"}:
+            format_error = LookupError("invalid_value", field="format", rule="json_or_human")
+            sys.stderr.buffer.write(format_error.output())
+            return format_error.exit_code
+        try:
+            briefing_patterns = _optional_profile_patterns(args.config)
+            briefing_limit = _integer_argument(args.limit, "limit")
+        except LookupError as lookup_error:
+            sys.stderr.buffer.write(lookup_error.output())
+            return lookup_error.exit_code
+        return _run_brief(
+            input_path=args.input,
+            db_path=None if args.db is None else Path(args.db),
+            output_format=args.format,
+            limit=briefing_limit,
+            profile_patterns=briefing_patterns,
+        )
     if args.command == "check":
         if args.format not in {"json", "human"}:
             format_error = LookupError("invalid_value", field="format", rule="json_or_human")

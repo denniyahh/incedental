@@ -981,7 +981,7 @@ def test_brief_is_bounded_deterministic_and_read_only(tmp_path: Path) -> None:
     for issue_id, target in (("issue-z", "z-lib"), ("issue-a", "a-lib"), ("issue-m", "m-lib")):
         _seed_issue(db, issue_id, target=target)
         _record_lookup_policy(db, issue_id)
-    dependencies = [
+    dependencies: list[dict[str, object]] = [
         {
             "target": {"name": target, "ecosystem": "python"},
             "dependency_version": "1.2.3",
