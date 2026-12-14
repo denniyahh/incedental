@@ -4,17 +4,17 @@ milestone: v1.1
 milestone_name: Dependency Incident Management MVP
 current_phase: 08
 current_phase_name: Agent Lookup and Upstream Decision History
-status: executing
-stopped_at: Completed 08-06-PLAN.md
-last_updated: "2026-12-14T19:20:32.714Z"
+status: verifying
+stopped_at: Completed 08-07-PLAN.md
+last_updated: "2026-12-14T19:48:03.722Z"
 last_activity: 2026-12-14
 last_activity_desc: Phase 08 execution started
-state_head: 437ff011c267964c16aebe2991aeaaef69dbaccc
+state_head: 4c6d8ae8a50afd3d29f97b21112f1a6cfb1973a6
 progress:
   total_phases: 6
   completed_phases: 1
   total_plans: 11
-  completed_plans: 10
+  completed_plans: 11
   percent: 17
 ---
 
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-12-13)
 
 Phase: 08 (Agent Lookup and Upstream Decision History) — EXECUTING
 Plan: 7 of 7
-Status: Ready to execute
+Status: Phase complete — ready for verification
 Last activity: 2026-12-14 — Phase 08 execution started
 
 
@@ -87,6 +87,7 @@ Last activity: 2026-12-14 — Phase 08 execution started
 | Phase 08 P04 | 14min | 1 tasks | 4 files |
 | Phase 08 P05 | 12 min | 1 tasks | 3 files |
 | Phase 08 P06 | 12min | 1 tasks | 4 files |
+| Phase 08 P07 | 18 min | 1 tasks | 4 files |
 
 ## Accumulated Context
 
@@ -157,6 +158,9 @@ Recent decisions affecting current work:
 - [Phase 08]: Observation inspection keeps immutable accepted_result separate from current live policy.
 - [Phase 08]: Project identity is briefing context only; dependency authority comes exclusively from each supplied dependency tuple.
 - [Phase 08]: Briefing includes only live applicable sourced policy; conflicts retain dated review sources but withhold disputed actions.
+- [Phase 08]: Optional briefing is context only; a concrete clue always triggers check before substantial diagnosis.
+- [Phase 08]: Unavailable handoffs keep only safe status, an allowlisted reason, and a later successful observation ID.
+- [Phase 08]: Installed read and decision commands deny child processes; fixture Git is permitted only for controlled log provenance.
 
 ### Pending Todos
 
@@ -190,8 +194,8 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-14T19:20:32.574Z
-Stopped at: Completed 08-06-PLAN.md
+Last session: 2026-12-14T19:48:03.347Z
+Stopped at: Completed 08-07-PLAN.md
 Resume file: None
 
 ## Operator Next Steps

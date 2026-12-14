@@ -67,7 +67,7 @@ Agents can recognize and record dependency failures locally. Incedental then rec
 3. With networking, GitHub and model access disabled, the local workflow still works without a daemon or complete target profile. Unsafe submissions are screened before persistence and rejected sensitive content is absent from logs and errors.
 4. A matched prior rejection shows the dated rationale, its source, applicability and any workaround. Closure alone leaves the reason uncertain, and a fix unavailable in the installed version leaves the local guidance active.
 5. An equivalent recurrence returns the previous suppression reason without another investigation. Material new evidence allows reassessment while retaining the prior decision.
-**Plans**: 6/7 plans executed
+**Plans**: 7/7 plans executed
 
 Plans:
 **Wave 1**
@@ -89,7 +89,7 @@ Plans:
 - [x] 08-06-PLAN.md — Deliver a project- and version-scoped optional briefing without recording occurrences.
 
 **Wave 7** *(blocked on Wave 6 completion)*
-- [ ] 08-07-PLAN.md — Ship the portable lookup skill and offline installed-wheel acceptance.
+- [x] 08-07-PLAN.md — Ship the portable lookup skill and offline installed-wheel acceptance.
 
 ### Phase 09: Ownership Routing and GitHub Publication
 
@@ -143,7 +143,7 @@ Plans:
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 07. SQLite Intake and Duplicate Detection | 4/4 | Complete - Ready to execute | 2026-12-13 |
-| 08. Agent Lookup and Upstream Decision History | 6/7 | In Progress | — |
+| 08. Agent Lookup and Upstream Decision History | 7/7 | In Progress | — |
 | 09. Ownership Routing and GitHub Publication | 0/TBD | Not started | — |
 | 10. Resumable Overnight Processing | 0/TBD | Not started | — |
 | 11. Morning Review and Jev Decision Support | 0/TBD | Not started | — |
