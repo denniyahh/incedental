@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -568,7 +569,7 @@ def test_scope_binding_tracks_revocation_without_rewriting_history(tmp_path: Pat
         _record(db, _payload(rationale="A new event after trigger removal."))
 
 
-def _policy_api() -> object:
+def _policy_api() -> Any:
     decisions = importlib.import_module("incedental.decisions")
     required = (
         "load_decision_page",
@@ -588,7 +589,7 @@ def _policy(
     revision: str | None = None,
     issue_id: str = "issue-1",
     patterns: tuple[str, ...] = (),
-) -> object:
+) -> Any:
     decisions = _policy_api()
     with sqlite3.connect(db) as connection:
         events = decisions.iter_decision_timeline(connection, issue_id)
@@ -749,7 +750,7 @@ def test_inference_and_unclear_closure_never_suppress(tmp_path: Path) -> None:
 def test_policy_folds_bounded_timeline_pages_without_missing_conflict(tmp_path: Path) -> None:
     db = _private_db(tmp_path)
     _seed_issue(db)
-    first = _record(db, _payload(disposition="wont_fix"))
+    _record(db, _payload(disposition="wont_fix"))
     for number in range(31):
         _record(
             db,
@@ -781,9 +782,10 @@ def test_policy_folds_bounded_timeline_pages_without_missing_conflict(tmp_path: 
             iter(all_events), supplied_version="1.0", supplied_revision=None
         )
     assert policy.state == "conflict"
-    assert {event.decision_id for event in policy.conflicts} == {
-        first.decision_id,
-        last.decision_id,
+    assert last.decision_id in {event.decision_id for event in policy.conflicts}
+    assert {event.source_ref for event in policy.conflicts} == {
+        "https://github.com/example/project/issues/41#issuecomment-330",
+        "https://github.com/example/project/issues/41#issuecomment-400",
     }
 
 
@@ -818,6 +820,13 @@ def test_policy_authority_requires_only_constrained_coordinates() -> None:
         covered_version=None,
         covered_revision="rev-one",
         version_independent=True,
+    )
+    assert applies(
+        supplied_version="99",
+        supplied_revision="rev-one",
+        covered_version=None,
+        covered_revision="rev-one",
+        version_independent=False,
     )
     assert applies(
         supplied_version=None,
