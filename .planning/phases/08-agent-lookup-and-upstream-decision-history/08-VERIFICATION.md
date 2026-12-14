@@ -1,6 +1,6 @@
 ---
 phase: 08-agent-lookup-and-upstream-decision-history
-verified: 2026-12-14T20:36:33Z
+verified: 2026-12-14T23:27:29Z
 status: passed
 score: 5/5 must-haves verified
 covered_files:
@@ -38,7 +38,7 @@ covered_files:
   - tests/test_lookup.py
   - tests/test_lookup_cli.py
   - tests/test_lookup_skill_contract.py
-covered_digest: "v4:sha256:25e97407c985697bbcd3dc3d61075473cb38bd2f7cd98d30955a95088054a263"
+covered_digest: "v4:sha256:519e14e5febd8ddbe297a50efcba6d13b3f2ad2d6a63dfff7ea5bcea8f2eb956"
 behavior_unverified: 0
 overrides_applied: 0
 decision_coverage:
@@ -59,6 +59,8 @@ gaps: []
 **Phase goal:** Agents can find applicable workarounds and understand earlier upstream decisions before beginning a new investigation.
 
 **Re-verification:** Scoped issue #40 remediation in quick task 261214-lgv. Baseline `70f30a4`, tested implementation `fad8b6e`.
+
+**Latest re-verification:** External review gap fixes for #41 in quick task 261214-pb7. Baseline `1131db3`, tested implementation `2f50c67`.
 
 ## Observable truths
 
@@ -83,7 +85,7 @@ GSD's advisory decision coverage check returned 12/12 for `08-CONTEXT.md`. The o
 | WR-03 | Python separator normalization and exact Cargo separators select the correct targets in list and search. |
 | WR-04 | A full issue page without an eligible observation has no continuation. Adding an eligible observation sets `has_more`. |
 
-## Check results
+## Issue #40 check results
 
 | Check | Result |
 |---|---|
@@ -95,6 +97,26 @@ GSD's advisory decision coverage check returned 12/12 for `08-CONTEXT.md`. The o
 | Full suite with real Gitleaks controls enabled | 1,025 passed, 2 live advisory-service tests skipped, 51 subtests passed, exit 0 |
 
 Command logs and exit statuses are under `.gsd/tdd-evidence/issue-40/` in this worktree. The fingerprint excludes `08-VALIDATION.md` so DevFlow can update its validation artifact independently.
+
+## Issue #41 external review controls
+
+Antigravity and DeepSeek reviewed `1131db3`. The remediation closes the twelve reproduced findings.
+
+- Authoritative scoped invitations and change events retire their linked decisions. Plain unclear history stays a lead, and fix evidence for a known unrelated revision is withheld.
+- Equivalent recurrence follows live decision scope. Uncovered or technically distinct reports retain a corroborated prior for pending reassessment. Code-only evidence cannot attach another target's decision.
+- Direct candidate scanning excludes technically irrelevant rows before the limit. Briefing preserves ecosystem identity and computes a stable prefix before truncation.
+- Inspection normalizes stored project identity and orders observations by observation ID. The portable skill lists the emitted unavailable reasons. Briefing output screening returns a typed unavailable result without the rejected text.
+
+| Check | Result |
+|---|---|
+| Regression controls against `1131db3` | 18 expected failures and one positive control passed, exit 1 |
+| Focused policy, intake, lookup, inspection and skill tests on `2f50c67` | 119 passed, exit 0 |
+| Offline installed acceptance | 7 passed within the full suite |
+| Full suite with real Gitleaks controls | 1,044 passed, 2 opt-in live advisory checks skipped, 51 subtests passed, exit 0 |
+| Static checks | Ruff lint and format passed, strict mypy passed across 56 files |
+| GSD decision coverage | 12 of 12 honored |
+
+Local logs and JUnit evidence are under `.gsd/tdd-evidence/issue-41/`. The full test run covers the existing Phase 08 and adjacent intake regressions.
 
 ## Advisory prohibition
 
