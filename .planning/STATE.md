@@ -6,10 +6,10 @@ current_phase: 09
 current_phase_name: Ownership Routing and GitHub Publication
 status: planning
 stopped_at: Phase 8 complete, ready to plan Phase 09
-last_updated: "2026-12-14T23:27:29.163Z"
+last_updated: "2026-12-14T23:45:20.884Z"
 last_activity: 2026-12-14
-last_activity_desc: Completed quick task 261214-pb7 for Phase 08 external review gaps
-state_head: 2f50c677f01b093d24f9a1c88d1a19b4a342b50c
+last_activity_desc: Completed quick task 261214-prc for Phase 08 decision scope and retirement
+state_head: 72155e2a956bcffca93dd2e88f36b7a96de52d0e
 progress:
   total_phases: 6
   completed_phases: 2
@@ -32,7 +32,7 @@ See: .planning/PROJECT.md (updated 2026-12-13)
 Phase: 09 — Ownership Routing and GitHub Publication
 Plan: Not started
 Status: Ready to plan
-Last activity: 2026-12-14 — Completed quick task 261214-pb7 for Phase 08 external review gaps
+Last activity: 2026-12-14 — Completed quick task 261214-prc for Phase 08 decision scope and retirement
 
 
 ## Performance Metrics
@@ -182,6 +182,7 @@ None yet.
 | 261213-if4 | Fix intake reference identity, recurrence and platform path checks (#37) | 2026-12-13 | 8235688 | [261213-if4-fix-incedental-37-intake-matching-and-va](./quick/261213-if4-fix-incedental-37-intake-matching-and-va/) |
 | 261214-lgv | Fix the six Phase 08 lookup findings in #40 | 2026-12-14 | fad8b6e | [261214-lgv-fix-phase-08-lookup-verification-finding](./quick/261214-lgv-fix-phase-08-lookup-verification-finding/) |
 | 261214-pb7 | Fix Phase 08 external code review gaps | 2026-12-14 | 2f50c67 | [261214-pb7-fix-phase-08-external-code-review-gaps](./quick/261214-pb7-fix-phase-08-external-code-review-gaps/) |
+| 261214-prc | Fix Phase 08 decision scope and retirement | 2026-12-14 | 72155e2 | [261214-prc-fix-phase-08-decision-scope-and-retireme](./quick/261214-prc-fix-phase-08-decision-scope-and-retireme/) |
 
 ### Roadmap Evolution
 

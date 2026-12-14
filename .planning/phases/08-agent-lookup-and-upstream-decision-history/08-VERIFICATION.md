@@ -1,6 +1,6 @@
 ---
 phase: 08-agent-lookup-and-upstream-decision-history
-verified: 2026-12-14T23:27:29Z
+verified: 2026-12-14T23:45:21Z
 status: passed
 score: 5/5 must-haves verified
 covered_files:
@@ -38,7 +38,7 @@ covered_files:
   - tests/test_lookup.py
   - tests/test_lookup_cli.py
   - tests/test_lookup_skill_contract.py
-covered_digest: "v4:sha256:519e14e5febd8ddbe297a50efcba6d13b3f2ad2d6a63dfff7ea5bcea8f2eb956"
+covered_digest: "v4:sha256:3473d64759d0ac929218d675896bebd9786d757996cc0c975b5beac20b84aad5"
 behavior_unverified: 0
 overrides_applied: 0
 decision_coverage:
@@ -60,7 +60,7 @@ gaps: []
 
 **Re-verification:** Scoped issue #40 remediation in quick task 261214-lgv. Baseline `70f30a4`, tested implementation `fad8b6e`.
 
-**Latest re-verification:** External review gap fixes for #41 in quick task 261214-pb7. Baseline `1131db3`, tested implementation `2f50c67`.
+**Previous re-verification:** External review gap fixes for #41 in quick task 261214-pb7. Baseline `1131db3`, tested implementation `2f50c67`.
 
 ## Observable truths
 
@@ -117,6 +117,14 @@ Antigravity and DeepSeek reviewed `1131db3`. The remediation closes the twelve r
 | GSD decision coverage | 12 of 12 honored |
 
 Local logs and JUnit evidence are under `.gsd/tdd-evidence/issue-41/`. The full test run covers the existing Phase 08 and adjacent intake regressions.
+
+## Issue #42 re-verification
+
+The review reproduced both defects on `ae830d5`. At `72155e2`, a recurrence uses coverage for the submitted coordinates even when the seed version has a separate decision. Fixed-release and location-only queries omit a superseded fix. The live fix control still returns possible-regression advice and pending intake.
+
+Three cases failed on the baseline and two controls passed. The repaired tree passed 123 focused tests. The full suite passed 1,048 tests and 51 subtests, including seven installed acceptance tests. It skipped 2 opt-in live advisory checks. Ruff and strict mypy passed. GSD decision coverage remains 12 of 12.
+
+Local evidence is in `.gsd/tdd-evidence/issue-42/`.
 
 ## Advisory prohibition
 
