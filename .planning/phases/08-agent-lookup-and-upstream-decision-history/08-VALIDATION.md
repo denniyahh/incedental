@@ -19,7 +19,7 @@ created: "2026-12-13"
 | Full suite | `timeout 300s .venv/bin/python -m pytest -q` |
 | Static gates | `.venv/bin/ruff check .`, `.venv/bin/ruff format --check .`, and `.venv/bin/mypy src tests` |
 
-The four incumbent suites passed 79 tests in 46.69 seconds at the current planning baseline, `5b0a3a1`.
+The four incumbent suites passed 79 tests in 20.86 seconds on the reviewed branch at `ab9d25c`. Phase 08 implementation tests remain execution work.
 
 ## Sampling Rate
 
@@ -31,28 +31,30 @@ The four incumbent suites passed 79 tests in 46.69 seconds at the current planni
 
 | Plan / Task | Wave | Requirements | Threats | Bounded command | Failing direction |
 |---|---:|---|---|---|---|
-| 08-01 T1 — read-only check tracer | 1 | AGT-02, AGT-04, AGT-05 | T-08-01, T-08-02 | `timeout 90s .venv/bin/python -m pytest -q tests/test_lookup.py tests/test_intake_matching.py tests/test_intake_db.py` | Exact `ro/on`, `rw/on`, and `ro/off` DML cases must be read-only; only `rw/off` writes. WAL/unrecognized header refuses before sqlite3. Deterministic rollback `BEGIN` blocks writer commit; removing only `BEGIN` permits commit and changed second SELECT. |
-| 08-02 T1 — append sourced decision | 2 | AGT-04, AGT-05, HIS-01 | T-08-03, T-08-04 | `timeout 90s .venv/bin/python -m pytest -q tests/test_decisions.py tests/test_intake_db.py tests/test_intake_cli.py` | Injected DDL failure preserves prior schema/data; planted mandatory rationale/optional excerpt creates no row/file or echo; duplicate paraphrase key is rejected. |
-| 08-03 T1 — shared policy evaluator | 3 | AGT-02, HIS-02, HIS-03 | T-08-05, T-08-06 | `timeout 90s .venv/bin/python -m pytest -q tests/test_decisions.py tests/test_lookup.py tests/test_intake_matching.py` | A single source suppresses; a conflict after the first 32-event page must remove suppression. Cursor pages cannot repeat/skip. Prose-only detail remains equivalent. |
-| 08-04 T1 — intake policy receipts | 4 | AGT-04, HIS-03 | T-08-07, T-08-08 | `timeout 90s .venv/bin/python -m pytest -q tests/test_intake_matching.py tests/test_intake_cli.py tests/test_decisions.py` | Later policy changes must not change same-key replay bytes; a pending material-change candidate must not gain suppression/workaround. |
-| 08-05 T1 — list/search/show | 4 | AGT-04, HIS-01, HIS-02 | T-08-09, T-08-10 | `timeout 90s .venv/bin/python -m pytest -q tests/test_lookup_cli.py tests/test_cli.py tests/test_lookup.py` | `%`, `_`, and `\` stay literal; decision pages stay at most 32 and cursor traversal cannot repeat/skip; raw controls/private evidence fail rendering. |
-| 08-06 T1 — bounded briefing | 5 | AGT-01, AGT-02, AGT-05 | T-08-11, T-08-12 | `timeout 90s .venv/bin/python -m pytest -q tests/test_lookup.py tests/test_lookup_cli.py` | Unrelated project/version and unknown-coordinate fixtures are empty; quiescent rollback-store fingerprints match; WAL refuses before connect. |
-| 08-07 T1 — fast local skill/CLI contract | 6 | all seven | T-08-13, T-08-14, T-08-15 | `timeout 30s .venv/bin/python -m pytest -q tests/test_lookup_skill_contract.py tests/test_lookup_cli.py` | Command exceeds 30 seconds/nonzero, isolated skill mutation survives, command schema drifts, or unavailable/no-match/log-after-observation ordering disappears. |
-| Phase 08 installed E2E gate | after wave 6 | all seven | T-08-13, T-08-15 | `timeout 120s .venv/bin/python -m pytest -q tests/test_intake_acceptance.py -k 'lookup or decision or readme'` | Network/forbidden-process controls do not fail first, wrong wheel origin is used, external path is reached, or planted content persists/echoes. |
+| 08-01 T1 — read-only check tracer | 1 | AGT-02, AGT-04, AGT-05 | T-08-01, T-08-02 | `timeout 90s .venv/bin/python -m pytest -q tests/test_lookup.py tests/test_intake_matching.py tests/test_intake_db.py` | Run all six original controls plus hidden decisive rows, populated v1, standalone clue and streams, wrapper busy rollback, and zero-byte/stale sidecar controls. |
+| 08-02 T1 — append sourced decision | 2 | AGT-04, AGT-05, HIS-01 | T-08-03, T-08-04 | `timeout 120s .venv/bin/python -m pytest -q tests/test_decisions.py tests/test_intake_db.py tests/test_intake_cli.py tests/test_intake_acceptance.py` | Fault each migration stage, reject unknown/foreign scope without changes, isolate screened resubmission, test attestation, immutable guidance and public issue-coordinate scope. |
+| 08-03 T1 — shared policy evaluator | 3 | AGT-02, HIS-02, HIS-03 | T-08-05, T-08-06 | `timeout 90s .venv/bin/python -m pytest -q tests/test_decisions.py tests/test_lookup.py tests/test_intake_matching.py` | Later-page conflict removes suppression, unrelated event leaves conflict, scoped resolution restores policy with history intact, and missing constrained coordinates or rejected evidence withholds authority. |
+| 08-04 T1 — intake policy receipts | 4 | AGT-04, HIS-03 | T-08-07, T-08-08 | `timeout 90s .venv/bin/python -m pytest -q tests/test_intake_matching.py tests/test_intake_cli.py tests/test_decisions.py` | Exact permitted replay and rejected strict replay, pre-create reassessment with prior, distinct creation without prior, and immutable legacy/new receipts. |
+| 08-05 T1 — list/search/show | 5 | AGT-04, HIS-01, HIS-02 | T-08-09, T-08-10 | `timeout 90s .venv/bin/python -m pytest -q tests/test_lookup_cli.py tests/test_cli.py tests/test_lookup.py` | Literal metacharacters, private-only discovery rejection, frozen traversal after backdated append, and actual log receipt before and after changed current policy. |
+| 08-06 T1 — bounded briefing | 6 | AGT-01, AGT-02, AGT-05 | T-08-11, T-08-12 | `timeout 90s .venv/bin/python -m pytest -q tests/test_lookup.py tests/test_lookup_cli.py` | New project with affected dependency gets guidance. Split evidence, uncovered coordinates and conflict withhold action. Quiescent snapshots and legacy reads are unchanged. |
+| 08-07 T1 — fast local skill/CLI contract | 7 | all seven | T-08-13, T-08-14, T-08-15 | `timeout 30s .venv/bin/python -m pytest -q tests/test_lookup_skill_contract.py tests/test_lookup_cli.py` | Command exceeds 30 seconds/nonzero, isolated skill mutation survives, command schema drifts, or the failed lookup handoff loses the observation ID. |
+| Phase 08 installed E2E gate | 7, required by 08-07 T1 | all seven | T-08-13, T-08-15 | `timeout 120s .venv/bin/python -m pytest -q tests/test_intake_acceptance.py -k 'lookup or decision or readme'` | Network/forbidden-process controls do not fail first, wrong wheel origin is used, the read environment permits fixture Git, a marked README flag mutation survives, or planted content persists/echoes. |
 
 ## Spec-Less Review Assumptions
 
 No SPEC exists. The deterministic spec-less probe reported `applicable=7` and `unresolved/unclassified=7`, covering every Phase 08 requirement ID. These are review assumptions, not automatic classifications. Each is wired directly to acceptance:
 
-| Requirement | Direct acceptance test |
-|---|---|
-| AGT-01 | `test_brief_filters_project_and_version_and_is_quiet_when_empty` |
-| AGT-02 | `test_check_distinguishes_no_match_from_unavailable` and `test_lookup_skill_contract_and_isolated_mutations` |
-| AGT-04 | `test_lookup_cli_json_human_list_search_show` |
-| AGT-05 | `test_installed_cli_lookup_history_acceptance` and `test_installed_lookup_rejected_secret_neither_persists_nor_echoes` |
-| HIS-01 | `test_record_decision_preserves_append_only_attribution_and_source` |
-| HIS-02 | `test_policy_keeps_disposition_applicability_fix_and_guidance_independent` |
-| HIS-03 | `test_equivalent_recurrence_returns_sourced_suppression_snapshot` and `test_material_change_stays_pending_with_prior_reason` |
+| Requirement | Focused test | Installed-console assertion in `test_installed_cli_lookup_history_acceptance` unless named separately |
+|---|---|---|
+| AGT-01 | `test_brief_filters_project_and_version_and_is_quiet_when_empty` | Fresh project declaring affected version gets bounded results. Unrelated dependencies are quiet and unavailable has a safe nonzero result. |
+| AGT-02 | `test_check_distinguishes_no_match_from_unavailable`, `test_lookup_skill_contract_and_isolated_mutations` | Early check distinguishes match, candidates, no_match, and unavailable. Candidates withhold guidance and reads add no occurrence. |
+| AGT-04 | `test_lookup_cli_json_human_list_search_show` | Use real IDs returned by log and record-decision through list/search/show. Show actual schema-2 accepted and current policy, plus sparse v1 receipt. |
+| AGT-05 | `test_check_code_only_and_validation_streams`, `test_rejected_decision_neither_persists_nor_echoes` | Prove wheel origin and guarded Python paths. `test_installed_lookup_rejected_secret_neither_persists_nor_echoes` checks both safe rejection streams and persistence. |
+| HIS-01 | `test_record_decision_preserves_append_only_attribution_and_source` | Record scoped attested source from the public issue ID. Inspect both conflicting sources and their later resolution, preserving history. |
+| HIS-02 | `test_policy_keeps_disposition_applicability_fix_and_guidance_independent` | Check an affected version with an applicable workaround and a fix elsewhere. Already-fixed version must not suggest that same upgrade. |
+| HIS-03 | `test_public_log_decision_check_recurrence_without_scope_fixtures`, `test_material_change_precedes_identity_outcome` | Public log → record-decision → check → recurrence from an absent store with no SQL scope creation. Compare equivalent suppression, grounded pending reassessment and screened replay. |
+
+The installed gate separately selects the fixture-Git denial control and the executable README test, including its single-flag mutation. Scope the offline guard claim to the instrumented Python paths and installed commands.
 
 The assumption-delta detector matched “another investigation.” Plan 08-03 records `no-change`: canonical issue ID remains primary; an equivalent recurrence is subordinate and must reuse policy without another investigation.
 
@@ -82,8 +84,8 @@ None. Skill instruction ordering, command examples, quiet-human behavior, and pa
 | REQ | HIS-01 | Sourced dated append-only attributed history | 02, 05, 07 | COVERED |
 | REQ | HIS-02 | Independent disposition/applicability/action/fix | 03, 05, 07 | COVERED |
 | REQ | HIS-03 | Shared suppression/material-change policy | 03, 04, 07 | COVERED |
-| RESEARCH | R-READ | Private rollback-header preflight, WAL refusal before sqlite3, independent `mode=ro`/`query_only`, coherent causal snapshot | 01 | COVERED |
-| RESEARCH | R-MATCH | One shared selector for lookup and intake | 01, 04 | COVERED |
+| RESEARCH | R-READ | Private rollback-header preflight on a stable path, WAL refusal before sqlite3, independent `mode=ro`/`query_only`, coherent causal snapshot | 01 | COVERED |
+| RESEARCH | R-MATCH | Shared association selector with conservative incomplete lookup and exhaustive intake | 01, 04 | COVERED |
 | RESEARCH | R-HISTORY | Atomic additive schema 3, no fabricated guidance backfill | 02 | COVERED |
 | RESEARCH | R-POLICY | Full-timeline conflict via bounded stable-cursor pages and structured material-change policy | 03, 04, 05 | COVERED |
 | RESEARCH | R-QUERY | Typed JSON/human results, escaped output, parameterized bounded queries | 01, 05, 06 | COVERED |
@@ -127,5 +129,5 @@ API-coverage note: Phase 08 uses a local Python standard-library/SQLite workflow
 - [x] All seven tasks have grounded bounded automated checks with immediate observable failure conditions.
 - [x] Every mutation, read-only, snapshot, conflict, privacy, package-origin, and offline guard claim has a named failing control.
 - [x] Every requirement and D-01 through D-12 maps to a direct plan and acceptance test.
-- [x] The current-head incumbent regression passed 79 tests at `5b0a3a1`.
+- [x] The incumbent regression passed 79 tests at `ab9d25c`.
 - [ ] Execution must record RED classifier evidence and final sign-off outputs before phase verification marks implementation complete.

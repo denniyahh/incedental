@@ -81,12 +81,14 @@ Plans:
 
 **Wave 4** *(blocked on Wave 3 completion)*
 - [ ] 08-04-PLAN.md — Return suppression or pending reassessment while preserving immutable receipts.
-- [ ] 08-05-PLAN.md — Provide bounded list, search, and paged inspection by stable ID.
 
 **Wave 5** *(blocked on Wave 4 completion)*
-- [ ] 08-06-PLAN.md — Deliver a project- and version-scoped optional briefing without recording occurrences.
+- [ ] 08-05-PLAN.md — Provide bounded list, search, and paged inspection by stable ID.
 
 **Wave 6** *(blocked on Wave 5 completion)*
+- [ ] 08-06-PLAN.md — Deliver a project- and version-scoped optional briefing without recording occurrences.
+
+**Wave 7** *(blocked on Wave 6 completion)*
 - [ ] 08-07-PLAN.md — Ship the portable lookup skill and offline installed-wheel acceptance.
 
 ### Phase 09: Ownership Routing and GitHub Publication
