@@ -486,3 +486,66 @@ def test_show_revoked_scope_preserves_accepted_result(tmp_path: Path) -> None:
     issue = cast(dict[str, object], _as_dict(lookup.show_record(db, "issue-revoked"))["record"])
     decision = cast(list[dict[str, object]], issue["decisions"])[0]
     assert cast(list[dict[str, object]], decision["applicability"])[0]["live"] is False
+
+
+def test_brief_cli_json_and_quiet_human(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert "brief" in __import__("incedental.cli", fromlist=["LOCAL_SUBCOMMANDS"]).LOCAL_SUBCOMMANDS
+    db = _private_db(tmp_path)
+    _initialize(db)
+    empty_input = tmp_path / "empty-brief.json"
+    empty_input.write_text(
+        json.dumps(
+            {
+                "project": {"repository": "example/project", "revision": "PROJECT_OID"},
+                "dependencies": [
+                    {
+                        "target": {"name": "other-lib", "ecosystem": "python"},
+                        "dependency_version": "1.2.3",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert (
+        main(
+            [
+                "brief",
+                "--db",
+                str(db),
+                "--input",
+                str(empty_input),
+                "--format",
+                "human",
+            ]
+        )
+        == 0
+    )
+    quiet = capsys.readouterr()
+    assert quiet.out == "" and quiet.err == ""
+
+    assert (
+        main(
+            [
+                "brief",
+                "--db",
+                str(db),
+                "--input",
+                str(empty_input),
+                "--format",
+                "json",
+                "--limit",
+                "10",
+            ]
+        )
+        == 0
+    )
+    structured = capsys.readouterr()
+    assert structured.err == ""
+    assert json.loads(structured.out) == {
+        "schema_version": 1,
+        "status": "ok",
+        "project": {"repository": "example/project", "revision": "PROJECT_OID"},
+        "items": [],
+        "has_more": False,
+    }

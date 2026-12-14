@@ -50,6 +50,8 @@ def _seed_issue(
     condition: str = "dependency lookup failed",
     code: str | None = "E_LOOKUP",
     version: str | None = "1.2.3",
+    revision: str | None = None,
+    ecosystem: str | None = "python",
     link: tuple[str, int] | None = None,
     guidance: str | None = None,
 ) -> None:
@@ -62,13 +64,13 @@ def _seed_issue(
                 (
                     issue_id,
                     target,
-                    "python",
+                    ecosystem,
                     operation,
                     component,
                     condition,
                     code,
                     version,
-                    None,
+                    revision,
                     "2026-01-01T00:00:00Z",
                 ),
             )
@@ -570,14 +572,20 @@ def _record_lookup_policy(
     use_issue_coordinates: bool = True,
     applicability_ids: list[str] | None = None,
     guidance: dict[str, object] | None = None,
+    disposition: str = "wont_fix",
+    rationale: str = "The maintainer confirmed the reported behavior is intentional.",
+    source_ref: str = "https://github.com/example/project/issues/41#issuecomment-700",
+    fixed_version: str | None = None,
+    fixed_revision: str | None = None,
+    fixed_source: str | None = None,
 ) -> str:
     decisions = importlib.import_module("incedental.decisions")
     payload: dict[str, object] = {
         "issue_id": issue_id,
-        "source_ref": "https://github.com/example/project/issues/41#issuecomment-700",
+        "source_ref": source_ref,
         "decision_date": "2026-12-14",
-        "disposition": "wont_fix",
-        "rationale": "The maintainer confirmed the reported behavior is intentional.",
+        "disposition": disposition,
+        "rationale": rationale,
         "attribution": "maintainer_statement",
         "maintainer_attested": True,
         "use_issue_coordinates": use_issue_coordinates,
@@ -586,6 +594,13 @@ def _record_lookup_policy(
         payload["applicability_ids"] = applicability_ids
     if guidance is not None:
         payload["guidance"] = guidance
+    for key, value in (
+        ("fixed_version", fixed_version),
+        ("fixed_revision", fixed_revision),
+        ("fixed_source", fixed_source),
+    ):
+        if value is not None:
+            payload[key] = value
     value = decisions.read_decision_input(json.dumps(payload).encode())
     return str(decisions.record_decision(value, db).decision_id)
 
@@ -721,3 +736,467 @@ def test_check_revoked_scope_loses_authority(
     final_policy = _policy_from_result(all_revoked)
     assert final_policy["suppress"] is False
     assert "guidance" not in final_policy
+
+
+def _write_brief_request(tmp_path: Path, document: Mapping[str, object]) -> Path:
+    path = tmp_path / "brief.json"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    return path
+
+
+def _brief_document(
+    *,
+    repository: str = "example/project",
+    project_name: str | None = None,
+    revision: str = "PROJECT_OID",
+    dependencies: list[dict[str, object]] | None = None,
+) -> dict[str, object]:
+    project: dict[str, object] = {"repository": repository, "revision": revision}
+    if project_name is not None:
+        project["name"] = project_name
+    return {
+        "project": project,
+        "dependencies": dependencies
+        or [
+            {
+                "target": {"name": "example-lib", "ecosystem": "python"},
+                "dependency_version": "1.2.3",
+            }
+        ],
+    }
+
+
+def _brief(
+    tmp_path: Path,
+    db: Path,
+    document: Mapping[str, object],
+    *,
+    limit: int = 10,
+) -> dict[str, object]:
+    lookup = _lookup()
+    assert hasattr(lookup, "read_briefing_request"), "brief request parser is absent"
+    assert hasattr(lookup, "brief_issues"), "briefing service is absent"
+    request = lookup.read_briefing_request(str(_write_brief_request(tmp_path, document)))
+    result = lookup.brief_issues(request, db, limit=limit)
+    output = result.as_dict()
+    assert isinstance(output, dict)
+    return output
+
+
+def _seed_observation(
+    db: Path,
+    observation_id: str,
+    *,
+    project_name: str,
+    project_repository: str | None,
+    dependency_version: str | None,
+    dependency_revision: str | None = None,
+) -> None:
+    receipt = json.dumps(
+        {
+            "schema_version": 1,
+            "observation_id": observation_id,
+            "status": "pending",
+            "pending_reason": "incomplete_evidence",
+            "next_action": "reconcile_observation",
+        },
+        separators=(",", ":"),
+    ).encode()
+    connection = open_intake_db(db)
+    try:
+        with write_transaction(connection):
+            connection.execute(
+                "INSERT INTO observations VALUES "
+                "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    observation_id,
+                    f"submission-{observation_id}",
+                    f"hash-{observation_id}",
+                    "{}",
+                    receipt,
+                    None,
+                    "2026-01-02T00:00:00Z",
+                    "historical observation",
+                    "historical behavior",
+                    None,
+                    None,
+                    None,
+                    None,
+                    "[]",
+                    dependency_version,
+                    dependency_revision,
+                    "agent",
+                    "example-lib",
+                    "python",
+                    project_name,
+                    project_repository,
+                    "historical-project-revision",
+                    "caller",
+                    "caller",
+                    "caller",
+                ),
+            )
+    finally:
+        connection.close()
+
+
+def _brief_store_fingerprint(db: Path) -> tuple[object, ...]:
+    paths = [db, *(Path(f"{db}{suffix}") for suffix in ("-journal", "-wal", "-shm"))]
+    files: list[tuple[str, bytes, int, int, int, int]] = []
+    for path in paths:
+        if path.exists():
+            stat = path.stat()
+            files.append(
+                (
+                    path.name,
+                    path.read_bytes(),
+                    stat.st_mode,
+                    stat.st_size,
+                    stat.st_mtime_ns,
+                    stat.st_ino,
+                )
+            )
+    connection = sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)
+    try:
+        identity = (
+            int(connection.execute("PRAGMA application_id").fetchone()[0]),
+            int(connection.execute("PRAGMA user_version").fetchone()[0]),
+            tuple(
+                str(row[0])
+                for row in connection.execute(
+                    "SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name"
+                )
+            ),
+            int(connection.execute("SELECT count(*) FROM issues").fetchone()[0]),
+            int(connection.execute("SELECT count(*) FROM observations").fetchone()[0]),
+            int(connection.execute("SELECT count(*) FROM upstream_decisions").fetchone()[0]),
+        )
+    finally:
+        connection.close()
+    return tuple(files), identity
+
+
+def test_brief_filters_project_and_version_and_is_quiet_when_empty(
+    tmp_path: Path,
+) -> None:
+    lookup = _lookup()
+    assert hasattr(lookup, "BriefingRequest"), "planned briefing API is absent"
+    db = _private_db(tmp_path)
+    _seed_issue(db, "issue-affected")
+    _record_lookup_policy(db, "issue-affected")
+
+    fresh = _brief(tmp_path, db, _brief_document(repository="brand-new/project"))
+    assert [item["issue_id"] for item in cast(list[dict[str, object]], fresh["items"])] == [
+        "issue-affected"
+    ]
+    assert fresh["project"] == {
+        "repository": "brand-new/project",
+        "revision": "PROJECT_OID",
+    }
+
+    unrelated = _brief(
+        tmp_path,
+        db,
+        _brief_document(
+            dependencies=[
+                {
+                    "target": {"name": "other-lib", "ecosystem": "python"},
+                    "dependency_version": "1.2.3",
+                }
+            ]
+        ),
+    )
+    unaffected = _brief(
+        tmp_path,
+        db,
+        _brief_document(
+            dependencies=[
+                {
+                    "target": {"name": "example-lib", "ecosystem": "python"},
+                    "dependency_version": "9.9.9",
+                }
+            ]
+        ),
+    )
+    assert unrelated["items"] == []
+    assert unaffected["items"] == []
+
+    _seed_observation(
+        db,
+        "observation-homonym",
+        project_name="demo",
+        project_repository="other/demo",
+        dependency_version="1.2.3",
+    )
+    missing_coordinate = _brief(
+        tmp_path,
+        db,
+        _brief_document(
+            repository="example/demo",
+            project_name="demo",
+            dependencies=[{"target": {"name": "example-lib", "ecosystem": "python"}}],
+        ),
+    )
+    assert missing_coordinate["items"] == []
+
+
+def test_brief_unknown_version_requires_version_independent_evidence(tmp_path: Path) -> None:
+    db = _private_db(tmp_path)
+    _seed_issue(db, "issue-versioned")
+    _record_lookup_policy(db, "issue-versioned")
+    unknown = _brief(
+        tmp_path,
+        db,
+        _brief_document(dependencies=[{"target": {"name": "example-lib", "ecosystem": "python"}}]),
+    )
+    assert unknown["items"] == []
+
+    _seed_issue(
+        db,
+        "issue-revision-only",
+        target="revision-lib",
+        version=None,
+        revision="rev-one",
+    )
+    _record_lookup_policy(db, "issue-revision-only")
+    revision_only = _brief(
+        tmp_path,
+        db,
+        _brief_document(
+            dependencies=[
+                {
+                    "target": {"name": "revision-lib", "ecosystem": "python"},
+                    "dependency_revision": "rev-one",
+                }
+            ]
+        ),
+    )
+    assert [item["issue_id"] for item in cast(list[dict[str, object]], revision_only["items"])] == [
+        "issue-revision-only"
+    ]
+
+
+def test_brief_is_bounded_deterministic_and_read_only(tmp_path: Path) -> None:
+    db = _private_db(tmp_path)
+    for issue_id, target in (("issue-z", "z-lib"), ("issue-a", "a-lib"), ("issue-m", "m-lib")):
+        _seed_issue(db, issue_id, target=target)
+        _record_lookup_policy(db, issue_id)
+    dependencies = [
+        {
+            "target": {"name": target, "ecosystem": "python"},
+            "dependency_version": "1.2.3",
+        }
+        for target in ("z-lib", "a-lib", "m-lib")
+    ]
+    before = _brief_store_fingerprint(db)
+    result = _brief(tmp_path, db, _brief_document(dependencies=dependencies), limit=2)
+    after = _brief_store_fingerprint(db)
+    assert [item["issue_id"] for item in cast(list[dict[str, object]], result["items"])] == [
+        "issue-a",
+        "issue-m",
+    ]
+    assert result["has_more"] is True
+    assert after == before
+
+    duplicate = _brief_document(dependencies=[dependencies[0], dependencies[0]])
+    lookup = _lookup()
+    with pytest.raises(lookup.LookupError) as repeated:
+        lookup.read_briefing_request(str(_write_brief_request(tmp_path, duplicate)))
+    assert repeated.value.code == "duplicate_dependency"
+
+    too_many = _brief_document(dependencies=dependencies * 11)
+    with pytest.raises(lookup.LookupError) as oversized:
+        lookup.read_briefing_request(str(_write_brief_request(tmp_path, too_many)))
+    assert oversized.value.code == "invalid_value"
+
+
+def test_brief_shows_workaround_and_fix_independently(tmp_path: Path) -> None:
+    db = _private_db(tmp_path)
+    _seed_issue(db, "issue-fixed")
+    _record_lookup_policy(
+        db,
+        "issue-fixed",
+        disposition="fixed",
+        rationale="The fix is available in a known release.",
+        fixed_version="2.0.0",
+        fixed_source="https://github.com/example/project/commit/abcdef1234567",
+        guidance={"text": "Use the safe local workaround.", "use_issue_coordinates": True},
+    )
+    result = _brief(tmp_path, db, _brief_document())
+    item = cast(list[dict[str, object]], result["items"])[0]
+    policy = cast(dict[str, object], item["policy"])
+    assert policy["guidance"] == "Use the safe local workaround."
+    assert policy["fixed_version"] == "2.0.0"
+    assert policy["fixed_source"] == "https://github.com/example/project/commit/abcdef1234567"
+    assert policy["next_action"] == "upgrade_to_known_release"
+
+    unknown_version = _brief(
+        tmp_path,
+        db,
+        _brief_document(dependencies=[{"target": {"name": "example-lib", "ecosystem": "python"}}]),
+    )
+    assert unknown_version["items"] == []
+
+
+def test_brief_conflict_withholds_disputed_action_and_extra_revision_is_safe(
+    tmp_path: Path,
+) -> None:
+    db = _private_db(tmp_path)
+    _seed_issue(db, "issue-conflict")
+    first_id = _record_lookup_policy(db, "issue-conflict")
+    before = _brief(
+        tmp_path,
+        db,
+        _brief_document(
+            dependencies=[
+                {
+                    "target": {"name": "example-lib", "ecosystem": "python"},
+                    "dependency_version": "1.2.3",
+                    "dependency_revision": "safe-extra",
+                }
+            ]
+        ),
+    )
+    assert (
+        cast(dict[str, object], cast(list[dict[str, object]], before["items"])[0]["policy"])[
+            "suppress"
+        ]
+        is True
+    )
+
+    second_id = _record_lookup_policy(
+        db,
+        "issue-conflict",
+        disposition="fixed",
+        rationale="A conflicting maintainer source reports a fix.",
+        source_ref="https://github.com/example/project/issues/41#issuecomment-701",
+        fixed_version="2.0.0",
+        fixed_source="https://github.com/example/project/commit/abcdef1234567",
+    )
+    conflicted = _brief(tmp_path, db, _brief_document())
+    policy = cast(
+        dict[str, object], cast(list[dict[str, object]], conflicted["items"])[0]["policy"]
+    )
+    assert policy["state"] == "conflict"
+    assert policy["suppress"] is False
+    assert "guidance" not in policy and "fixed_source" not in policy
+    conflicts = cast(list[dict[str, object]], policy["conflicts"])
+    assert {item["decision_id"] for item in conflicts} == {first_id, second_id}
+    assert all(item["source_ref"] and item["decision_date"] for item in conflicts)
+
+    _seed_issue(
+        db,
+        "issue-revision-required",
+        target="revision-lib",
+        version=None,
+        revision="rev-one",
+    )
+    _record_lookup_policy(db, "issue-revision-required")
+    omitted_revision = _brief(
+        tmp_path,
+        db,
+        _brief_document(
+            dependencies=[
+                {
+                    "target": {"name": "revision-lib", "ecosystem": "python"},
+                    "dependency_version": "99.0",
+                }
+            ]
+        ),
+    )
+    assert omitted_revision["items"] == []
+
+
+def test_brief_project_context_and_dependency_evidence_do_not_mix(tmp_path: Path) -> None:
+    db = _private_db(tmp_path)
+    _seed_issue(
+        db,
+        "issue-dependency-revision",
+        version=None,
+        revision="dependency-rev",
+    )
+    _record_lookup_policy(db, "issue-dependency-revision")
+    _seed_observation(
+        db,
+        "observation-other-project",
+        project_name="demo",
+        project_repository="other/demo",
+        dependency_version=None,
+        dependency_revision="dependency-rev",
+    )
+    split = _brief(
+        tmp_path,
+        db,
+        _brief_document(
+            repository="example/demo",
+            project_name="demo",
+            revision="dependency-rev",
+            dependencies=[{"target": {"name": "example-lib", "ecosystem": "python"}}],
+        ),
+    )
+    assert split["items"] == []
+
+    matching = _brief(
+        tmp_path,
+        db,
+        _brief_document(
+            repository="brand-new/demo",
+            revision="different-project-revision",
+            dependencies=[
+                {
+                    "target": {"name": "example-lib", "ecosystem": "python"},
+                    "dependency_revision": "dependency-rev",
+                }
+            ],
+        ),
+    )
+    assert [item["issue_id"] for item in cast(list[dict[str, object]], matching["items"])] == [
+        "issue-dependency-revision"
+    ]
+
+
+def test_brief_respects_revision_and_live_bindings(tmp_path: Path) -> None:
+    db = _private_db(tmp_path)
+    _seed_issue(db, "issue-live", version=None, revision="rev-one")
+    connection = open_intake_db(db)
+    try:
+        with write_transaction(connection):
+            connection.execute(
+                "INSERT INTO issue_applicability VALUES "
+                "('scope-live','issue-live',NULL,'rev-one',1,'verified revision')"
+            )
+    finally:
+        connection.close()
+    _record_lookup_policy(
+        db,
+        "issue-live",
+        use_issue_coordinates=False,
+        applicability_ids=["scope-live"],
+        guidance={"text": "Keep revision one.", "applicability_id": "scope-live"},
+    )
+
+    def request(version: str, revision: str | None) -> dict[str, object]:
+        dependency: dict[str, object] = {
+            "target": {"name": "example-lib", "ecosystem": "python"},
+            "dependency_version": version,
+        }
+        if revision is not None:
+            dependency["dependency_revision"] = revision
+        return _brief_document(dependencies=[dependency])
+
+    for version in ("1.0", "99.0"):
+        matched = _brief(tmp_path, db, request(version, "rev-one"))
+        policy = cast(
+            dict[str, object], cast(list[dict[str, object]], matched["items"])[0]["policy"]
+        )
+        assert policy["guidance"] == "Keep revision one."
+    assert _brief(tmp_path, db, request("99.0", None))["items"] == []
+    assert _brief(tmp_path, db, request("99.0", "rev-two"))["items"] == []
+
+    connection = open_intake_db(db)
+    try:
+        with write_transaction(connection):
+            connection.execute("DELETE FROM issue_applicability WHERE id='scope-live'")
+    finally:
+        connection.close()
+    assert _brief(tmp_path, db, request("99.0", "rev-one"))["items"] == []
