@@ -8,11 +8,11 @@ The [MVP PRD](../docs/MVP-PRD.md) defines the requirements and acceptance scenar
 
 ### Local agent workflow
 
-- [ ] **AGT-01**: Offer an optional, bounded session-start briefing of actionable known problems for the current project's dependencies. Filter by known version where available. Show issue IDs, applicability, workarounds and relevant fixes. Stay quiet when nothing applies.
-- [ ] **AGT-02**: Teach agents through a portable skill to check unexpected dependency failures before substantial debugging. A lookup is read-only. Return a suggested next action, match evidence, relevant upstream disposition and local mitigation. Distinguish a failed lookup from no match.
+- [x] **AGT-01**: Offer an optional, bounded session-start briefing of actionable known problems for the current project's dependencies. Filter by known version where available. Show issue IDs, applicability, workarounds and relevant fixes. Stay quiet when nothing applies.
+- [x] **AGT-02**: Teach agents through a portable skill to check unexpected dependency failures before substantial debugging. A lookup is read-only. Return a suggested next action, match evidence, relevant upstream disposition and local mitigation. Distinguish a failed lookup from no match.
 - [x] **AGT-03**: Accept structured input through a CLI usable by any coding agent. Require a target name or explicit unknown target, a title and observed behavior. Accept expected behavior, reproduction, diagnostic, workaround and external links. Capture project, version, revision and agent provenance when reliably available. Allow unconfigured packages.
-- [ ] **AGT-04**: Return a stable issue or pending observation ID, outcome, candidate matches and next action as machine-readable output. Give actionable validation errors. Support human-readable lookup, listing, search and inspection by project, target or ID.
-- [ ] **AGT-05**: Keep briefing, lookup and logging local and usable offline without AI, GitHub, a daemon or a full target profile. Screen input before persistence. Never echo sensitive rejected content into errors or logs.
+- [x] **AGT-04**: Return a stable issue or pending observation ID, outcome, candidate matches and next action as machine-readable output. Give actionable validation errors. Support human-readable lookup, listing, search and inspection by project, target or ID.
+- [x] **AGT-05**: Keep briefing, lookup and logging local and usable offline without AI, GitHub, a daemon or a full target profile. Screen input before persistence. Never echo sensitive rejected content into errors or logs.
 
 ### Identity and duplicate prevention
 
@@ -30,9 +30,9 @@ The [MVP PRD](../docs/MVP-PRD.md) defines the requirements and acceptance scenar
 
 ### Upstream decisions and local guidance
 
-- [ ] **HIS-01**: Retain reported issues, external links, dated disposition history, maintainer rationale and source references. Preserve the original response where safe and distinguish maintainer statements from inferred classifications. Closure alone never proves rejection.
-- [ ] **HIS-02**: Track upstream disposition, local applicability and recommended agent action independently. A rejected issue may still need a workaround. A fix on the upstream branch may be absent from the installed release.
-- [ ] **HIS-03**: Consult past decisions during lookup, intake and overnight reconciliation. Return the reason for suppression and a useful next action. Reconsider only on relevant new evidence and preserve the earlier decision.
+- [x] **HIS-01**: Retain reported issues, external links, dated disposition history, maintainer rationale and source references. Preserve the original response where safe and distinguish maintainer statements from inferred classifications. Closure alone never proves rejection.
+- [x] **HIS-02**: Track upstream disposition, local applicability and recommended agent action independently. A rejected issue may still need a workaround. A fix on the upstream branch may be absent from the installed release.
+- [x] **HIS-03**: Consult past decisions during lookup, intake and overnight reconciliation. Return the reason for suppression and a useful next action. Reconsider only on relevant new evidence and preserve the earlier decision.
 
 ### Overnight processing and exceptions
 
@@ -63,11 +63,11 @@ The [MVP PRD](../docs/MVP-PRD.md) defines the requirements and acceptance scenar
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| AGT-01 | Phase 08 | Gaps Found |
-| AGT-02 | Phase 08 | Gaps Found |
+| AGT-01 | Phase 08 | Complete |
+| AGT-02 | Phase 08 | Complete |
 | AGT-03 | Phase 07 | Complete |
-| AGT-04 | Phase 08 | Gaps Found |
-| AGT-05 | Phase 08 | Gaps Found |
+| AGT-04 | Phase 08 | Complete |
+| AGT-05 | Phase 08 | Complete |
 | DUP-01 | Phase 07 | Complete |
 | DUP-02 | Phase 07 | Complete |
 | DUP-03 | Phase 07 | Complete |
@@ -76,9 +76,9 @@ The [MVP PRD](../docs/MVP-PRD.md) defines the requirements and acceptance scenar
 | OWN-02 | Phase 09 | Pending |
 | OWN-03 | Phase 09 | Pending |
 | OWN-04 | Phase 09 | Pending |
-| HIS-01 | Phase 08 | Gaps Found |
-| HIS-02 | Phase 08 | Gaps Found |
-| HIS-03 | Phase 08 | Gaps Found |
+| HIS-01 | Phase 08 | Complete |
+| HIS-02 | Phase 08 | Complete |
+| HIS-03 | Phase 08 | Complete |
 | BAT-01 | Phase 10 | Pending |
 | BAT-02 | Phase 10 | Pending |
 | BAT-03 | Phase 10 | Pending |

@@ -25,7 +25,7 @@ Agents can recognize and record dependency failures locally. Incedental then rec
 </details>
 
 - [x] **Phase 07: SQLite Intake and Duplicate Detection** - Capture screened observations and consolidate confirmed recurrences. (completed 2026-12-13)
-- [ ] **Phase 08: Agent Lookup and Upstream Decision History** - Show applicable guidance and explain prior upstream outcomes.
+- [x] **Phase 08: Agent Lookup and Upstream Decision History** - Show applicable guidance and explain prior upstream outcomes. (completed 2026-12-14)
 - [ ] **Phase 09: Ownership Routing and GitHub Publication** - Support immediate personal issue tracking with safeguards shared by overnight publication.
 - [ ] **Phase 10: Resumable Overnight Processing** - Investigate and report queued defects within configured budgets.
 - [ ] **Phase 11: Morning Review and Jev Decision Support** - Surface genuine exceptions and measure whether Jev can resolve them reliably.
@@ -67,7 +67,7 @@ Agents can recognize and record dependency failures locally. Incedental then rec
 3. With networking, GitHub and model access disabled, the local workflow still works without a daemon or complete target profile. Unsafe submissions are screened before persistence and rejected sensitive content is absent from logs and errors.
 4. A matched prior rejection shows the dated rationale, its source, applicability and any workaround. Closure alone leaves the reason uncertain, and a fix unavailable in the installed version leaves the local guidance active.
 5. An equivalent recurrence returns the previous suppression reason without another investigation. Material new evidence allows reassessment while retaining the prior decision.
-**Plans**: 7/7 plans executed
+**Plans**: 7/7 plans complete
 
 Plans:
 **Wave 1**
@@ -143,7 +143,7 @@ Plans:
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 07. SQLite Intake and Duplicate Detection | 4/4 | Complete - Ready to execute | 2026-12-13 |
-| 08. Agent Lookup and Upstream Decision History | 7/7 | In Progress | — |
+| 08. Agent Lookup and Upstream Decision History | 7/7 | Complete    | 2026-12-14 |
 | 09. Ownership Routing and GitHub Publication | 0/TBD | Not started | — |
 | 10. Resumable Overnight Processing | 0/TBD | Not started | — |
 | 11. Morning Review and Jev Decision Support | 0/TBD | Not started | — |
