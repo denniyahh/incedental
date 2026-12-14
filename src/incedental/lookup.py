@@ -24,6 +24,7 @@ from incedental.intake_db import IntakeDatabaseError, open_readonly_intake_db
 from incedental.intake_match import (
     ApplicabilityEvidence,
     IssueCandidate,
+    normalize_coordinate,
     normalize_repository,
     normalize_target,
     scope_applies,
@@ -65,14 +66,6 @@ _BRIEF_ROOT_FIELDS = frozenset({"project", "dependencies"})
 _PROJECT_FIELDS = frozenset({"name", "repository", "revision"})
 _DEPENDENCY_FIELDS = frozenset({"target", "dependency_version", "dependency_revision"})
 _OPTIONAL_STRINGS = ("operation", "dependency_version", "dependency_revision")
-_MATCH_FIELDS = (
-    "target",
-    "operation",
-    "diagnostic.component",
-    "diagnostic.condition",
-    "dependency_version",
-    "dependency_revision",
-)
 
 
 class _Object(dict[str, object]):
@@ -596,16 +589,55 @@ def _candidate_output(
 ) -> Mapping[str, object]:
     diagnostic = request.get("diagnostic")
     diagnostic_map = diagnostic if isinstance(diagnostic, Mapping) else {}
-    supplied: dict[str, object] = {
-        "target": request.get("target"),
-        "operation": request.get("operation"),
-        "diagnostic.component": diagnostic_map.get("component"),
-        "diagnostic.condition": diagnostic_map.get("condition"),
-        "dependency_version": request.get("dependency_version"),
-        "dependency_revision": request.get("dependency_revision"),
-    }
-    matched = [field for field in _MATCH_FIELDS if supplied.get(field) is not None]
-    missing = [field for field in _MATCH_FIELDS if supplied.get(field) is None]
+    target = request.get("target")
+    target_map = target if isinstance(target, Mapping) else {}
+    ecosystem = target_map.get("ecosystem")
+    if ecosystem is None and candidate.referenced:
+        ecosystem = issue.get("target_ecosystem")
+    supplied_target = normalize_target(target_map.get("name"), ecosystem)
+    stored_target = normalize_target(issue.get("target_name"), issue.get("target_ecosystem"))
+    values = (
+        (
+            "target",
+            supplied_target if supplied_target[0] else None,
+            stored_target if stored_target[0] else None,
+        ),
+        (
+            "operation",
+            normalize_coordinate(request.get("operation")),
+            normalize_coordinate(issue.get("operation")),
+        ),
+        (
+            "diagnostic.component",
+            normalize_coordinate(diagnostic_map.get("component")),
+            normalize_coordinate(issue.get("diagnostic_component")),
+        ),
+        (
+            "diagnostic.condition",
+            normalize_coordinate(diagnostic_map.get("condition")),
+            normalize_coordinate(issue.get("diagnostic_condition")),
+        ),
+        (
+            "dependency_version",
+            normalize_coordinate(request.get("dependency_version")),
+            normalize_coordinate(issue.get("dependency_version")),
+        ),
+        (
+            "dependency_revision",
+            normalize_coordinate(request.get("dependency_revision")),
+            normalize_coordinate(issue.get("dependency_revision")),
+        ),
+    )
+    matched: list[str] = []
+    mismatched: list[str] = []
+    missing: list[str] = []
+    for field, supplied, stored in values:
+        if supplied is None or stored is None:
+            missing.append(field)
+        elif supplied == stored:
+            matched.append(field)
+        else:
+            mismatched.append(field)
     coordinates = {
         key: value
         for key, value in {
@@ -618,6 +650,7 @@ def _candidate_output(
         "issue_id": candidate.issue_id,
         "reason_codes": list(candidate.reason_codes),
         "matched": matched,
+        "mismatched": mismatched,
         "missing": missing,
     }
     if coordinates:
@@ -818,12 +851,18 @@ def _project_clause(
     )
 
 
-def _target_clause(target: str | None, *, alias: str) -> tuple[str, list[object]]:
+def _target_clause(connection: sqlite3.Connection, target: str | None, *, alias: str) -> str:
     if target is None:
-        return "", []
+        return ""
     selected = _inspection_text(target, "target")
-    normalized, _ = normalize_target(selected, "python")
-    return f" AND lower({alias}.target_name) = lower(?)", [normalized or selected]
+
+    def target_matches(name: object, ecosystem: object) -> bool:
+        return name is not None and normalize_target(name, ecosystem) == normalize_target(
+            selected, ecosystem
+        )
+
+    connection.create_function("target_matches", 2, target_matches, deterministic=True)
+    return f" AND target_matches({alias}.target_name, {alias}.target_ecosystem)"
 
 
 def _issue_projection(row: Sequence[object]) -> dict[str, object]:
@@ -846,7 +885,11 @@ def _issue_projection(row: Sequence[object]) -> dict[str, object]:
 
 
 def _observation_projection(row: Sequence[object]) -> dict[str, object]:
-    target: dict[str, object] = {"name": str(row[2])}
+    target: dict[str, object] | None = None
+    if row[2] is not None:
+        target = {"name": str(row[2])}
+        if row[3] is not None:
+            target["ecosystem"] = str(row[3])
     result: dict[str, object] = {
         "type": "observation",
         "observation_id": str(row[0]),
@@ -855,8 +898,6 @@ def _observation_projection(row: Sequence[object]) -> dict[str, object]:
     }
     if row[1] is not None:
         result["issue_id"] = str(row[1])
-    if row[3] is not None:
-        target["ecosystem"] = str(row[3])
     project = {
         key: str(value)
         for key, value in (("name", row[4]), ("repository", row[5]), ("revision", row[6]))
@@ -898,9 +939,7 @@ def _collection_query(
             "i.dependency_version, i.dependency_revision FROM issues i WHERE 1=1"
         )
         params: list[object] = []
-        target_sql, target_params = _target_clause(target, alias="i")
-        sql += target_sql
-        params.extend(target_params)
+        sql += _target_clause(connection, target, alias="i")
         if project is not None:
             selected_project = _inspection_text(project, "project")
             repository = normalize_repository(selected_project)
@@ -931,12 +970,10 @@ def _collection_query(
         sql = (
             "SELECT o.observation_id, o.issue_id, o.target_name, o.target_ecosystem, "
             "o.project_name, o.project_repository, o.project_revision "
-            "FROM observations o WHERE o.target_name IS NOT NULL"
+            "FROM observations o WHERE 1=1"
         )
         params = []
-        target_sql, target_params = _target_clause(target, alias="o")
-        sql += target_sql
-        params.extend(target_params)
+        sql += _target_clause(connection, target, alias="o")
         project_sql, project_params = _project_clause(project, observation_alias="o")
         sql += project_sql
         params.extend(project_params)
@@ -1024,10 +1061,8 @@ def search_records(
         records: list[dict[str, object]] = []
         has_more = False
         for item in resources:
+            # A full page still probes the next resource with LIMIT 1.
             available = selected_limit - len(records)
-            if available <= 0:
-                has_more = True
-                break
             found, more = _collection_query(
                 connection,
                 resource=item,
@@ -1037,7 +1072,9 @@ def search_records(
                 query=selected_query,
             )
             records.extend(found)
-            has_more = has_more or more
+            if more:
+                has_more = True
+                break
         records.sort(
             key=lambda item: (
                 str(item["type"]),
