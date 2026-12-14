@@ -54,7 +54,7 @@ def _assert_contract(text: str) -> None:
     assert positions == sorted(positions), "lookup stages must remain ordered"
     assert len(text.splitlines()) < 240
 
-    for command in (BRIEF_COMMAND, CHECK_COMMAND, LOG_COMMAND):
+    for command in (CHECK_COMMAND, LOG_COMMAND):
         assert text.count(command) == 1
     for status in STATUSES:
         assert f"`{status}`" in text
@@ -67,14 +67,17 @@ def _assert_contract(text: str) -> None:
     check = _between(text, STAGES[2], STAGES[3])
     diagnosis = _between(text, STAGES[3], STAGES[4])
     logging = _between(text, STAGES[4], None)
-    assert "optional" in brief.lower()
-    assert "always" in check.lower()
-    assert "even after" in check.lower() and "brief" in check.lower()
-    assert "before substantial diagnosis" in check.lower()
+    normalized_check = " ".join(check.lower().split())
+    normalized_logging = " ".join(logging.lower().split())
+    assert "optional" in brief.lower() or "intentionally skipped" in brief.lower()
+    assert BRIEF_COMMAND in brief or "intentionally skipped" in brief
+    assert "always" in normalized_check
+    assert "even after" in normalized_check and "brief" in normalized_check
+    assert "before substantial diagnosis" in normalized_check
     assert CHECK_COMMAND in check
     assert LOG_COMMAND not in brief + check + diagnosis
     assert LOG_COMMAND in logging
-    assert "after actually observing the failure" in logging
+    assert "after actually observing the failure" in normalized_logging
     assert "observation_id" in logging
 
     unavailable = _between(
@@ -98,14 +101,15 @@ def _skill() -> str:
 def test_lookup_skill_contract_and_isolated_mutations() -> None:
     skill = _skill()
     _assert_contract(skill)
+    assert skill.count(BRIEF_COMMAND) == 1
     for label, fragment in (
         ("early check", CHECK_COMMAND),
         ("unavailable handling", "lookup_status: unavailable"),
         ("untrusted data", REQUIRED_RULES[0]),
-        ("log ordering", "after actually observing the failure"),
+        ("log ordering", "After actually observing the failure"),
     ):
         assert skill.count(fragment) == 1
-        with pytest.raises(AssertionError, match=r"missing|always|failure|lookup_status|contract"):
+        with pytest.raises(AssertionError):
             _assert_contract(skill.replace(fragment, f"removed-{label}", 1))
 
 
@@ -116,9 +120,12 @@ def test_lookup_skill_requires_check_even_after_brief() -> None:
     without_optional_brief = skill.replace(brief_stage, "\nBriefing is intentionally skipped.\n", 1)
     _assert_contract(without_optional_brief)
 
+    moved_after_diagnosis = skill.replace(STAGES[2], "## temporary-check-stage", 1)
+    moved_after_diagnosis = moved_after_diagnosis.replace(STAGES[3], STAGES[2], 1)
+    moved_after_diagnosis = moved_after_diagnosis.replace("## temporary-check-stage", STAGES[3], 1)
     mutations = (
         skill.replace(CHECK_COMMAND, "check may be skipped", 1),
-        skill.replace(STAGES[2], STAGES[3], 1).replace(STAGES[3], STAGES[2], 1),
+        moved_after_diagnosis,
         skill.replace("even after an optional `brief`", "unless `brief` already succeeded", 1),
     )
     for mutation in mutations:
