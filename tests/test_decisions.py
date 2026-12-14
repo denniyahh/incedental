@@ -2,17 +2,26 @@
 
 import importlib
 import json
+import os
 import sqlite3
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from incedental import intake_db
+from incedental.decisions import (
+    DecisionEvent,
+    DecisionInput,
+    read_decision_input,
+    record_decision,
+)
 
 
 def _private_db(tmp_path: Path, name: str = "intake.sqlite3") -> Path:
     parent = tmp_path / "private"
-    parent.mkdir(mode=0o700)
+    parent.mkdir(mode=0o700, exist_ok=True)
     return parent / name
 
 
@@ -44,6 +53,39 @@ def _seed_issue(
     connection.close()
 
 
+def _set_legacy_schema(connection: sqlite3.Connection, version: int) -> None:
+    for index in (
+        "observations_project_repository_name",
+        "observations_target_filter",
+    ):
+        connection.execute(f"DROP INDEX IF EXISTS {index}")
+    for trigger in (
+        "applicability_binding_invalidate_delete",
+        "applicability_binding_invalidate_replace",
+        "applicability_binding_invalidate_update",
+    ):
+        connection.execute(f"DROP TRIGGER IF EXISTS {trigger}")
+    for table in (
+        "upstream_decision_bindings",
+        "upstream_decision_changes",
+        "upstream_decision_guidance",
+        "upstream_decision_applicability",
+        "upstream_decisions",
+    ):
+        connection.execute(f"DROP TABLE IF EXISTS {table}")
+    if version == 1:
+        connection.execute("DROP TRIGGER IF EXISTS observations_pending_processing_state")
+        for table in (
+            "authorization_events",
+            "processing_state",
+            "issue_guidance",
+            "issue_applicability",
+            "issue_links",
+        ):
+            connection.execute(f"DROP TABLE IF EXISTS {table}")
+    connection.execute(f"PRAGMA user_version = {version}")
+
+
 def _payload(**updates: object) -> dict[str, object]:
     payload: dict[str, object] = {
         "issue_id": "issue-1",
@@ -59,14 +101,12 @@ def _payload(**updates: object) -> dict[str, object]:
     return payload
 
 
-def _read(payload: dict[str, object]):
-    decisions = importlib.import_module("incedental.decisions")
-    return decisions.read_decision_input(json.dumps(payload).encode())
+def _read(payload: dict[str, object]) -> DecisionInput:
+    return read_decision_input(json.dumps(payload).encode())
 
 
-def _record(path: Path, payload: dict[str, object]):
-    decisions = importlib.import_module("incedental.decisions")
-    return decisions.record_decision(_read(payload), path)
+def _record(path: Path, payload: dict[str, object]) -> DecisionEvent:
+    return record_decision(_read(payload), path)
 
 
 def test_record_decision_preserves_append_only_attribution_and_source(tmp_path: Path) -> None:
@@ -141,7 +181,7 @@ def test_decision_migration_preserves_old_rows_and_receipt_bytes(tmp_path: Path)
             "INSERT INTO issue_guidance VALUES "
             "('issue-1','workaround','Retain this local guidance.','scope-1')"
         )
-    connection.execute("PRAGMA user_version = 2")
+    _set_legacy_schema(connection, 2)
     connection.close()
 
     result = _record(db, _payload(applicability_ids=["scope-1"], use_issue_coordinates=False))
@@ -169,19 +209,8 @@ def test_failed_decision_migration_rolls_back_and_retries(
     _seed_issue(db)
     connection = sqlite3.connect(db, autocommit=True)
     connection.execute("PRAGMA foreign_keys = ON")
-    if starting_version == 1:
-        for name in (
-            "authorization_events",
-            "processing_state",
-            "issue_guidance",
-            "issue_applicability",
-            "issue_links",
-        ):
-            connection.execute(f"DROP TABLE IF EXISTS {name}")
-        connection.execute("PRAGMA user_version = 1")
-    else:
-        connection.execute("PRAGMA user_version = 2")
-    before = connection.serialize()
+    _set_legacy_schema(connection, starting_version)
+    before = tuple(connection.iterdump())
 
     def fail_first_v3(_number: int) -> None:
         tables = {
@@ -197,7 +226,7 @@ def test_failed_decision_migration_rolls_back_and_retries(
     ):
         intake_db.migrate_schema(connection, after_statement=fail_first_v3)
 
-    assert connection.serialize() == before
+    assert tuple(connection.iterdump()) == before
     with intake_db.write_transaction(connection):
         intake_db.migrate_schema(connection)
     assert connection.execute("PRAGMA user_version").fetchone() == (3,)
@@ -250,8 +279,6 @@ def test_closure_and_inference_do_not_become_maintainer_rejection(tmp_path: Path
 
 
 def test_record_decision_scopes_fresh_public_log(tmp_path: Path) -> None:
-    from incedental.intake import run_log
-
     db = _private_db(tmp_path)
     payload = {
         "submission_key": "public-scope",
@@ -262,16 +289,64 @@ def test_record_decision_scopes_fresh_public_log(tmp_path: Path) -> None:
         "diagnostic": {"component": "decoder", "condition": "missing field", "code": "E1"},
         "dependency_version": "1.0",
     }
-    code, stdout, stderr = run_log(
-        input_path=None,
-        db_path=db,
-        raw_input=json.dumps(payload).encode(),
+    input_path = tmp_path / "observation.json"
+    input_path.write_text(json.dumps(payload), encoding="utf-8")
+    environment = {**os.environ, "PYTHONPATH": str(Path.cwd() / "src"), "PATH": ""}
+    logged = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "incedental",
+            "log",
+            "--input",
+            str(input_path),
+            "--db",
+            str(db),
+        ],
+        capture_output=True,
+        check=False,
+        timeout=20,
+        env=environment,
+        cwd=tmp_path,
     )
-    assert code == 0 and stderr == b""
-    issue_id = str(json.loads(stdout)["issue_id"])
-    event = _record(db, _payload(issue_id=issue_id))
-    replay = _record(db, _payload(issue_id=issue_id))
-    assert replay.decision_id == event.decision_id
+    assert logged.returncode == 0 and logged.stderr == b""
+    issue_id = str(json.loads(logged.stdout)["issue_id"])
+    decision_path = tmp_path / "decision.json"
+    decision_path.write_text(json.dumps(_payload(issue_id=issue_id)), encoding="utf-8")
+    command = [
+        sys.executable,
+        "-m",
+        "incedental",
+        "record-decision",
+        "--db",
+        str(db),
+        "--input",
+        str(decision_path),
+        "--format",
+        "json",
+    ]
+    recorded = subprocess.run(
+        command,
+        capture_output=True,
+        check=False,
+        timeout=20,
+        env=environment,
+        cwd=tmp_path,
+    )
+    replayed = subprocess.run(
+        command,
+        capture_output=True,
+        check=False,
+        timeout=20,
+        env=environment,
+        cwd=tmp_path,
+    )
+    assert recorded.returncode == 0 and recorded.stderr == b""
+    assert replayed.returncode == 0 and replayed.stderr == b""
+    event = json.loads(recorded.stdout)
+    replay = json.loads(replayed.stdout)
+    assert event["outcome"] == "recorded"
+    assert replay == {**event, "outcome": "replayed"}
     with sqlite3.connect(db) as connection:
         assert connection.execute(
             "SELECT origin_kind, dependency_version FROM upstream_decision_applicability"
@@ -302,7 +377,7 @@ def test_rejected_decision_identity_never_upgrades_or_creates_store(
             "INSERT INTO issue_applicability VALUES "
             "('foreign-scope','issue-2','2.0',NULL,0,'verified')"
         )
-        connection.execute("PRAGMA user_version = 2")
+        _set_legacy_schema(connection, 2)
         connection.commit()
     before = db.read_bytes()
     payload = (
@@ -346,7 +421,7 @@ def test_decision_attestation_change_and_guidance_history(tmp_path: Path) -> Non
         _payload(
             source_ref="https://github.com/example/project/issues/41#issuecomment-103",
             decision_date="2026-12-16",
-            disposition="resubmission_invited",
+            disposition="unclear",
             rationale="New evidence is invited for the same scope.",
             guidance={"text": "Capture a minimal reproducer.", "use_issue_coordinates": True},
             change={"kind": "resubmission_invited", "prior_decision_ids": [first.decision_id]},
@@ -364,6 +439,11 @@ def test_decision_attestation_change_and_guidance_history(tmp_path: Path) -> Non
         assert connection.execute(
             "SELECT prior_decision_id FROM upstream_decision_changes"
         ).fetchone() == (first.decision_id,)
+        connection.execute(
+            "INSERT INTO issue_applicability VALUES "
+            "('scope-other','issue-1','2.0',NULL,0,'different scope')"
+        )
+        connection.commit()
     with pytest.raises(decisions.DecisionError, match="change_scope_mismatch"):
         _record(
             db,
@@ -371,6 +451,7 @@ def test_decision_attestation_change_and_guidance_history(tmp_path: Path) -> Non
                 source_ref="https://github.com/example/project/issues/41#issuecomment-104",
                 decision_date="2026-12-17",
                 use_issue_coordinates=False,
+                applicability_ids=["scope-other"],
                 change={"kind": "supersedes", "prior_decision_ids": [first.decision_id]},
             ),
         )
@@ -383,13 +464,20 @@ def test_scope_binding_tracks_revocation_without_rewriting_history(tmp_path: Pat
         connection.execute(
             "INSERT INTO issue_applicability VALUES ('scope-1','issue-1','1.0',NULL,0,'verified')"
         )
+        connection.execute(
+            "INSERT INTO issue_applicability VALUES "
+            "('scope-guidance','issue-1','1.0',NULL,0,'guidance')"
+        )
         connection.commit()
     event = _record(
         db,
         _payload(
             use_issue_coordinates=False,
             applicability_ids=["scope-1"],
-            guidance={"text": "Retain this guidance.", "applicability_id": "scope-1"},
+            guidance={
+                "text": "Retain this guidance.",
+                "applicability_id": "scope-guidance",
+            },
         ),
     )
     before = db.read_bytes()
@@ -398,7 +486,7 @@ def test_scope_binding_tracks_revocation_without_rewriting_history(tmp_path: Pat
         connection.execute("BEGIN")
         connection.execute("DELETE FROM issue_applicability WHERE id='scope-1'")
         assert connection.execute("SELECT count(*) FROM upstream_decision_bindings").fetchone() == (
-            0,
+            1,
         )
         connection.execute("ROLLBACK")
     assert db.read_bytes() == before
@@ -411,7 +499,7 @@ def test_scope_binding_tracks_revocation_without_rewriting_history(tmp_path: Pat
             "SELECT count(*) FROM upstream_decision_applicability"
         ).fetchone() == (1,)
         assert connection.execute("SELECT count(*) FROM upstream_decision_bindings").fetchone() == (
-            0,
+            1,
         )
         connection.execute(
             "INSERT INTO issue_applicability VALUES "
@@ -423,14 +511,56 @@ def test_scope_binding_tracks_revocation_without_rewriting_history(tmp_path: Pat
         _payload(
             use_issue_coordinates=False,
             applicability_ids=["scope-1"],
-            guidance={"text": "Retain this guidance.", "applicability_id": "scope-1"},
+            guidance={
+                "text": "Retain this guidance.",
+                "applicability_id": "scope-guidance",
+            },
         ),
     )
     assert replay.decision_id == event.decision_id
     with sqlite3.connect(db) as connection:
         assert connection.execute("SELECT count(*) FROM upstream_decision_bindings").fetchone() == (
+            1,
+        )
+        connection.execute(
+            "UPDATE issue_applicability SET dependency_version='1.1' WHERE id='scope-guidance'"
+        )
+        connection.execute(
+            "INSERT INTO issue_applicability VALUES "
+            "('scope-replace','issue-1','1.0',NULL,0,'replace')"
+        )
+        connection.commit()
+        assert connection.execute("SELECT count(*) FROM upstream_decision_bindings").fetchone() == (
             0,
         )
+    replacement_event = _record(
+        db,
+        _payload(
+            source_ref="https://github.com/example/project/issues/41#issuecomment-110",
+            decision_date="2026-12-18",
+            rationale="A second scoped event proves replacement invalidation.",
+            use_issue_coordinates=False,
+            applicability_ids=["scope-replace"],
+        ),
+    )
+    with sqlite3.connect(db) as connection:
+        assert connection.execute(
+            "SELECT count(*) FROM upstream_decision_bindings WHERE decision_id = ?",
+            (replacement_event.decision_id,),
+        ).fetchone() == (1,)
+        connection.execute(
+            "INSERT OR REPLACE INTO issue_applicability VALUES "
+            "('scope-replace','issue-1','1.0',NULL,0,'replacement')"
+        )
+        connection.commit()
+        assert connection.execute(
+            "SELECT count(*) FROM upstream_decision_bindings WHERE decision_id = ?",
+            (replacement_event.decision_id,),
+        ).fetchone() == (0,)
+        assert connection.execute("SELECT count(*) FROM upstream_decisions").fetchone() == (2,)
+        assert connection.execute(
+            "SELECT count(*) FROM upstream_decision_applicability"
+        ).fetchone() == (2,)
         connection.execute("DROP TRIGGER applicability_binding_invalidate_delete")
         connection.commit()
     decisions = importlib.import_module("incedental.decisions")

@@ -11,6 +11,7 @@ from typing import NoReturn, cast
 
 from incedental.cluster import cluster_output
 from incedental.config import Profile, ProfileError, ProfileReadError, load_profile
+from incedental.decisions import DecisionError, read_decision_file, record_decision
 from incedental.execution_plan import load_approved_plan
 from incedental.executor import ExecutionError, execute_plan
 from incedental.github import GitHubError, find_mirrors, list_issues, parse_issue_numbers
@@ -49,6 +50,7 @@ SUBCOMMANDS: tuple[str, ...] = (
     "apply-status",
     "execute",
 )
+LOCAL_SUBCOMMANDS: tuple[str, ...] = ("log", "check", "record-decision")
 # Escape controls, format characters, line separators and surrogates before display.
 UNSAFE_CHAR_CATEGORIES: frozenset[str] = frozenset({"Cc", "Cf", "Zl", "Zp", "Cs"})
 
@@ -78,8 +80,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--config", metavar="PATH")
     subparsers = parser.add_subparsers(dest="command", required=True)
     commands = {name: subparsers.add_parser(name, color=False) for name in SUBCOMMANDS}
-    commands["log"] = subparsers.add_parser("log", color=False)
-    commands["check"] = subparsers.add_parser("check", color=False)
+    commands.update({name: subparsers.add_parser(name, color=False) for name in LOCAL_SUBCOMMANDS})
     commands["pii-check"].add_argument("file", metavar="FILE")
     commands["check-fork-mirrors"].add_argument("--upstream-numbers", required=True, metavar="CSV")
     commands["apply-status"].add_argument("--updates", required=True, metavar="PATH")
@@ -91,6 +92,9 @@ def build_parser() -> argparse.ArgumentParser:
     commands["check"].add_argument("--input", metavar="FILE", default=None)
     commands["check"].add_argument("--db", metavar="PATH", default=None)
     commands["check"].add_argument("--format", default="json")
+    commands["record-decision"].add_argument("--input", metavar="FILE", default=None)
+    commands["record-decision"].add_argument("--db", metavar="PATH", default=None)
+    commands["record-decision"].add_argument("--format", default="json")
     return parser
 
 
@@ -152,6 +156,22 @@ def _run_check(
             json.dumps(result.as_dict(), separators=(",", ":"), ensure_ascii=True) + "\n"
         )
     return ExitCode.RUNTIME if result.status == "unavailable" else ExitCode.OK
+
+
+def _run_record_decision(
+    *,
+    input_path: str | None,
+    db_path: Path | None,
+    profile_patterns: Sequence[str],
+) -> int:
+    try:
+        value = read_decision_file(input_path)
+        event = record_decision(value, db_path, profile_patterns=profile_patterns)
+    except DecisionError as error:
+        sys.stderr.buffer.write(error.output())
+        return error.exit_code
+    sys.stdout.write(json.dumps(event.as_dict(), separators=(",", ":"), ensure_ascii=True) + "\n")
+    return ExitCode.OK
 
 
 def _report_profile_failure(config: str, error: ProfileError | ProfileReadError) -> int:
@@ -348,6 +368,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stdout.buffer.write(stdout)
         sys.stderr.buffer.write(stderr)
         return exit_code
+    if args.command == "record-decision":
+        if args.format != "json":
+            failure = DecisionError("invalid_value", field="format", rule="json")
+            sys.stderr.buffer.write(failure.output())
+            return failure.exit_code
+        try:
+            decision_patterns = _optional_profile_patterns(args.config)
+        except LookupError as lookup_error:
+            sys.stderr.buffer.write(lookup_error.output())
+            return lookup_error.exit_code
+        return _run_record_decision(
+            input_path=args.input,
+            db_path=None if args.db is None else Path(args.db),
+            profile_patterns=decision_patterns,
+        )
     if args.config is None:
         parser.error("the following arguments are required: --config")
     try:
