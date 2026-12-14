@@ -17,6 +17,8 @@ PRIVATE_DIRECTORY_MODE = 0o700
 PRIVATE_FILE_MODE = 0o600
 BUSY_TIMEOUT_SECONDS = 5.0
 _SIDECAR_SUFFIXES = ("-journal", "-wal", "-shm")
+_SQLITE_HEADER_SIZE = 100
+_SQLITE_MAGIC = b"SQLite format 3\x00"
 _V1_TABLES = {"issues", "observations", "publishable_texts", "match_candidates"}
 _V2_TABLES = {
     *_V1_TABLES,
@@ -34,6 +36,14 @@ class IntakeDatabaseError(OSError):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+class ReadonlyIntakeConnection(sqlite3.Connection):
+    """A verified read transaction with immutable schema capability metadata."""
+
+    schema_version: int
+    schema_tables: frozenset[str]
+    database_path: Path
 
 
 def default_db_path() -> Path:
@@ -210,6 +220,85 @@ def open_intake_db(path: Path | None) -> sqlite3.Connection:
     return connection
 
 
+def open_readonly_intake_db(path: Path | None) -> ReadonlyIntakeConnection:
+    """Open one verified rollback-journal store in an engine-enforced read snapshot."""
+    selected = default_db_path() if path is None else path.expanduser()
+    descriptor: int | None = None
+    connection: ReadonlyIntakeConnection | None = None
+    try:
+        selected = selected.absolute()
+        _require_private_directory(selected.parent)
+        _require_private_file(selected)
+        for suffix in ("-wal", "-shm"):
+            try:
+                Path(f"{selected}{suffix}").lstat()
+            except FileNotFoundError:
+                continue
+            raise IntakeDatabaseError("unsupported_journal_format")
+        journal = Path(f"{selected}-journal")
+        if journal.exists():
+            _require_private_file(journal)
+
+        descriptor = os.open(
+            selected,
+            os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0),
+        )
+        preflight = os.fstat(descriptor)
+        header = os.read(descriptor, _SQLITE_HEADER_SIZE)
+        if (
+            len(header) != _SQLITE_HEADER_SIZE
+            or header[:16] != _SQLITE_MAGIC
+            or header[18:20] != b"\x01\x01"
+        ):
+            raise IntakeDatabaseError("unsupported_journal_format")
+
+        connection = sqlite3.connect(
+            f"{selected.as_uri()}?mode=ro",
+            uri=True,
+            factory=ReadonlyIntakeConnection,
+            autocommit=True,
+            timeout=BUSY_TIMEOUT_SECONDS,
+        )
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute(f"PRAGMA busy_timeout = {int(BUSY_TIMEOUT_SECONDS * 1000)}")
+        connection.execute("PRAGMA temp_store = MEMORY")
+        connection.execute("PRAGMA query_only = ON")
+        if connection.execute("PRAGMA query_only").fetchone() != (1,):
+            raise IntakeDatabaseError("readonly_barrier_unavailable")
+        journal_mode = str(connection.execute("PRAGMA journal_mode").fetchone()[0]).casefold()
+        if journal_mode == "wal":
+            raise IntakeDatabaseError("unsupported_journal_format")
+        current = selected.stat()
+        if (current.st_dev, current.st_ino) != (preflight.st_dev, preflight.st_ino):
+            raise IntakeDatabaseError("database_identity_changed")
+
+        connection.execute("BEGIN")
+        application_id, version, tables = _schema_identity(connection)
+        if application_id != APPLICATION_ID or version < 1 or version > DATABASE_SCHEMA_VERSION:
+            raise IntakeDatabaseError("unsupported_schema")
+        _require_tables(tables, _V1_TABLES if version == 1 else _V2_TABLES)
+        connection.schema_version = version
+        connection.schema_tables = frozenset(tables)
+        connection.database_path = selected
+        _require_private_file(selected)
+        return connection
+    except IntakeDatabaseError:
+        if connection is not None:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            connection.close()
+        raise
+    except (OSError, RuntimeError, ValueError, sqlite3.Error) as error:
+        if connection is not None:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            connection.close()
+        raise IntakeDatabaseError("database_unavailable") from error
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+
+
 @contextmanager
 def write_transaction(connection: sqlite3.Connection) -> Iterator[None]:
     """Hold one bounded immediate transaction and roll it back on every failure."""
@@ -229,7 +318,14 @@ def write_transaction(connection: sqlite3.Connection) -> Iterator[None]:
         connection.execute("ROLLBACK")
         raise
     else:
-        connection.execute("COMMIT")
+        try:
+            connection.execute("COMMIT")
+        except sqlite3.Error as error:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            if error.sqlite_errorcode & 0xFF in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}:
+                raise IntakeDatabaseError("database_busy") from error
+            raise
 
 
 def _schema_identity(connection: sqlite3.Connection) -> tuple[int, int, set[str]]:
