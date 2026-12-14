@@ -2,29 +2,48 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import sqlite3
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import NoReturn
+from typing import NoReturn, cast
 
 from incedental.decisions import (
     DecisionError,
+    DecisionTimelineEvent,
     evaluate_decision_policy,
     iter_decision_timeline,
+    load_decision_page,
 )
 from incedental.intake import IntakeError, screen_observation
 from incedental.intake_db import IntakeDatabaseError, open_readonly_intake_db
-from incedental.intake_match import ApplicabilityEvidence, IssueCandidate, scope_applies
-from incedental.intake_store import MatchSelection, select_match
+from incedental.intake_match import (
+    ApplicabilityEvidence,
+    IssueCandidate,
+    normalize_repository,
+    normalize_target,
+    scope_applies,
+)
+from incedental.intake_store import (
+    IntakeReceipt,
+    IntakeStoreError,
+    MatchSelection,
+    select_match,
+)
 from incedental.models import ExitCode
 
 MAX_LOOKUP_BYTES = 256 * 1024
 LOOKUP_CANDIDATE_SCAN_LIMIT = 32
 LOOKUP_PRESENTATION_LIMIT = 5
 LOOKUP_SCHEMA_VERSION = 1
+INSPECTION_LIMIT_DEFAULT = 10
+INSPECTION_LIMIT_MAX = 32
+SEARCH_QUERY_MAX_BYTES = 1024
+CURSOR_VERSION = 1
 _ROOT_FIELDS = frozenset(
     {
         "target",
@@ -131,6 +150,16 @@ class LookupResult:
                 message="lookup unavailable; continue local diagnosis",
             )
         return result
+
+
+@dataclass(frozen=True, slots=True)
+class InspectionResult:
+    """One safe list, search, or show document shared by both renderers."""
+
+    document: Mapping[str, object]
+
+    def as_dict(self) -> dict[str, object]:
+        return dict(self.document)
 
 
 def _fail(code: str, field: str, rule: str | None = None) -> NoReturn:
@@ -411,3 +440,591 @@ def unavailable_result(error: IntakeDatabaseError | sqlite3.Error) -> LookupResu
     return LookupResult(
         "unavailable", reason_code=reason if reason in safe else "database_unavailable"
     )
+
+
+def _inspection_limit(value: int, field: str = "limit") -> int:
+    if type(value) is not int or not 1 <= value <= INSPECTION_LIMIT_MAX:
+        _fail("invalid_value", field, "integer_1_to_32")
+    return value
+
+
+def _inspection_text(value: str | None, field: str, *, maximum: int | None = None) -> str:
+    if not isinstance(value, str) or not value.strip():
+        _fail("invalid_value", field, "nonempty_string")
+    try:
+        encoded = value.encode("utf-8")
+    except UnicodeEncodeError:
+        _fail("invalid_unicode", field, "unicode_scalar")
+    if maximum is not None and len(encoded) > maximum:
+        _fail("invalid_value", field, f"utf8_bytes_at_most_{maximum}")
+    return value
+
+
+def _resource(value: str, *, allow_all: bool = False) -> str:
+    allowed = {"issues", "observations"}
+    if allow_all:
+        allowed.add("all")
+    if value not in allowed:
+        _fail(
+            "invalid_value",
+            "resource",
+            "issues_or_observations" if not allow_all else "all_issues_or_observations",
+        )
+    return value
+
+
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _project_clause(
+    project: str | None,
+    *,
+    observation_alias: str,
+) -> tuple[str, list[object]]:
+    if project is None:
+        return "", []
+    selected = _inspection_text(project, "project")
+    repository = normalize_repository(selected)
+    if repository is not None:
+        return f" AND {observation_alias}.project_repository = ?", [repository]
+    return (
+        f" AND {observation_alias}.project_name = ? "
+        f"AND {observation_alias}.project_repository IS NULL",
+        [selected],
+    )
+
+
+def _target_clause(target: str | None, *, alias: str) -> tuple[str, list[object]]:
+    if target is None:
+        return "", []
+    selected = _inspection_text(target, "target")
+    normalized, _ = normalize_target(selected, "python")
+    return f" AND lower({alias}.target_name) = lower(?)", [normalized or selected]
+
+
+def _issue_projection(row: Sequence[object]) -> dict[str, object]:
+    target: dict[str, object] = {"name": str(row[1])}
+    result: dict[str, object] = {
+        "type": "issue",
+        "issue_id": str(row[0]),
+        "target": target,
+    }
+    if row[2] is not None:
+        target["ecosystem"] = str(row[2])
+    coordinates = {
+        key: str(value)
+        for key, value in (("dependency_version", row[3]), ("dependency_revision", row[4]))
+        if value is not None
+    }
+    if coordinates:
+        result["coordinates"] = coordinates
+    return result
+
+
+def _observation_projection(row: Sequence[object]) -> dict[str, object]:
+    target: dict[str, object] = {"name": str(row[2])}
+    result: dict[str, object] = {
+        "type": "observation",
+        "observation_id": str(row[0]),
+        "status": "confirmed" if row[1] is not None else "pending",
+        "target": target,
+    }
+    if row[1] is not None:
+        result["issue_id"] = str(row[1])
+    if row[3] is not None:
+        target["ecosystem"] = str(row[3])
+    project = {
+        key: str(value)
+        for key, value in (("name", row[4]), ("repository", row[5]), ("revision", row[6]))
+        if value is not None
+    }
+    if project:
+        result["project"] = project
+    return result
+
+
+def _screen_inspection(
+    document: Mapping[str, object], profile_patterns: Sequence[str]
+) -> InspectionResult:
+    try:
+        screen_observation(document, profile_patterns)
+    except IntakeError as error:
+        raise LookupError(
+            "output_screening_failed",
+            field="result",
+            rule=error.rule,
+            exit_code=ExitCode.RUNTIME,
+        ) from error
+    return InspectionResult(document)
+
+
+def _collection_query(
+    connection: sqlite3.Connection,
+    *,
+    resource: str,
+    project: str | None,
+    target: str | None,
+    limit: int,
+    query: str | None,
+) -> tuple[list[dict[str, object]], bool]:
+    search = None if query is None else f"%{_escape_like(query)}%"
+    if resource == "issues":
+        sql = (
+            "SELECT i.issue_id, i.target_name, i.target_ecosystem, "
+            "i.dependency_version, i.dependency_revision FROM issues i WHERE 1=1"
+        )
+        params: list[object] = []
+        target_sql, target_params = _target_clause(target, alias="i")
+        sql += target_sql
+        params.extend(target_params)
+        if project is not None:
+            selected_project = _inspection_text(project, "project")
+            repository = normalize_repository(selected_project)
+            if repository is not None:
+                sql += (
+                    " AND EXISTS (SELECT 1 FROM observations o "
+                    "WHERE o.issue_id = i.issue_id AND o.project_repository = ?)"
+                )
+                params.append(repository)
+            else:
+                sql += (
+                    " AND EXISTS (SELECT 1 FROM observations o "
+                    "WHERE o.issue_id = i.issue_id AND o.project_name = ? "
+                    "AND o.project_repository IS NULL)"
+                )
+                params.append(selected_project)
+        if search is not None:
+            sql += (
+                " AND (i.issue_id LIKE ? ESCAPE '\\' OR i.target_name LIKE ? ESCAPE '\\' "
+                "OR coalesce(i.target_ecosystem, '') LIKE ? ESCAPE '\\')"
+            )
+            params.extend((search, search, search))
+        rows = connection.execute(
+            sql + " ORDER BY i.issue_id LIMIT ?", (*params, limit + 1)
+        ).fetchall()
+        selected = [_issue_projection(row) for row in rows[:limit]]
+    else:
+        sql = (
+            "SELECT o.observation_id, o.issue_id, o.target_name, o.target_ecosystem, "
+            "o.project_name, o.project_repository, o.project_revision "
+            "FROM observations o WHERE o.target_name IS NOT NULL"
+        )
+        params = []
+        target_sql, target_params = _target_clause(target, alias="o")
+        sql += target_sql
+        params.extend(target_params)
+        project_sql, project_params = _project_clause(project, observation_alias="o")
+        sql += project_sql
+        params.extend(project_params)
+        if search is not None:
+            sql += (
+                " AND (o.observation_id LIKE ? ESCAPE '\\' OR o.target_name LIKE ? ESCAPE '\\' "
+                "OR coalesce(o.target_ecosystem, '') LIKE ? ESCAPE '\\')"
+            )
+            params.extend((search, search, search))
+        rows = connection.execute(
+            sql + " ORDER BY o.observation_id LIMIT ?", (*params, limit + 1)
+        ).fetchall()
+        selected = [_observation_projection(row) for row in rows[:limit]]
+    return selected, len(rows) > limit
+
+
+def _with_readonly_store[T](
+    db_path: Path | None,
+    operation: Callable[[sqlite3.Connection], T],
+) -> T:
+    connection = open_readonly_intake_db(db_path)
+    try:
+        return operation(connection)
+    finally:
+        if connection.in_transaction:
+            connection.execute("ROLLBACK")
+        connection.close()
+
+
+def list_records(
+    db_path: Path | None,
+    *,
+    resource: str,
+    project: str | None = None,
+    target: str | None = None,
+    limit: int = INSPECTION_LIMIT_DEFAULT,
+    profile_patterns: Sequence[str] = (),
+) -> InspectionResult:
+    """List one bounded resource in deterministic stable-ID order."""
+    selected_resource = _resource(resource)
+    selected_limit = _inspection_limit(limit)
+
+    def collect(connection: sqlite3.Connection) -> InspectionResult:
+        records, has_more = _collection_query(
+            connection,
+            resource=selected_resource,
+            project=project,
+            target=target,
+            limit=selected_limit,
+            query=None,
+        )
+        return _screen_inspection(
+            {
+                "schema_version": LOOKUP_SCHEMA_VERSION,
+                "status": "ok",
+                "resource": selected_resource,
+                "records": records,
+                "has_more": has_more,
+            },
+            profile_patterns,
+        )
+
+    return _with_readonly_store(db_path, collect)
+
+
+def search_records(
+    db_path: Path | None,
+    *,
+    query: str,
+    resource: str = "all",
+    project: str | None = None,
+    target: str | None = None,
+    limit: int = INSPECTION_LIMIT_DEFAULT,
+    profile_patterns: Sequence[str] = (),
+) -> InspectionResult:
+    """Search only displayed IDs and screened target coordinates using literal LIKE."""
+    selected_query = _inspection_text(query, "query", maximum=SEARCH_QUERY_MAX_BYTES)
+    selected_resource = _resource(resource, allow_all=True)
+    selected_limit = _inspection_limit(limit)
+
+    def collect(connection: sqlite3.Connection) -> InspectionResult:
+        resources = (
+            ("issues", "observations") if selected_resource == "all" else (selected_resource,)
+        )
+        records: list[dict[str, object]] = []
+        has_more = False
+        for item in resources:
+            available = selected_limit - len(records)
+            if available <= 0:
+                has_more = True
+                break
+            found, more = _collection_query(
+                connection,
+                resource=item,
+                project=project,
+                target=target,
+                limit=available,
+                query=selected_query,
+            )
+            records.extend(found)
+            has_more = has_more or more
+        records.sort(
+            key=lambda item: (
+                str(item["type"]),
+                str(item.get("issue_id") or item.get("observation_id")),
+            )
+        )
+        return _screen_inspection(
+            {
+                "schema_version": LOOKUP_SCHEMA_VERSION,
+                "status": "ok",
+                "resource": selected_resource,
+                "query": selected_query,
+                "records": records,
+                "has_more": has_more,
+            },
+            profile_patterns,
+        )
+
+    return _with_readonly_store(db_path, collect)
+
+
+def _encode_cursor(issue_id: str, generation: int, after: tuple[str, str, str]) -> str:
+    raw = json.dumps(
+        {
+            "version": CURSOR_VERSION,
+            "issue_id": issue_id,
+            "generation": generation,
+            "after": list(after),
+        },
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _decode_cursor(value: str, issue_id: str) -> tuple[int, tuple[str, str, str]]:
+    try:
+        encoded = _inspection_text(value, "decision_after", maximum=2048).encode("ascii")
+        raw = base64.b64decode(encoded + b"=" * (-len(encoded) % 4), altchars=b"-_", validate=True)
+        document = json.loads(raw)
+    except (
+        UnicodeEncodeError,
+        UnicodeDecodeError,
+        binascii.Error,
+        json.JSONDecodeError,
+        ValueError,
+    ) as error:
+        raise LookupError("invalid_cursor", field="decision_after") from error
+    if (
+        not isinstance(document, dict)
+        or set(document) != {"version", "issue_id", "generation", "after"}
+        or document.get("version") != CURSOR_VERSION
+        or document.get("issue_id") != issue_id
+        or type(document.get("generation")) is not int
+        or int(document["generation"]) < 0
+        or not isinstance(document.get("after"), list)
+        or len(document["after"]) != 3
+        or not all(isinstance(item, str) and item for item in document["after"])
+    ):
+        raise LookupError("invalid_cursor", field="decision_after")
+    after = cast(list[str], document["after"])
+    return int(document["generation"]), (after[0], after[1], after[2])
+
+
+def _timeline_event(event: DecisionTimelineEvent) -> dict[str, object]:
+    result: dict[str, object] = {
+        "decision_id": event.decision_id,
+        "source_ref": event.source_ref,
+        "decision_date": event.decision_date,
+        "recorded_at": event.recorded_at,
+        "append_sequence": event.append_sequence,
+        "attribution": event.attribution,
+        "authoritative": event.authoritative,
+        "disposition": event.disposition,
+        "rationale": event.rationale,
+        "applicability": [
+            {
+                "dependency_version": scope.dependency_version,
+                "dependency_revision": scope.dependency_revision,
+                "version_independent": scope.version_independent,
+                "live": scope.live,
+            }
+            for scope in event.scopes
+        ],
+    }
+    for key, value in (
+        ("excerpt", event.excerpt),
+        ("fixed_version", event.fixed_version),
+        ("fixed_revision", event.fixed_revision),
+        ("fixed_source", event.fixed_source),
+        ("change_kind", event.change_kind),
+        ("guidance", event.guidance),
+    ):
+        if value is not None:
+            result[key] = value
+    if event.prior_decision_ids:
+        result["prior_decision_ids"] = list(event.prior_decision_ids)
+    if event.guidance_scope is not None:
+        result["guidance_scope"] = {
+            "dependency_version": event.guidance_scope.dependency_version,
+            "dependency_revision": event.guidance_scope.dependency_revision,
+            "version_independent": event.guidance_scope.version_independent,
+            "live": event.guidance_scope.live,
+        }
+    return result
+
+
+def _decision_page(
+    connection: sqlite3.Connection,
+    issue_id: str,
+    *,
+    limit: int,
+    cursor: str | None,
+) -> tuple[list[dict[str, object]], str | None]:
+    if "upstream_decisions" not in getattr(connection, "schema_tables", frozenset()):
+        if cursor is not None:
+            raise LookupError("invalid_cursor", field="decision_after")
+        return [], None
+    maximum = connection.execute(
+        "SELECT coalesce(max(append_sequence), 0) FROM upstream_decisions WHERE issue_id=?",
+        (issue_id,),
+    ).fetchone()
+    current_generation = int(maximum[0])
+    if cursor is None:
+        generation = current_generation
+        after: tuple[str, str, str] | None = None
+    else:
+        generation, after = _decode_cursor(cursor, issue_id)
+        if generation > current_generation:
+            raise LookupError("invalid_cursor", field="decision_after")
+    eligible: list[DecisionTimelineEvent] = []
+    scan_after: tuple[str, ...] | None = after
+    while len(eligible) <= limit:
+        page = load_decision_page(connection, issue_id, after=scan_after, limit=32)
+        eligible.extend(event for event in page.events if event.append_sequence <= generation)
+        if page.next_cursor is None:
+            break
+        scan_after = page.next_cursor
+    selected = eligible[:limit]
+    next_cursor = None
+    if len(eligible) > limit and selected:
+        last = selected[-1]
+        next_cursor = _encode_cursor(
+            issue_id,
+            generation,
+            (last.decision_date, last.recorded_at, last.decision_id),
+        )
+    return [_timeline_event(event) for event in selected], next_cursor
+
+
+def _issue_detail(
+    connection: sqlite3.Connection,
+    row: Sequence[object],
+    *,
+    decision_limit: int,
+    decision_after: str | None,
+) -> dict[str, object]:
+    result = _issue_projection(row)
+    issue_id = str(row[0])
+    tables: frozenset[str] = getattr(connection, "schema_tables", frozenset())
+    if "issue_links" in tables:
+        result["links"] = [
+            {"repository": str(link[0]), "issue_number": int(link[1])}
+            for link in connection.execute(
+                "SELECT repository, issue_number FROM issue_links WHERE issue_id=? "
+                "ORDER BY repository, issue_number",
+                (issue_id,),
+            )
+        ]
+        result["applicability"] = [
+            {
+                "id": str(scope[0]),
+                "dependency_version": None if scope[1] is None else str(scope[1]),
+                "dependency_revision": None if scope[2] is None else str(scope[2]),
+                "version_independent": bool(scope[3]),
+            }
+            for scope in connection.execute(
+                "SELECT id, dependency_version, dependency_revision, version_independent "
+                "FROM issue_applicability WHERE issue_id=? ORDER BY id",
+                (issue_id,),
+            )
+        ]
+        result["guidance"] = [
+            {"disposition": str(item[0]), "text": str(item[1]), "applicability_id": str(item[2])}
+            for item in connection.execute(
+                "SELECT disposition, guidance_text, applicability_id FROM issue_guidance "
+                "WHERE issue_id=? ORDER BY applicability_id",
+                (issue_id,),
+            )
+        ]
+    decisions, next_cursor = _decision_page(
+        connection,
+        issue_id,
+        limit=decision_limit,
+        cursor=decision_after,
+    )
+    result["decisions"] = decisions
+    if next_cursor is not None:
+        result["next_cursor"] = next_cursor
+    policy = evaluate_decision_policy(
+        iter_decision_timeline(connection, issue_id),
+        supplied_version=None if row[3] is None else str(row[3]),
+        supplied_revision=None if row[4] is None else str(row[4]),
+    )
+    result["current_policy"] = None if policy.state == "none" else policy.as_dict()
+    return result
+
+
+def _observation_detail(connection: sqlite3.Connection, row: Sequence[object]) -> dict[str, object]:
+    result = _observation_projection((row[0], row[1], row[3], row[4], row[5], row[6], row[7]))
+    try:
+        accepted = IntakeReceipt.from_bytes(bytes(cast(bytes, row[2])))
+    except IntakeStoreError as error:
+        raise LookupError(
+            "invalid_receipt", field="accepted_result", exit_code=ExitCode.RUNTIME
+        ) from error
+    result["accepted_result"] = accepted.as_dict()
+    issue_id = None if row[1] is None else str(row[1])
+    if issue_id is None:
+        result["current_policy"] = None
+    else:
+        policy = evaluate_decision_policy(
+            iter_decision_timeline(connection, issue_id),
+            supplied_version=None if row[8] is None else str(row[8]),
+            supplied_revision=None if row[9] is None else str(row[9]),
+        )
+        result["current_policy"] = None if policy.state == "none" else policy.as_dict()
+    return result
+
+
+def show_record(
+    db_path: Path | None,
+    record_id: str,
+    *,
+    decision_limit: int = INSPECTION_LIMIT_DEFAULT,
+    decision_after: str | None = None,
+    profile_patterns: Sequence[str] = (),
+) -> InspectionResult:
+    """Show exactly one stable issue, observation, or decision ID without private fields."""
+    selected_id = _inspection_text(record_id, "id")
+    selected_limit = _inspection_limit(decision_limit, "decision_limit")
+    if decision_after is not None:
+        _decode_cursor(decision_after, selected_id)
+
+    def inspect(connection: sqlite3.Connection) -> InspectionResult:
+        issue = connection.execute(
+            "SELECT issue_id, target_name, target_ecosystem, dependency_version, "
+            "dependency_revision FROM issues WHERE issue_id=?",
+            (selected_id,),
+        ).fetchone()
+        observation = connection.execute(
+            "SELECT observation_id, issue_id, receipt_json, target_name, target_ecosystem, "
+            "project_name, project_repository, project_revision, dependency_version, "
+            "dependency_revision FROM observations WHERE observation_id=?",
+            (selected_id,),
+        ).fetchone()
+        decision = None
+        if "upstream_decisions" in getattr(connection, "schema_tables", frozenset()):
+            decision = connection.execute(
+                "SELECT issue_id FROM upstream_decisions WHERE decision_id=?", (selected_id,)
+            ).fetchone()
+        found = sum(item is not None for item in (issue, observation, decision))
+        if found > 1:
+            raise LookupError("ambiguous_id", field="id")
+        if found == 0:
+            return _screen_inspection(
+                {
+                    "schema_version": LOOKUP_SCHEMA_VERSION,
+                    "status": "not_found",
+                    "record_id": selected_id,
+                },
+                profile_patterns,
+            )
+        if issue is not None:
+            record = _issue_detail(
+                connection,
+                issue,
+                decision_limit=selected_limit,
+                decision_after=decision_after,
+            )
+        elif observation is not None:
+            if decision_after is not None:
+                raise LookupError("invalid_cursor", field="decision_after")
+            record = _observation_detail(connection, observation)
+        else:
+            if decision_after is not None or decision is None:
+                raise LookupError("invalid_cursor", field="decision_after")
+            issue_row = connection.execute(
+                "SELECT issue_id, target_name, target_ecosystem, dependency_version, "
+                "dependency_revision FROM issues WHERE issue_id=?",
+                (str(decision[0]),),
+            ).fetchone()
+            if issue_row is None:
+                raise LookupError("not_found", field="id", exit_code=ExitCode.RUNTIME)
+            matched_event = next(
+                event
+                for event in iter_decision_timeline(connection, str(decision[0]))
+                if event.decision_id == selected_id
+            )
+            matched = _timeline_event(matched_event)
+            record = {"type": "decision", "issue_id": str(decision[0]), **matched}
+            policy = evaluate_decision_policy(
+                iter_decision_timeline(connection, str(decision[0])),
+                supplied_version=None if issue_row[3] is None else str(issue_row[3]),
+                supplied_revision=None if issue_row[4] is None else str(issue_row[4]),
+            )
+            record["current_policy"] = None if policy.state == "none" else policy.as_dict()
+        return _screen_inspection(
+            {"schema_version": LOOKUP_SCHEMA_VERSION, "status": "ok", "record": record},
+            profile_patterns,
+        )
+
+    return _with_readonly_store(db_path, inspect)

@@ -98,7 +98,7 @@ def _observation(
         with write_transaction(connection):
             connection.execute(
                 "INSERT INTO observations VALUES "
-                "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     observation_id,
                     f"submission-{observation_id}",
@@ -150,7 +150,7 @@ def _decision(
         with write_transaction(connection):
             connection.execute(
                 "INSERT INTO upstream_decisions VALUES "
-                "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     decision_id,
                     issue_id,
@@ -242,10 +242,11 @@ def test_search_treats_percent_underscore_and_backslash_literally(tmp_path: Path
     _initialize(db)
     _issue(db, "issue-percent", target=r"resolver%failure_name\\tail")
     _issue(db, "issue-broad", target="resolverXfailureZnameQtail")
-    result = _as_dict(lookup.search_records(db, query=r"%_\\", limit=10))
-    assert [record["issue_id"] for record in cast(list[dict[str, object]], result["records"])] == [
-        "issue-percent"
-    ]
+    for query in ("%", "_", "\\"):
+        result = _as_dict(lookup.search_records(db, query=query, limit=10))
+        assert [
+            record["issue_id"] for record in cast(list[dict[str, object]], result["records"])
+        ] == ["issue-percent"]
 
 
 def test_show_separates_accepted_result_from_current_policy(tmp_path: Path) -> None:
@@ -479,7 +480,9 @@ def test_show_revoked_scope_preserves_accepted_result(tmp_path: Path) -> None:
         dict[str, object], _as_dict(lookup.show_record(db, "observation-revoked"))["record"]
     )
     assert cast(dict[str, object], record["accepted_result"])["policy_snapshot"] == accepted
-    assert record["current_policy"] is None
+    current = cast(dict[str, object], record["current_policy"])
+    assert current["applicable"] is False
+    assert "guidance" not in current
     issue = cast(dict[str, object], _as_dict(lookup.show_record(db, "issue-revoked"))["record"])
     decision = cast(list[dict[str, object]], issue["decisions"])[0]
     assert cast(list[dict[str, object]], decision["applicability"])[0]["live"] is False
