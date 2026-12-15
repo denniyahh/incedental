@@ -25,7 +25,7 @@ progress:
 See: .planning/PROJECT.md (updated 2026-12-13)
 
 **Core value:** Turn noisy, append-only incident logs into verified, deduplicated, PII-free upstream GitHub issues and idempotent fork mirrors with zero accidental mutations or leaks.
-**Current focus:** Phase 08 — Agent Lookup and Upstream Decision History
+**Current focus:** Phase 09 — Ownership Routing and GitHub Publication
 
 ## Current Position
 

@@ -1,10 +1,10 @@
 ---
 phase: 07-sqlite-intake-and-duplicate-detection
-verified: 2026-12-13T18:48:05Z
+verified: 2026-12-15T11:21:29Z
 status: passed
 score: 4/4 roadmap truths verified
 covered_files: [".planning/phases/07-sqlite-intake-and-duplicate-detection/07-01-PLAN.md",".planning/phases/07-sqlite-intake-and-duplicate-detection/07-01-SUMMARY.md",".planning/phases/07-sqlite-intake-and-duplicate-detection/07-02-PLAN.md",".planning/phases/07-sqlite-intake-and-duplicate-detection/07-02-SUMMARY.md",".planning/phases/07-sqlite-intake-and-duplicate-detection/07-03-PLAN.md",".planning/phases/07-sqlite-intake-and-duplicate-detection/07-03-SUMMARY.md",".planning/phases/07-sqlite-intake-and-duplicate-detection/07-04-PLAN.md",".planning/phases/07-sqlite-intake-and-duplicate-detection/07-04-SUMMARY.md",".planning/phases/07-sqlite-intake-and-duplicate-detection/07-CONTEXT.md",".planning/phases/07-sqlite-intake-and-duplicate-detection/07-REVIEW.md","README.md","pyproject.toml","src/incedental/cli.py","src/incedental/intake.py","src/incedental/intake_db.py","src/incedental/intake_match.py","src/incedental/intake_store.py","src/incedental/pii.py","tests/test_intake_acceptance.py","tests/test_intake_cli.py","tests/test_intake_db.py","tests/test_intake_matching.py"]
-covered_digest: "v4:sha256:4459eb5830c29ef6868612f3118e0aa120bb2a1432614b5160b778e2450a492e"
+covered_digest: "v4:sha256:651939fdd1b90f733aa14f0bd496a7292f8c35af455f367b262d77dfdcfd4522"
 behavior_unverified: 0
 overrides_applied: 0
 re_verification:
@@ -50,3 +50,7 @@ The fingerprint covers the phase plans, summaries, context, review, implementati
 Linux passed 940 tests and 51 subtests with four opt-in scanner skips. Ruff lint and formatting and mypy passed. The outer timeout was extended after a 300-second run expired. Eight subprocess deadline failures and a quota error passed on focused retry. A separate run placed temporary files inside Git, invalidating the no-checkout control. The passing run used an isolated directory outside Git.
 
 Darwin passed 935 tests and 51 subtests with eight skips. Its one failure, the profile memory-limit callback, reproduced on the pre-fix parent and is tracked separately in #38. All intake tests passed on both systems.
+
+## Shared intake verification after Phase 08
+
+Verified on `ba11b90` with the Phase 08 decision-scope fixes. The Linux full suite passed 1,048 tests and 51 subtests, with two opt-in live advisory checks skipped. The saved JUnit report records 99 passes across intake CLI, matching, database and installed acceptance tests. The run covers structured input and provenance, concurrent intake and replay, confirmed association and scoped guidance, and SQLite durability and offline installed behavior. Ruff and strict mypy passed. The earlier Darwin results above cover the Phase 07 baseline.
