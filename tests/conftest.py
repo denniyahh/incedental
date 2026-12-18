@@ -262,3 +262,17 @@ def sample_log() -> bytes:
         "## 2026-01-09 eta tool \u2014 fixed upstream\n"
         "- **Status:** closed (example-org/example-repo#14)\n"
     ).encode("utf-8")
+
+
+# Hypothesis profiles for the property tests (tests/test_*_properties.py).
+# HYPOTHESIS_PROFILE=ci or nightly raises the example count; the
+# property-tests workflow sets them. Hypothesis is only needed by those
+# tests, so the rest of the suite runs without it.
+try:
+    from hypothesis import settings as _hypothesis_settings
+except ImportError:
+    pass
+else:
+    _hypothesis_settings.register_profile("ci", max_examples=200, deadline=None)
+    _hypothesis_settings.register_profile("nightly", max_examples=2000, deadline=None)
+    _hypothesis_settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "default"))

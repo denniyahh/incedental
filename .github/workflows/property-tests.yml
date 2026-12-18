@@ -1,0 +1,51 @@
+name: Property tests
+
+# The property-tests check: every tests/test_*_properties.py file
+# (Hypothesis), on pushes, pull requests and a nightly run with more
+# examples. Make "property-tests" a required status check on develop
+# and main.
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "47 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  property-tests:
+    name: property-tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      HYPOTHESIS_PROFILE: ${{ github.event_name == 'schedule' && 'nightly' || 'ci' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Find property tests
+        id: find
+        run: |
+          files=$(find tests -name 'test_*_properties.py')
+          if [ -z "$files" ]; then
+            echo "::warning title=No property tests yet::Add tests/test_*_properties.py files for this project's invariants."
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          else
+            printf '%s\n' "$files"
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        if: steps.find.outputs.found == 'true'
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      # --with keeps this working before hypothesis is in the dev group.
+      - name: Run property tests
+        if: steps.find.outputs.found == 'true'
+        run: |
+          uv python install 3.15.2
+          uv run --locked --python 3.15.2 --with 'hypothesis==6.177.1' \
+            pytest tests -o python_files='test_*_properties.py'
