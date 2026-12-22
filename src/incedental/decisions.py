@@ -226,6 +226,7 @@ class DecisionSummary:
     decision_date: str
     disposition: str
     active: bool
+    covers_coordinates: bool = False
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -1176,7 +1177,8 @@ def evaluate_decision_policy(
             event.source_ref,
             event.decision_date,
             event.disposition,
-            event.decision_id in active_ids,
+            active=event.decision_id in active_ids,
+            covers_coordinates=event.decision_id in active_ids and event.decision_id in scoped,
         )
         for event in ordered
     )
