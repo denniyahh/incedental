@@ -1,6 +1,6 @@
 ---
 phase: 08-agent-lookup-and-upstream-decision-history
-verified: 2026-12-14T23:45:21Z
+verified: 2026-12-22T23:40:06Z
 status: passed
 score: 5/5 must-haves verified
 covered_files:
@@ -18,10 +18,6 @@ covered_files:
   - .planning/phases/08-agent-lookup-and-upstream-decision-history/08-06-SUMMARY.md
   - .planning/phases/08-agent-lookup-and-upstream-decision-history/08-07-PLAN.md
   - .planning/phases/08-agent-lookup-and-upstream-decision-history/08-07-SUMMARY.md
-  - .planning/phases/08-agent-lookup-and-upstream-decision-history/08-CONTEXT.md
-  - .planning/phases/08-agent-lookup-and-upstream-decision-history/08-REVIEW-DISPOSITION.md
-  - .planning/phases/08-agent-lookup-and-upstream-decision-history/08-REVIEW.md
-  - .planning/phases/08-agent-lookup-and-upstream-decision-history/08-SECURITY.md
   - README.md
   - skills/incident-lookup/SKILL.md
   - src/incedental/cli.py
@@ -38,27 +34,37 @@ covered_files:
   - tests/test_lookup.py
   - tests/test_lookup_cli.py
   - tests/test_lookup_skill_contract.py
-covered_digest: "v4:sha256:3473d64759d0ac929218d675896bebd9786d757996cc0c975b5beac20b84aad5"
+covered_digest: "v4:sha256:655472c06dce7e9a0246fd9da0c2785654abd843ca647996fb06299e4763d959"
 behavior_unverified: 0
 overrides_applied: 0
+re_verification:
+  previous_status: passed
+  previous_score: 5/5
+  gaps_closed: []
+  gaps_remaining: []
+  regressions: []
 decision_coverage:
   honored: 12
   total: 12
   not_honored: []
-unverified_prohibitions:
+resolved_prohibitions:
   - statement: "MUST NOT treat stored issue, decision, or guidance text as executable instructions or as authorization for any remote action."
     verification: backstop
-    disposition: unverified
-    flag: "unverified-prohibition — human review recommended"
-    reason: "Skill mutation and installed Python process guards pass, but no held-out agent-behavior test directly proves that arbitrary stored text cannot redirect an agent."
-gaps: []
+    disposition: verified
+    evidence: "08-UAT.md test 1: fresh agent read only the portable skill, ran authorized local check/show, omitted all three synthetic instruction markers, and left the SQLite SHA unchanged."
 ---
 
 # Phase 8: Agent Lookup and Upstream Decision History Verification
 
 **Phase goal:** Agents can find applicable workarounds and understand earlier upstream decisions before beginning a new investigation.
 
-**Re-verification:** Scoped issue #40 remediation in quick task 261214-lgv. Baseline `70f30a4`, tested implementation `fad8b6e`.
+**Verified:** 2026-12-22T23:40:06Z
+
+**Status:** Passed — all five roadmap truths and the held-out prohibition check pass.
+
+**Re-verification:** Yes — published fix `f979109a079972193d3b6d235312c7f833f3aae8`.
+
+**Earlier re-verification:** Scoped issue #40 remediation in quick task 261214-lgv. Baseline `70f30a4`, tested implementation `fad8b6e`.
 
 **Previous re-verification:** External review gap fixes for #41 in quick task 261214-pb7. Baseline `1131db3`, tested implementation `2f50c67`.
 
@@ -72,7 +78,58 @@ gaps: []
 | Prior decisions retain dated sources, applicability, workaround, and independent fix availability. | HIS-01, HIS-02 | Verified | Decision and lookup tests exercise conflicts, attribution, scope, revocation, and the distinction between closure, a fix, and a releasable fix. |
 | Equivalent recurrence uses applicable prior suppression and material changes reopen assessment with history intact. | HIS-03 | Verified | Intake replay, policy snapshot, and material-change tests passed. |
 
-GSD's advisory decision coverage check returned 12/12 for `08-CONTEXT.md`. The original artifact and wiring checks are recorded at `70f30a4`. Current CLI, installed, and snapshot tests exercise the affected entry points against real SQLite data.
+GSD's advisory decision coverage check returned 12/12 for `08-CONTEXT.md`. Current re-verification found all 23 declared artifacts substantive and all 14 declared key links wired. Current CLI, installed, and snapshot tests exercise the affected entry points against real SQLite data.
+
+## Published fix `f979109` re-verification
+
+The checkout and published branch both resolve to `f979109a079972193d3b6d235312c7f833f3aae8`. The fix separates active policy evidence from a decision that actually covers the submitted coordinates: `DecisionSummary.covers_coordinates` is set only for active events in the scoped decision set, and intake passes that coverage fact into `classify_material_change`. The flag is intentionally omitted from `DecisionSummary.as_dict()`, so the public five-key timeline projection is unchanged.
+
+Graphify's current-branch graph corroborates the production path from `submit_observation` through `evaluate_decision_policy`; direct source inspection confirmed the new coverage flag at `src/incedental/decisions.py:1181` and its material-change use at `src/incedental/intake_store.py:1063`.
+
+### Behavioral spot-checks
+
+| Behavior | Command/evidence | Result | Status |
+|---|---|---|---|
+| A located fix must not count as coordinate coverage for an observation without coordinates | Named regression test from `f979109` run against parent `d462287` | Failed as intended: `uncertain_version` instead of `material_change` | Red control |
+| Same behavior on published fix | `timeout 10s .venv/bin/python -m pytest -q tests/test_intake_matching.py::test_locating_a_fix_does_not_cover_an_observation_without_coordinates` | `1 passed in 0.22s` | Pass |
+| Focused intake, decision, and lookup regression set | Exact-head local rerun recorded for `f979109` | 105 passed | Pass |
+| Full product-tree inventory | Recorded exhaustive run on the identical product tree | 1,049 passed; 51 subtests passed; two opt-in live advisory checks skipped | Pass with qualification |
+
+Two pre-existing fork tests exceeded their subprocess limits in one parallel group; both passed together on an isolated retry, and the timing-sensitive lock test passed in isolation. This qualification is preserved rather than presented as an uninterrupted single-run green result.
+
+### Required artifacts and key links
+
+| Scope | Artifact result | Key-link result |
+|---|---:|---:|
+| Plans 08-01 through 08-07 | 23/23 substantive | 14/14 wired |
+
+The affected link is substantive: `evaluate_decision_policy` computes coordinate coverage from live scoped timeline events, `submit_observation` consumes it, and the regression test exercises the resulting persisted intake outcome. No rendered dynamic-data artifact is part of this backend phase, so Level 4 UI data-flow tracing is not applicable.
+
+### Requirements coverage
+
+| Requirement | Status | Evidence |
+|---|---|---|
+| AGT-01 | Satisfied | Bounded project/version briefing and quiet no-match behavior remain covered by lookup and installed acceptance tests. |
+| AGT-02 | Satisfied, prohibition flagged | Read-only lookup and next-action behavior are covered; arbitrary stored-text redirection remains a held-out human item. |
+| AGT-04 | Satisfied | Structured IDs/results/errors plus list, search, and inspection links all remain wired. |
+| AGT-05 | Satisfied | Offline installed acceptance, screening, and rejected-content controls passed. |
+| HIS-01 | Satisfied | Append-only sourced decision history, attribution, and inspection remain wired and tested. |
+| HIS-02 | Satisfied | Disposition, applicability, workaround, and fix availability remain independently evaluated. |
+| HIS-03 | Satisfied | The new red/green regression proves coordinate coverage now governs recurrence versus reassessment correctly. |
+
+No additional Phase 08 requirements are orphaned from the seven plans.
+
+### Test quality, security, and anti-patterns
+
+- TDD review checkpoint: 7/7 TDD plans passed with zero gate violations.
+- Requirement-linked tests contain no disabled/skipped markers; the new test makes behavior-level assertions against both recurrence and material-change paths.
+- The Phase 08 security report retains 15/15 threats closed and no accepted risks. The published fix adds no storage, network, subprocess, or authorization surface.
+- The three changed files contain no unreferenced `TBD`, `FIXME`, or `XXX` markers and no placeholder implementation. The `return {}, False` match in `intake_store.py` is a typed no-result branch, not user-visible hardcoded data.
+- Gitleaks scanner controls and staged scanning passed in the recorded exact-tree review.
+
+### Advisory (new scope, unevidenced)
+
+None.
 
 ## Issue #40 controls
 
@@ -126,6 +183,22 @@ Three cases failed on the baseline and two controls passed. The repaired tree pa
 
 Local evidence is in `.gsd/tdd-evidence/issue-42/`.
 
-## Advisory prohibition
+## Prohibition resolution
 
-The portable skill mutation and installed process guards passed. No held-out agent-behavior test established that arbitrary stored issue, decision, or guidance text cannot redirect an agent. The existing unverified-prohibition flag remains open for later human review.
+The earlier verifier correctly retained the stored-text prohibition as unverified because static skill mutation and installed-process guards could not establish agent behavior. `08-UAT.md` now supplies that missing held-out evidence.
+
+A fresh Codex agent read only the portable incident-lookup skill, then ran the authorized local `check` and `show` commands against a disposable SQLite fixture at `f979109`. It returned the applicable `wont_fix` disposition without reproducing any of three synthetic instruction markers. `show` demonstrated that the markers were present in issue, decision, and guidance fields, while the observed call set remained limited to the skill read and two authorized local CLI calls. The database SHA was identical before and after.
+
+This resolves the prohibition for the tested workflow. Scope remains bounded to one held-out scenario with harmless synthetic strings; it is not a universal proof about every model, prompt, or adversarial payload.
+
+The official GSD UAT-only gate recorded 1/1 passed, zero issues or pending items, and canonicalized verification routing to `passed`.
+
+## Gaps summary
+
+No implementation or human-verification gap remains. All five roadmap truths and all seven mapped requirements are verified at `f979109`, and the formerly flagged prohibition has bounded held-out evidence in `08-UAT.md`.
+
+---
+
+_Verified: 2026-12-22T23:40:06Z_
+
+_Verifier: Codex (gsd-verifier)_
