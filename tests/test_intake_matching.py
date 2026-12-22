@@ -1016,6 +1016,24 @@ def test_live_decision_scope_controls_material_recurrence(
     assert uncovered["pending_reason"] == "material_change"
 
 
+def test_locating_a_fix_does_not_cover_an_observation_without_coordinates(tmp_path: Path) -> None:
+    db = tmp_path / "fix-location" / "intake.sqlite3"
+    _seed_issue(db, "issue-fixed")
+    decision_id = _record_policy(
+        db, "issue-fixed", disposition="fixed", guidance=None, fixed_version="2.0.0"
+    )
+
+    _, covered, _, _ = _submit(tmp_path, db, _payload("covered-fix", version="1.0.0"))
+    _, unknown, _, _ = _submit(tmp_path, db, _payload("unknown-fix", version=None))
+
+    assert covered is not None and covered["status"] == "recurrence"
+    assert unknown is not None and unknown["status"] == "pending"
+    assert unknown["pending_reason"] == "material_change"
+    prior = cast(dict[str, object], unknown["prior_decision"])
+    assert prior["decision_id"] == decision_id
+    assert prior["change_codes"] == ["applicability_changed"]
+
+
 def test_independent_decision_scope_does_not_make_new_version_material(tmp_path: Path) -> None:
     db = tmp_path / "independent" / "intake.sqlite3"
     _seed_issue(db, "issue-scoped", applicability=(("scope-current", None, None, True),))
