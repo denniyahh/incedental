@@ -1,5 +1,6 @@
 """Typed issue/PR inventory and duplicate-coverage controls."""
 
+import hashlib
 import json
 import threading
 import time
@@ -10,9 +11,11 @@ from pathlib import Path
 import pytest
 
 from incedental import authority, github, publication
+from incedental.config import load_profile
 from incedental.decisions import PolicyResult
 from incedental.github import Issue
 from incedental.intake_db import initialize_schema, open_intake_db, write_transaction
+from incedental.template import render_template, template_output
 
 REPOSITORY = "example-org/example-repo"
 
@@ -638,11 +641,91 @@ def test_grant_freshness_blocks_remote_and_final_remediation_handoff(
     assert len(_post_calls(fake_gh)) == 1
 
 
-def test_public_report_requires_verified_content_and_applicable_rules(tmp_path: Path) -> None:
+def test_public_report_requires_verified_content_and_applicable_rules(
+    tmp_path: Path, valid_profile_dict: dict[str, object], write_profile: object
+) -> None:
     db = _filing_db(tmp_path)
     report = publication.render_publication_report(db, issue_id="issue-1")
     assert report.title == "Benign artifact resolution failure"
     assert "Private" not in report.body
+
+    checkout = tmp_path / "checkout"
+    form = checkout / ".github/ISSUE_TEMPLATE/bug.yml"
+    form.parent.mkdir(parents=True)
+    form.write_text(
+        """name: Bug
+description: Benign functional defect
+body:
+  - type: input
+    id: affected
+    attributes:
+      label: Affected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual
+    validations:
+      required: true
+  - type: textarea
+    id: attribution
+    attributes:
+      label: Attribution
+    validations:
+      required: true
+""",
+        encoding="utf-8",
+    )
+    profile_data = dict(valid_profile_dict)
+    profile_data["local_checkout"] = str(checkout)
+    profile_data["issue_template"] = ".github/ISSUE_TEMPLATE/bug.yml"
+    profile_path = write_profile(profile_data)
+    template = render_template(load_profile(profile_path))
+    digest = hashlib.sha256(
+        json.dumps(template_output(template), sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    authority.record_repository_policy(
+        db,
+        issue_id="issue-1",
+        repository=REPOSITORY,
+        ownership="personal",
+        filing_permitted=True,
+        commenting_permitted=False,
+        remediation_permitted=True,
+        destination=REPOSITORY,
+        rule_source="https://example.invalid/contributing",
+        rule_revision="policy-template-r2",
+        template_required=True,
+        attribution_section="Attribution:",
+        attribution_fields={"Introduced by": "example-author"},
+        template_profile=str(profile_path),
+        template_digest=digest,
+        template_fields={
+            "affected": "Affected",
+            "steps": "Steps",
+            "expected": "Expected",
+            "actual": "Actual",
+            "attribution": "Attribution",
+        },
+        no_template_rule=False,
+    )
+    templated = publication.render_publication_report(db, issue_id="issue-1")
+    assert "### Affected" in templated.body
+    assert "### Attribution" in templated.body
+
     connection = open_intake_db(db)
     with write_transaction(connection):
         connection.execute(
