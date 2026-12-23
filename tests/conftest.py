@@ -33,6 +33,8 @@ remote = root / "remote.json"
 issues = json.loads(remote.read_bytes())
 comment_file = root / "comments.json"
 comments = json.loads(comment_file.read_bytes())
+pull_file = root / "pulls.json"
+pulls = json.loads(pull_file.read_bytes())
 
 
 def finish(item):
@@ -79,9 +81,13 @@ elif args[:2] == ["issue", "comment"]:
     finish(item)
 elif args[:5] == ["api", "--hostname", "github.com", "--method", "GET"]:
     prefix = f"repos/{repo}/issues"
+    pull_prefix = f"repos/{repo}/pulls"
     endpoint = args[-1]
     if endpoint == prefix + "?state=all&per_page=100":
         assert args[5:-1] == ["--paginate", "--slurp"]
+        if settings.get("api_fail"):
+            print("raw remote secret", file=sys.stderr)
+            sys.exit(1)
         if settings.get("incomplete"):
             print(json.dumps([issues, {}]))
         else:
@@ -102,6 +108,13 @@ elif args[:5] == ["api", "--hostname", "github.com", "--method", "GET"]:
             print(json.dumps([rows, {}]))
         else:
             print(json.dumps([settings.get("first_comments_page", []), rows]))
+    elif endpoint.startswith(pull_prefix + "/"):
+        assert args[5:-1] == []
+        number = int(endpoint.removeprefix(pull_prefix + "/"))
+        pull = next((row for row in pulls if row["number"] == number), None)
+        if pull is None:
+            sys.exit(1)
+        print(json.dumps(pull))
     elif endpoint.startswith(prefix + "/"):
         assert args[5:-1] == []
         number = int(endpoint.removeprefix(prefix + "/"))
@@ -131,6 +144,7 @@ def fake_gh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         ("settings.json", "{}"),
         ("remote.json", "[]"),
         ("comments.json", "[]"),
+        ("pulls.json", "[]"),
         ("calls.jsonl", ""),
     ):
         (root / file).write_text(initial, encoding="utf-8")

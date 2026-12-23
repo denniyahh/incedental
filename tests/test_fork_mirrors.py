@@ -231,7 +231,12 @@ def test_mirror_discovery_orders_distinct_matches(valid_profile_path: Path, fork
         _mirror(19, body=f"other-site/{UPSTREAM}#12 {UPSTREAM}#12suffix"),
         _mirror(20, body=f"{_url(UPSTREAM, 12)}4 {_url(UPSTREAM, 12)}/extra"),
         _mirror(21, body=_url(UPSTREAM, 12).replace("/issues/", "/pull/")),
-        _mirror(22, body=f"{UPSTREAM}#12", pull_request={}),
+        _mirror(
+            22,
+            body=f"{UPSTREAM}#12",
+            html_url=f"https://github.com/{FORK}/pull/22",
+            pull_request={},
+        ),
         _mirror(23, body="Bare reference #12"),
         _mirror(24, body=_url("other-org/example-repo", 12)),
     ]

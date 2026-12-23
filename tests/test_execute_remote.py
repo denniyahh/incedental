@@ -109,12 +109,13 @@ def _seed_issues(root: Path, *issues: dict[str, object]) -> None:
 def _issue(
     number: int, *, body: str = "", state: str = "open", **fields: object
 ) -> dict[str, object]:
+    kind = "pull" if "pull_request" in fields else "issues"
     return {
         "number": number,
         "state": state,
         "title": "Synthetic issue",
         "body": body,
-        "html_url": f"https://github.com/{UPSTREAM}/issues/{number}",
+        "html_url": f"https://github.com/{UPSTREAM}/{kind}/{number}",
         **fields,
     }
 
