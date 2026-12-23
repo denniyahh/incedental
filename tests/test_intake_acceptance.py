@@ -80,7 +80,7 @@ _original_popen = subprocess.Popen
 
 def _guarded_popen(args, *popen_args, **popen_kwargs):
     if isinstance(args, (list, tuple)) and args:
-        executable = os.path.realpath(os.fspath(args[0]))
+        executable = os.path.realpath(os.fsdecode(args[0]))
     else:
         executable = str(args).split()[0] if str(args).split() else ""
     allowed = os.environ.get("INCEDENTAL_TEST_ALLOWED_EXECUTABLE", "")
@@ -1323,6 +1323,38 @@ def _operator_python(
     return result
 
 
+def _installed_behavior(
+    harness: OfflineHarness, root: Path, fake_gh: Path, script: str, *, marker: str
+) -> subprocess.CompletedProcess[bytes]:
+    guard = root / f"{marker}.guard"
+    allowed_gh = root / "gh"
+    shutil.copy2(fake_gh / "gh", allowed_gh)
+    allowed_gh.chmod(0o700)
+    environment = _environment(harness, guard)
+    environment.update(
+        INCEDENTAL_FAKE_GH=str(fake_gh),
+        INCEDENTAL_TEST_ALLOWED_EXECUTABLE=str(allowed_gh.resolve()),
+        PATH=str(fake_gh),
+        PYTHONPATH=os.pathsep.join((str(harness.guard_dir), str(PROJECT_ROOT / "tests"))),
+    )
+    pytest_stub = (
+        "import sys,types; "
+        "mark=types.SimpleNamespace(parametrize=lambda *a,**k: (lambda fn: fn)); "
+        "sys.modules['pytest']=types.SimpleNamespace(mark=mark,MonkeyPatch=object,"
+        "CaptureFixture=object,raises=None); "
+    )
+    result = subprocess.run(
+        [str(harness.python), "-c", pytest_stub + script, str(root), str(fake_gh)],
+        capture_output=True,
+        check=False,
+        timeout=30,
+        cwd=root,
+        env=environment,
+    )
+    assert guard.read_text(encoding="utf-8") == "loaded\n"
+    return result
+
+
 def test_installed_operator_grant_lifecycle(
     installed_lookup_harness: tuple[OfflineHarness, Path],
 ) -> None:
@@ -1362,13 +1394,18 @@ print(json.dumps({'grant_id': grant.grant_id, 'active': active.status,
 
 def test_installed_immediate_issue_publication_acceptance(
     installed_lookup_harness: tuple[OfflineHarness, Path],
+    fake_gh: Path,
 ) -> None:
     harness, root = installed_lookup_harness
-    result = _operator_python(
+    result = _installed_behavior(
         harness,
         root,
-        "import incedental.publication as p; print(p.__file__); "
-        "assert hasattr(p, 'investigate_novel_issue'); assert hasattr(p, 'publish_novel_issue')",
+        fake_gh,
+        "from pathlib import Path; from test_publication import _filing_db,_publish,_post_calls; "
+        "import incedental.publication as p,sys; case=Path(sys.argv[1])/'immediate'; "
+        "case.mkdir(exist_ok=True); db=_filing_db(case); "
+        "r=_publish(db,Path(sys.argv[2])); assert r.outcome=='created'; "
+        "assert len(_post_calls(Path(sys.argv[2])))==1; print(p.__file__)",
         marker="phase09-publication-origin",
     )
     assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
@@ -1377,15 +1414,22 @@ def test_installed_immediate_issue_publication_acceptance(
 
 def test_installed_public_evidence_controls(
     installed_lookup_harness: tuple[OfflineHarness, Path],
+    fake_gh: Path,
 ) -> None:
     harness, root = installed_lookup_harness
-    result = _operator_python(
+    result = _installed_behavior(
         harness,
         root,
-        "from incedental.publication import publication_action_binding as b; "
-        "assert b({'public':'one'}) != b({'public':'two'}); print('bounded')",
+        fake_gh,
+        "from pathlib import Path; from test_publication import _filing_db,_publish,_post_calls; "
+        "import sys; case=Path(sys.argv[1])/'evidence'; case.mkdir(exist_ok=True); "
+        "db=_filing_db(case); "
+        "r=_publish(db,Path(sys.argv[2]),patterns=('synthetic resolver',)); "
+        "assert r.reason_code=='payload_screening_failed'; "
+        "assert _post_calls(Path(sys.argv[2]))==[]; print('bounded')",
         marker="phase09-public-evidence",
     )
+    assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
     assert result.stdout == b"bounded\n"
 
 
@@ -1447,14 +1491,22 @@ def test_installed_log_stays_offline(
 
 def test_installed_interruption_retry_posts_once(
     installed_lookup_harness: tuple[OfflineHarness, Path],
+    fake_gh: Path,
 ) -> None:
     harness, root = installed_lookup_harness
-    result = _operator_python(
+    result = _installed_behavior(
         harness,
         root,
-        "from incedental.publication import publish_novel_issue; "
-        "import inspect; p=inspect.signature(publish_novel_issue).parameters; "
-        "assert 'final_search' in p and 'fault' in p; print('recovery-first')",
+        fake_gh,
+        "from pathlib import Path; from test_publication import "
+        "_filing_db,_publish,_post_calls,_settings; import sys; "
+        "root=Path(sys.argv[1]); gh=Path(sys.argv[2]); case=root/'recovery'; "
+        "case.mkdir(exist_ok=True); db=_filing_db(case); "
+        "_settings(gh,reply='lost'); first=_publish(db,gh); "
+        "assert first.reason_code=='pending_reconciliation'; _settings(gh); "
+        "second=_publish(db,gh); assert second.outcome=='reconciled'; "
+        "assert len(_post_calls(gh))==1; print('recovery-first')",
         marker="phase09-recovery-contract",
     )
+    assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
     assert result.stdout == b"recovery-first\n"
