@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from incedental import authority, intake_db
+from incedental.cli import main
 
 REPOSITORY = "example/project"
 OTHER_REPOSITORY = "other/project"
@@ -50,6 +51,7 @@ def _policy(
     filing: bool = True,
     commenting: bool = False,
     remediation: bool = True,
+    revision: str | None = None,
 ) -> object:
     now = datetime.now(UTC)
     return authority.record_repository_policy(
@@ -62,7 +64,7 @@ def _policy(
         remediation_permitted=remediation,
         destination=repository,
         rule_source="https://example.invalid/contributing",
-        rule_revision=f"policy-{issue_id}",
+        rule_revision=revision or f"policy-{issue_id}",
         template_required=False,
         attribution_section="### Attribution",
         attribution_fields={"Introduced by": "example-author"},
@@ -237,6 +239,22 @@ def test_task_grant_revocation_and_freshness_are_rechecked(tmp_path: Path) -> No
     connection.close()
 
 
+def test_policy_revision_replacement_invalidates_cached_authority(tmp_path: Path) -> None:
+    db = _db(tmp_path)
+    _seed_issue(db)
+    _policy(db, revision="policy-r1")
+    _grant(db)
+    cached = _route(db)
+    assert cached.route == "immediate"
+
+    _policy(db, revision="policy-r2", remediation=False)
+    current = _route(db)
+
+    assert cached.policy_revision == "policy-r1"
+    assert current.policy_revision == "policy-r2"
+    assert (current.route, current.reason_code) == ("deferred", "permission_required")
+
+
 def test_registrar_rejects_invalid_scope_and_preserves_revocations(tmp_path: Path) -> None:
     db = _db(tmp_path)
     _seed_issue(db)
@@ -302,9 +320,45 @@ def test_verification_is_scoped_and_cannot_authorize_remediation(tmp_path: Path)
         observations=({**observation, "observation_id": "obs-2"},),
         verification=verification,
     )
+    wrong_target = authority.validate_publication_verification(
+        policy=policy,
+        observations=(observation,),
+        verification={**verification, "target_name": "other-lib"},
+    )
+    wrong_version = authority.validate_publication_verification(
+        policy=policy,
+        observations=(observation,),
+        verification={**verification, "dependency_version": "9.9.9"},
+    )
+    stale = authority.validate_publication_verification(
+        policy=policy,
+        observations=(observation,),
+        verification={
+            **verification,
+            "verified_at": (datetime.now(UTC) - timedelta(hours=2)).isoformat(),
+        },
+    )
+    untrusted = authority.validate_publication_verification(
+        policy=policy,
+        observations=(observation,),
+        verification={**verification, "verifier": "self-asserted"},
+    )
 
     assert (valid.valid, valid.reason_code) == (True, "verified")
     assert (foreign.valid, foreign.reason_code) == (False, "observation_scope_mismatch")
+    assert (wrong_target.valid, wrong_target.reason_code) == (
+        False,
+        "verification_scope_mismatch",
+    )
+    assert (wrong_version.valid, wrong_version.reason_code) == (
+        False,
+        "verification_scope_mismatch",
+    )
+    assert (stale.valid, stale.reason_code) == (False, "verification_stale")
+    assert (untrusted.valid, untrusted.reason_code) == (
+        False,
+        "verification_source_unapproved",
+    )
     assert _route(db).reason_code == "task_grant_required"
     connection = intake_db.open_intake_db(db)
     assert connection.execute("SELECT COUNT(*) FROM verification_records").fetchone() == (0,)
@@ -354,3 +408,42 @@ def test_unknown_or_ambiguous_destination_defers_locally(tmp_path: Path) -> None
         )
     connection.close()
     assert _route(ambiguous).reason_code == "destination_ambiguous"
+
+
+def test_route_cli_is_local_and_rejects_caller_grant_selection(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = _db(tmp_path)
+    _seed_issue(db)
+    _policy(db)
+
+    assert main(["route-authority", "issue-1", "--db", str(db)]) == 0
+    output = capsys.readouterr()
+    assert output.err == ""
+    assert '"route":"overnight"' in output.out
+    assert '"reason_code":"personal_without_immediate_fix"' in output.out
+
+    with pytest.raises(SystemExit) as rejected:
+        main(["route-authority", "issue-1", "--db", str(db), "--grant-id", "forged"])
+    assert rejected.value.code == 1
+    error = capsys.readouterr()
+    assert "unrecognized arguments: --grant-id forged" in error.err
+
+
+def test_existing_schema_four_store_adds_policy_constraints_atomically(tmp_path: Path) -> None:
+    db = _db(tmp_path)
+    connection = intake_db.open_intake_db(db)
+    connection.execute("PRAGMA foreign_keys = OFF")
+    connection.execute("DROP TABLE repository_policy_constraints")
+    connection.execute("PRAGMA foreign_keys = ON")
+    assert connection.execute("PRAGMA user_version").fetchone() == (4,)
+    connection.close()
+
+    migrated = intake_db.open_intake_db(db)
+
+    assert migrated.execute("PRAGMA user_version").fetchone() == (4,)
+    assert migrated.execute(
+        "SELECT 1 FROM sqlite_schema WHERE type = 'table' "
+        "AND name = 'repository_policy_constraints'"
+    ).fetchone() == (1,)
+    migrated.close()
