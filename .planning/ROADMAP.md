@@ -102,11 +102,11 @@ Plans:
 3. Reports sharing a candidate get one investigation after checking rejection history and open and closed upstream issue and PR matches. An incomplete search or a duplicate found during the final check prevents creation.
 4. Outbound actions require a verified destination, adequate evidence, applicable contribution rules and a screened payload bound to recorded authorization. Changing the payload requires new validation.
 5. After an interruption between GitHub creation and local acknowledgement, a retry reconciles the existing issue before considering any further write.
-**Plans:** 0/6 plans executed
+**Plans:** 1/6 plans executed
 
 Plans:
 **Wave 1**
-- [ ] 09-01-PLAN.md — Reuse a verified issue through the immediate-fix command.
+- [x] 09-01-PLAN.md — Reuse a verified issue through the immediate-fix command.
 
 **Wave 2** *(blocked on Wave 1 completion)*
 - [ ] 09-02-PLAN.md — Route observations from explicit repository and task authority.
@@ -161,7 +161,7 @@ Plans:
 |-------|----------------|--------|-----------|
 | 07. SQLite Intake and Duplicate Detection | 4/4 | Complete - Ready to execute | 2026-12-13 |
 | 08. Agent Lookup and Upstream Decision History | 7/7 | Complete    | 2026-12-14 |
-| 09. Ownership Routing and GitHub Publication | 0/6 | Planned     | — |
+| 09. Ownership Routing and GitHub Publication | 1/6 | In Progress | — |
 | 10. Resumable Overnight Processing | 0/TBD | Not started | — |
 | 11. Morning Review and Jev Decision Support | 0/TBD | Not started | — |
 | 12. Legacy Ledger Migration and Cutover | 0/TBD | Not started | — |
