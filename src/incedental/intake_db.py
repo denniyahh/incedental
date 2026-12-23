@@ -12,7 +12,7 @@ from pathlib import Path
 APPLICATION_ID = 0x494E4344
 # Receipt JSON has an independent compatibility contract used by intake_store.
 SCHEMA_VERSION = 1
-DATABASE_SCHEMA_VERSION = 3
+DATABASE_SCHEMA_VERSION = 4
 PRIVATE_DIRECTORY_MODE = 0o700
 PRIVATE_FILE_MODE = 0o600
 BUSY_TIMEOUT_SECONDS = 5.0
@@ -40,6 +40,17 @@ _V3_TRIGGERS = {
     "applicability_binding_invalidate_delete",
     "applicability_binding_invalidate_replace",
     "applicability_binding_invalidate_update",
+}
+_V4_TABLES = {
+    *_V3_TABLES,
+    "repository_policies",
+    "issue_destinations",
+    "task_grants",
+    "task_grant_events",
+    "investigation_claims",
+    "verification_records",
+    "publication_actions",
+    "publication_effects",
 }
 
 
@@ -361,9 +372,17 @@ def _require_tables(actual: set[str], required: set[str]) -> None:
 def _require_schema_capabilities(
     connection: sqlite3.Connection, version: int, tables: set[str]
 ) -> None:
-    required = _V1_TABLES if version == 1 else _V2_TABLES if version == 2 else _V3_TABLES
+    required = (
+        _V1_TABLES
+        if version == 1
+        else _V2_TABLES
+        if version == 2
+        else _V3_TABLES
+        if version == 3
+        else _V4_TABLES
+    )
     _require_tables(tables, required)
-    if version != 3:
+    if version < 3:
         return
     triggers = {
         str(row[0])
@@ -623,6 +642,138 @@ _V3_STATEMENTS = (
     "CREATE INDEX observations_target_filter ON observations (target_name, target_ecosystem)",
 )
 
+_V4_STATEMENTS = (
+    """
+    CREATE TABLE repository_policies (
+        repository TEXT NOT NULL,
+        revision TEXT NOT NULL,
+        ownership TEXT NOT NULL CHECK (ownership IN ('personal', 'third_party', 'unknown')),
+        filing_permitted INTEGER NOT NULL CHECK (filing_permitted IN (0, 1)),
+        commenting_permitted INTEGER NOT NULL CHECK (commenting_permitted IN (0, 1)),
+        remediation_permitted INTEGER NOT NULL CHECK (remediation_permitted IN (0, 1)),
+        rule_source TEXT NOT NULL,
+        rule_revision TEXT NOT NULL,
+        template_required INTEGER NOT NULL CHECK (template_required IN (0, 1)),
+        attribution_section TEXT,
+        attribution_fields_json TEXT NOT NULL,
+        attribution_exempt INTEGER NOT NULL DEFAULT 0 CHECK (attribution_exempt IN (0, 1)),
+        recorded_at TEXT NOT NULL,
+        PRIMARY KEY (repository, revision)
+    )
+    """,
+    """
+    CREATE TABLE issue_destinations (
+        issue_id TEXT NOT NULL REFERENCES issues(issue_id) ON DELETE CASCADE,
+        repository TEXT NOT NULL,
+        policy_revision TEXT,
+        recorded_at TEXT NOT NULL,
+        PRIMARY KEY (issue_id, repository)
+    )
+    """,
+    """
+    CREATE TABLE task_grants (
+        grant_id TEXT PRIMARY KEY,
+        issue_id TEXT NOT NULL REFERENCES issues(issue_id) ON DELETE CASCADE,
+        repository TEXT NOT NULL,
+        action TEXT NOT NULL CHECK (action = 'immediate_remediation'),
+        issuer TEXT NOT NULL,
+        task_ref TEXT NOT NULL,
+        issued_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        revoked_at TEXT,
+        revoked_by TEXT,
+        revocation_reason TEXT,
+        revocation_generation INTEGER NOT NULL DEFAULT 0 CHECK (revocation_generation >= 0),
+        UNIQUE (issuer, task_ref)
+    )
+    """,
+    """
+    CREATE TABLE task_grant_events (
+        event_id TEXT PRIMARY KEY,
+        grant_id TEXT NOT NULL REFERENCES task_grants(grant_id) ON DELETE CASCADE,
+        event TEXT NOT NULL CHECK (event IN ('issued', 'revoked')),
+        actor TEXT NOT NULL,
+        reason_code TEXT,
+        recorded_at TEXT NOT NULL,
+        generation INTEGER NOT NULL CHECK (generation >= 0),
+        UNIQUE (grant_id, event)
+    )
+    """,
+    """
+    CREATE TABLE investigation_claims (
+        claim_id TEXT PRIMARY KEY,
+        issue_id TEXT NOT NULL REFERENCES issues(issue_id) ON DELETE CASCADE,
+        material_generation TEXT NOT NULL,
+        preflight_reference TEXT NOT NULL,
+        owner_token TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('claimed', 'completed', 'abandoned')),
+        version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
+        claimed_at TEXT NOT NULL,
+        completed_at TEXT,
+        UNIQUE (issue_id, material_generation)
+    )
+    """,
+    """
+    CREATE TABLE verification_records (
+        verification_id TEXT PRIMARY KEY,
+        claim_id TEXT NOT NULL REFERENCES investigation_claims(claim_id) ON DELETE CASCADE,
+        observation_id TEXT NOT NULL REFERENCES observations(observation_id) ON DELETE CASCADE,
+        dependency_version TEXT,
+        dependency_revision TEXT,
+        verifier TEXT NOT NULL,
+        run_reference TEXT NOT NULL,
+        expected TEXT NOT NULL,
+        actual TEXT NOT NULL,
+        verified_at TEXT NOT NULL,
+        UNIQUE (claim_id, observation_id, dependency_version, dependency_revision)
+    )
+    """,
+    """
+    CREATE TABLE publication_actions (
+        action_id TEXT PRIMARY KEY,
+        issue_id TEXT NOT NULL REFERENCES issues(issue_id) ON DELETE CASCADE,
+        repository TEXT NOT NULL,
+        operation_id TEXT NOT NULL UNIQUE,
+        action_kind TEXT NOT NULL CHECK (action_kind IN ('create', 'reuse')),
+        state TEXT NOT NULL CHECK (state IN (
+            'prepared', 'dispatching', 'pending_reconciliation', 'confirmed'
+        )),
+        policy_revision TEXT NOT NULL,
+        grant_id TEXT NOT NULL REFERENCES task_grants(grant_id),
+        grant_generation INTEGER NOT NULL CHECK (grant_generation >= 0),
+        binding_digest TEXT NOT NULL,
+        match_evidence_json TEXT NOT NULL,
+        caller_actor TEXT,
+        caller_reference TEXT,
+        version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
+        prepared_at TEXT NOT NULL,
+        dispatch_claimed_at TEXT,
+        confirmed_at TEXT
+    )
+    """,
+    """
+    CREATE UNIQUE INDEX publication_actions_one_active_create
+    ON publication_actions (issue_id)
+    WHERE action_kind = 'create' AND state IN (
+        'prepared', 'dispatching', 'pending_reconciliation'
+    )
+    """,
+    """
+    CREATE TABLE publication_effects (
+        effect_id TEXT PRIMARY KEY,
+        action_id TEXT NOT NULL UNIQUE
+            REFERENCES publication_actions(action_id) ON DELETE CASCADE,
+        issue_id TEXT NOT NULL REFERENCES issues(issue_id) ON DELETE CASCADE,
+        repository TEXT NOT NULL,
+        issue_number INTEGER NOT NULL CHECK (issue_number > 0),
+        url TEXT NOT NULL,
+        effect_kind TEXT NOT NULL CHECK (effect_kind IN ('created', 'reused', 'reconciled')),
+        verified_at TEXT NOT NULL,
+        UNIQUE (issue_id, repository, issue_number)
+    )
+    """,
+)
+
 
 def migrate_schema(
     connection: sqlite3.Connection,
@@ -661,6 +812,14 @@ def migrate_schema(
                 if after_statement is not None:
                     after_statement(statement_number)
             connection.execute("PRAGMA user_version = 3")
+            version = 3
+        if version == 3:
+            for statement in _V4_STATEMENTS:
+                statement_number += 1
+                connection.execute(statement)
+                if after_statement is not None:
+                    after_statement(statement_number)
+            connection.execute("PRAGMA user_version = 4")
     except sqlite3.Error as error:
         raise IntakeDatabaseError("schema_upgrade_failed") from error
 

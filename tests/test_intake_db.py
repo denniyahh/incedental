@@ -118,8 +118,8 @@ def test_v1_store_upgrades_atomically_preserving_rows_and_receipt(tmp_path: Path
 
     connection = intake_db.open_intake_db(db)
 
-    assert intake_db.DATABASE_SCHEMA_VERSION == 3
-    assert connection.execute("PRAGMA user_version").fetchone() == (3,)
+    assert intake_db.DATABASE_SCHEMA_VERSION == 4
+    assert connection.execute("PRAGMA user_version").fetchone() == (4,)
     assert connection.execute("SELECT issue_id FROM issues").fetchone() == ("issue-1",)
     assert connection.execute(
         "SELECT observation_id, receipt_json FROM observations"
@@ -204,7 +204,7 @@ def test_missing_required_v1_table_is_refused_without_migration(tmp_path: Path) 
     assert db.read_bytes() == before
 
 
-def test_fresh_schema_uses_v3_constraints_and_pending_trigger(tmp_path: Path) -> None:
+def test_fresh_schema_uses_v4_constraints_and_pending_trigger(tmp_path: Path) -> None:
     db = _private_db(tmp_path)
     connection = intake_db.open_intake_db(db)
     with intake_db.write_transaction(connection):
@@ -214,7 +214,7 @@ def test_fresh_schema_uses_v3_constraints_and_pending_trigger(tmp_path: Path) ->
             "receipt_json, accepted_at, title, observed_behavior, external_links_json) "
             "VALUES ('obs-new', 'key-new', 'hash', '{}', X'7B7D', 'now', 'title', 'private', '[]')"
         )
-    assert connection.execute("PRAGMA user_version").fetchone() == (3,)
+    assert connection.execute("PRAGMA user_version").fetchone() == (4,)
     assert connection.execute("SELECT * FROM processing_state").fetchone() == (
         "obs-new",
         "pending",

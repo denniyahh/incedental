@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import NoReturn, cast
 
+from incedental.authority import AuthorityError, record_repository_policy
 from incedental.cluster import cluster_output
 from incedental.config import Profile, ProfileError, ProfileReadError, load_profile
 from incedental.decisions import DecisionError, read_decision_file, record_decision
@@ -46,6 +47,7 @@ from incedental.parser import (
     read_input,
 )
 from incedental.pii import MAX_PII_BYTES, ScanError, pii_output, scan_input
+from incedental.publication import PublicationError, ensure_issue
 from incedental.template import TemplateReadError, render_template, template_output
 
 SUBCOMMANDS: tuple[str, ...] = (
@@ -62,6 +64,8 @@ LOCAL_SUBCOMMANDS: tuple[str, ...] = (
     "brief",
     "check",
     "record-decision",
+    "record-policy",
+    "ensure-issue",
     "list",
     "search",
     "show",
@@ -114,6 +118,15 @@ def build_parser() -> argparse.ArgumentParser:
     commands["record-decision"].add_argument("--input", metavar="FILE", default=None)
     commands["record-decision"].add_argument("--db", metavar="PATH", default=None)
     commands["record-decision"].add_argument("--format", default="json")
+    commands["record-policy"].add_argument("--input", metavar="FILE", default=None)
+    commands["record-policy"].add_argument("--db", metavar="PATH", default=None)
+    commands["record-policy"].add_argument("--format", default="json")
+    commands["ensure-issue"].add_argument("issue_id", metavar="ISSUE_ID")
+    commands["ensure-issue"].add_argument("--db", metavar="PATH", default=None)
+    commands["ensure-issue"].add_argument("--grant-id")
+    commands["ensure-issue"].add_argument("--caller-actor")
+    commands["ensure-issue"].add_argument("--caller-reference")
+    commands["ensure-issue"].add_argument("--format", default="json")
     commands["list"].add_argument("--db", metavar="PATH", default=None)
     commands["list"].add_argument("--resource", required=True)
     commands["list"].add_argument("--project")
@@ -280,6 +293,145 @@ def _run_record_decision(
         return error.exit_code
     sys.stdout.write(json.dumps(event.as_dict(), separators=(",", ":"), ensure_ascii=True) + "\n")
     return ExitCode.OK
+
+
+def _strict_json_object(input_path: str | None) -> dict[str, object]:
+    try:
+        raw = (
+            sys.stdin.buffer.read(64 * 1024 + 1)
+            if input_path in {None, "-"}
+            else Path(input_path).read_bytes()
+        )
+    except OSError as error:
+        raise AuthorityError("policy_input_unavailable", field="input") from error
+    if len(raw) > 64 * 1024:
+        raise AuthorityError("policy_input_too_large", field="input")
+
+    def object_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        result: dict[str, object] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate key")
+            result[key] = value
+        return result
+
+    try:
+        document = json.loads(raw, object_pairs_hook=object_pairs)
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as error:
+        raise AuthorityError("invalid_policy_json", field="input") from error
+    if not isinstance(document, dict):
+        raise AuthorityError("invalid_policy_json", field="input")
+    return cast(dict[str, object], document)
+
+
+def _run_record_policy(*, input_path: str | None, db_path: Path | None, output_format: str) -> int:
+    if output_format != "json":
+        failure: dict[str, object] = {"code": "invalid_value", "field": "format"}
+        sys.stderr.write(json.dumps(failure, separators=(",", ":")) + "\n")
+        return ExitCode.VALIDATION
+    try:
+        document = _strict_json_object(input_path)
+        allowed = {
+            "schema_version",
+            "issue_id",
+            "repository",
+            "ownership",
+            "permissions",
+            "destination",
+            "rule_source",
+            "rule_revision",
+            "template_required",
+            "attribution",
+        }
+        if set(document) != allowed or document.get("schema_version") != 1:
+            raise AuthorityError("invalid_policy_document", field="input")
+        permissions = document["permissions"]
+        attribution = document["attribution"]
+        if not isinstance(permissions, dict) or set(permissions) != {
+            "filing",
+            "commenting",
+            "remediation",
+        }:
+            raise AuthorityError("invalid_policy_document", field="permissions")
+        if not isinstance(attribution, dict) or set(attribution) != {
+            "section",
+            "fields",
+            "exempt",
+        }:
+            raise AuthorityError("invalid_policy_document", field="attribution")
+        fields = attribution["fields"]
+        if not isinstance(fields, dict) or not all(
+            isinstance(key, str) and isinstance(value, str) for key, value in fields.items()
+        ):
+            raise AuthorityError("invalid_policy_document", field="attribution.fields")
+        result = record_repository_policy(
+            db_path,
+            issue_id=cast(str, document["issue_id"]),
+            repository=cast(str, document["repository"]),
+            ownership=cast(str, document["ownership"]),
+            filing_permitted=cast(bool, permissions["filing"]),
+            commenting_permitted=cast(bool, permissions["commenting"]),
+            remediation_permitted=cast(bool, permissions["remediation"]),
+            destination=cast(str, document["destination"]),
+            rule_source=cast(str, document["rule_source"]),
+            rule_revision=cast(str, document["rule_revision"]),
+            template_required=cast(bool, document["template_required"]),
+            attribution_section=cast(str | None, attribution["section"]),
+            attribution_fields=cast(dict[str, str], fields),
+            attribution_exempt=cast(bool, attribution["exempt"]),
+        )
+    except AuthorityError as error:
+        failure = {"code": error.code, "field": error.field}
+        sys.stderr.write(json.dumps(failure, separators=(",", ":"), ensure_ascii=True) + "\n")
+        return ExitCode.VALIDATION
+    output = {
+        "schema_version": 1,
+        "status": result.status,
+        "issue_id": result.issue_id,
+        "repository": result.repository,
+        "policy_revision": result.policy_revision,
+    }
+    sys.stdout.write(json.dumps(output, separators=(",", ":"), ensure_ascii=True) + "\n")
+    return ExitCode.OK
+
+
+def _run_ensure_issue(args: argparse.Namespace) -> int:
+    if args.format != "json":
+        failure = {"code": "invalid_value", "field": "format"}
+        sys.stderr.write(json.dumps(failure, separators=(",", ":")) + "\n")
+        return ExitCode.VALIDATION
+    try:
+        result = ensure_issue(
+            None if args.db is None else Path(args.db),
+            issue_id=args.issue_id,
+            grant_id=args.grant_id,
+            caller_actor=args.caller_actor,
+            caller_reference=args.caller_reference,
+        )
+    except (AuthorityError, PublicationError, IntakeDatabaseError, sqlite3.Error) as error:
+        code = (
+            error.code
+            if isinstance(error, (AuthorityError, PublicationError))
+            else "database_unavailable"
+        )
+        result_document = {
+            "schema_version": 1,
+            "issue_id": args.issue_id,
+            "disposition": "blocked",
+            "repository": None,
+            "number": None,
+            "url": None,
+            "attribution_status": "not_checked",
+            "grant": None,
+            "outcome": None,
+            "remediation_authorized": False,
+            "reason_code": code,
+            "next_action": "inspect_authority",
+        }
+    else:
+        result_document = result.as_dict()
+    sys.stdout.write(json.dumps(result_document, separators=(",", ":"), ensure_ascii=True) + "\n")
+    return ExitCode.OK if result_document["disposition"] == "ready" else ExitCode.VALIDATION
 
 
 def _render_inspection_human(result: InspectionResult) -> str:
@@ -590,6 +742,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             db_path=None if args.db is None else Path(args.db),
             profile_patterns=decision_patterns,
         )
+    if args.command == "record-policy":
+        return _run_record_policy(
+            input_path=args.input,
+            db_path=None if args.db is None else Path(args.db),
+            output_format=args.format,
+        )
+    if args.command == "ensure-issue":
+        return _run_ensure_issue(args)
     if args.command in {"list", "search", "show"}:
         if args.format not in {"json", "human"}:
             format_error = LookupError("invalid_value", field="format", rule="json_or_human")
