@@ -5,12 +5,17 @@ import json
 import re
 import sqlite3
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from incedental.authority import AuthorityResult, resolve_authority
+from incedental.authority import (
+    AuthorityResult,
+    resolve_authority,
+    validate_publication_verification,
+)
+from incedental.decisions import PolicyResult, evaluate_decision_policy, iter_decision_timeline
 from incedental.github import (
     GitHubError,
     Issue,
@@ -20,6 +25,7 @@ from incedental.github import (
     read_pull_request,
 )
 from incedental.intake_db import open_intake_db, write_transaction
+from incedental.intake_match import normalize_coordinate
 
 
 class PublicationError(Exception):
@@ -93,6 +99,89 @@ class DuplicateCoverage:
     reason_code: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class PublicationCoordinate:
+    """One normalized affected version/revision coordinate."""
+
+    version: str | None
+    revision: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class CurrentPublication:
+    """Current duplicate and decision-policy disposition."""
+
+    disposition: str
+    reason_code: str
+    rationale: str | None = None
+    qualifying_issue: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PublicSource:
+    """Explicitly publishable observation content frozen by identity and digest."""
+
+    observation_id: str
+    coordinate: PublicationCoordinate
+    text: str
+    text_digest: str
+
+
+@dataclass(frozen=True, slots=True)
+class InvestigationScope:
+    """Public, coordinate-scoped input exposed to trusted callbacks."""
+
+    issue_id: str
+    target_name: str
+    generation: str
+    coordinates: tuple[PublicationCoordinate, ...]
+    sources_by_coordinate: Mapping[PublicationCoordinate, tuple[PublicSource, ...]]
+
+
+@dataclass(frozen=True, slots=True)
+class TrustedVerifier:
+    """Operator-approved typed preflight callback and stable verifier identity."""
+
+    name: str
+    preflight: Callable[[InvestigationScope], DuplicateCoverage]
+
+
+@dataclass(frozen=True, slots=True)
+class ReproductionResult:
+    """Typed benign functional result returned by the trusted callback."""
+
+    coordinate: PublicationCoordinate
+    observation_ids: tuple[str, ...]
+    text_digests: tuple[str, ...]
+    run_reference: str
+    verified_at: str
+    expected: str
+    actual: str
+    verdict: str
+
+
+@dataclass(frozen=True, slots=True)
+class InvestigationResult:
+    """Safe claim/start/completion outcome."""
+
+    status: str
+    reason_code: str
+    claim_id: str | None = None
+    generation: str | None = None
+    owner_token: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class EvidenceSelection:
+    """Verified explicit public content and local provenance for drafting."""
+
+    status: str
+    reason_code: str
+    content: tuple[str, ...] = ()
+    observation_ids: tuple[str, ...] = ()
+    text_digests: tuple[str, ...] = ()
+
+
 def _candidate_matches(item: RepositoryItem, terms: Sequence[str]) -> bool:
     words = {token for token in re.findall(r"[a-z0-9]+", f"{item.title}\n{item.body}".casefold())}
     requested = tuple(term.casefold().strip() for term in terms if term.strip())
@@ -121,6 +210,67 @@ def fold_duplicate_coverage(candidates: Sequence[DuplicateCandidate]) -> Duplica
     return DuplicateCoverage(True, "pending", ordered, reason_code="pull_request_evidence_only")
 
 
+def fold_current_publication(
+    coverage: DuplicateCoverage,
+    *,
+    coordinates: Sequence[PublicationCoordinate],
+    policies: Mapping[PublicationCoordinate, PolicyResult],
+) -> CurrentPublication:
+    """Combine typed duplicate evidence with current per-coordinate policy."""
+    if not coverage.complete:
+        return CurrentPublication("pending", coverage.reason_code or "inventory_incomplete")
+    ordered_coordinates = tuple(sorted(set(coordinates), key=_coordinate_key))
+    if not ordered_coordinates:
+        return CurrentPublication("pending", "coordinate_required")
+    issue_candidates = [item for item in coverage.candidates if item.kind == "issue"]
+    open_issues = [item for item in issue_candidates if item.state == "open"]
+    if open_issues:
+        return CurrentPublication(
+            "reuse", "confirmed_open_issue", qualifying_issue=open_issues[0].number
+        )
+    states = [
+        policies.get(coordinate, PolicyResult("none", False, False, "none"))
+        for coordinate in ordered_coordinates
+    ]
+    rationales = tuple(dict.fromkeys(policy.rationale for policy in states if policy.rationale))
+    if any(policy.state == "conflict" for policy in states):
+        return CurrentPublication("pending", "coordinate_policy_conflict")
+    suppressing = [policy for policy in states if policy.suppress and policy.applicable]
+    uncovered = [policy for policy in states if not policy.applicable]
+    if suppressing and uncovered:
+        return CurrentPublication(
+            "reassess",
+            "coordinate_policy_uncovered",
+            rationale=rationales[0] if rationales else None,
+        )
+    if len(suppressing) == len(states):
+        return CurrentPublication(
+            "suppress",
+            "applicable_sourced_rejection",
+            rationale=rationales[0] if rationales else None,
+        )
+    if len({(policy.state, policy.suppress, policy.applicable) for policy in states}) > 1:
+        return CurrentPublication("pending", "coordinate_policy_conflict")
+    pull_candidates = [item for item in coverage.candidates if item.kind == "pull_request"]
+    if pull_candidates:
+        if any(item.state != "merged" for item in pull_candidates):
+            return CurrentPublication("pending", "pull_request_evidence_only")
+        fixed = [policy for policy in states if policy.state == "fixed" and policy.applicable]
+        if len(fixed) == len(states) and all(
+            policy.fixed_version is not None or policy.fixed_revision is not None
+            for policy in fixed
+        ):
+            return CurrentPublication("fixed_coverage", "released_fix_covers")
+        return CurrentPublication("pending", "merged_pull_without_released_coverage")
+    if issue_candidates:
+        return CurrentPublication("pending", "closed_issue_requires_policy")
+    if all(policy.state == "none" for policy in states):
+        return CurrentPublication("novel", "complete_novel_preflight")
+    if all(policy.state == "fixed" and policy.applicable for policy in states):
+        return CurrentPublication("fixed_coverage", "released_fix_covers")
+    return CurrentPublication("pending", "policy_requires_review")
+
+
 def discover_duplicate_candidates(repo: str, *, terms: Sequence[str]) -> DuplicateCoverage:
     """Fold complete typed inventory into deterministic duplicate evidence."""
     try:
@@ -140,6 +290,435 @@ def discover_duplicate_candidates(repo: str, *, terms: Sequence[str]) -> Duplica
     except GitHubError as error:
         return DuplicateCoverage(False, "deferred", reason_code=error.reason)
     return fold_duplicate_coverage(candidates)
+
+
+def _coordinate_key(coordinate: PublicationCoordinate) -> tuple[str, str]:
+    return (coordinate.version or "", coordinate.revision or "")
+
+
+def _load_investigation_scope(
+    connection: sqlite3.Connection, issue_id: str
+) -> tuple[InvestigationScope, dict[PublicationCoordinate, PolicyResult]]:
+    issue = connection.execute(
+        "SELECT target_name, dependency_version, dependency_revision FROM issues WHERE issue_id=?",
+        (issue_id,),
+    ).fetchone()
+    if issue is None:
+        raise PublicationError("issue_not_found")
+    rows = connection.execute(
+        """
+        SELECT o.observation_id, COALESCE(o.dependency_version, i.dependency_version),
+               COALESCE(o.dependency_revision, i.dependency_revision), p.text
+        FROM observations AS o
+        JOIN issues AS i ON i.issue_id = o.issue_id
+        LEFT JOIN publishable_texts AS p ON p.observation_id = o.observation_id
+        WHERE o.issue_id = ? ORDER BY o.observation_id
+        """,
+        (issue_id,),
+    ).fetchall()
+    seed = PublicationCoordinate(normalize_coordinate(issue[1]), normalize_coordinate(issue[2]))
+    coordinates = {seed}
+    sources: dict[PublicationCoordinate, list[PublicSource]] = {}
+    for observation_id, version, revision, text in rows:
+        coordinate = PublicationCoordinate(
+            normalize_coordinate(version), normalize_coordinate(revision)
+        )
+        coordinates.add(coordinate)
+        if text is None:
+            continue
+        public_text = str(text)
+        source = PublicSource(
+            str(observation_id),
+            coordinate,
+            public_text,
+            hashlib.sha256(public_text.encode()).hexdigest(),
+        )
+        sources.setdefault(coordinate, []).append(source)
+    ordered_coordinates = tuple(sorted(coordinates, key=_coordinate_key))
+    timeline = tuple(iter_decision_timeline(connection, issue_id))
+    policies = {
+        coordinate: evaluate_decision_policy(
+            timeline,
+            supplied_version=coordinate.version,
+            supplied_revision=coordinate.revision,
+        )
+        for coordinate in ordered_coordinates
+    }
+    source_projection = {
+        f"{coordinate.version or ''}\0{coordinate.revision or ''}": [
+            {"observation_id": source.observation_id, "digest": source.text_digest}
+            for source in sorted(values, key=lambda item: item.observation_id)
+        ]
+        for coordinate, values in sorted(sources.items(), key=lambda item: _coordinate_key(item[0]))
+    }
+    material = {
+        "issue_id": issue_id,
+        "target_name": str(issue[0]),
+        "coordinates": [list(_coordinate_key(coordinate)) for coordinate in ordered_coordinates],
+        "policies": {
+            f"{coordinate.version or ''}\0{coordinate.revision or ''}": policy.as_dict()
+            for coordinate, policy in sorted(
+                policies.items(), key=lambda item: _coordinate_key(item[0])
+            )
+        },
+        "sources": source_projection,
+    }
+    generation = hashlib.sha256(
+        json.dumps(material, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    frozen_sources = {
+        coordinate: tuple(sorted(values, key=lambda item: item.observation_id))
+        for coordinate, values in sources.items()
+    }
+    return (
+        InvestigationScope(
+            issue_id,
+            str(issue[0]),
+            generation,
+            ordered_coordinates,
+            frozen_sources,
+        ),
+        policies,
+    )
+
+
+def _preflight_reference(
+    scope: InvestigationScope, verifier: TrustedVerifier, coverage: DuplicateCoverage
+) -> str:
+    document = {
+        "generation": scope.generation,
+        "verifier": verifier.name,
+        "coverage": {
+            "complete": coverage.complete,
+            "disposition": coverage.disposition,
+            "reason_code": coverage.reason_code,
+        },
+        "sources": [
+            {
+                "observation_id": source.observation_id,
+                "version": source.coordinate.version,
+                "revision": source.coordinate.revision,
+                "digest": source.text_digest,
+            }
+            for coordinate in scope.coordinates
+            for source in scope.sources_by_coordinate.get(coordinate, ())
+        ],
+    }
+    return json.dumps(document, sort_keys=True, separators=(",", ":"))
+
+
+def claim_novel_investigation(
+    db_path: Path,
+    *,
+    issue_id: str,
+    verifier: TrustedVerifier,
+) -> InvestigationResult:
+    """Commit one durable owner only after a typed complete novel preflight."""
+    connection = open_intake_db(db_path)
+    try:
+        scope, policies = _load_investigation_scope(connection, issue_id)
+    finally:
+        connection.close()
+    if any(not coordinate.version and not coordinate.revision for coordinate in scope.coordinates):
+        return InvestigationResult("held", "coordinate_required", generation=scope.generation)
+    if any(not scope.sources_by_coordinate.get(coordinate) for coordinate in scope.coordinates):
+        return InvestigationResult(
+            "held", "publishable_source_required", generation=scope.generation
+        )
+    try:
+        coverage = verifier.preflight(scope)
+    except Exception:
+        return InvestigationResult("held", "preflight_unavailable", generation=scope.generation)
+    disposition = fold_current_publication(
+        coverage, coordinates=scope.coordinates, policies=policies
+    )
+    if disposition.disposition != "novel":
+        return InvestigationResult("held", disposition.reason_code, generation=scope.generation)
+    claim_id = str(uuid.uuid4())
+    owner_token = str(uuid.uuid4())
+    claimed_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+    connection = open_intake_db(db_path)
+    try:
+        with write_transaction(connection):
+            refreshed, _ = _load_investigation_scope(connection, issue_id)
+            if refreshed.generation != scope.generation:
+                return InvestigationResult(
+                    "held", "investigation_generation_changed", generation=refreshed.generation
+                )
+            existing = connection.execute(
+                """
+                SELECT claim_id, owner_token, status FROM investigation_claims
+                WHERE issue_id=? AND material_generation=?
+                """,
+                (issue_id, scope.generation),
+            ).fetchone()
+            if existing is not None:
+                status = "shared" if existing[2] == "completed" else "in_progress"
+                reason = (
+                    "verified_finding_reused"
+                    if existing[2] == "completed"
+                    else "investigation_in_progress"
+                )
+                return InvestigationResult(
+                    status,
+                    reason,
+                    str(existing[0]),
+                    scope.generation,
+                )
+            connection.execute(
+                """
+                INSERT INTO investigation_claims (
+                    claim_id, issue_id, material_generation, preflight_reference,
+                    owner_token, status, claimed_at
+                ) VALUES (?, ?, ?, ?, ?, 'claimed', ?)
+                """,
+                (
+                    claim_id,
+                    issue_id,
+                    scope.generation,
+                    _preflight_reference(scope, verifier, coverage),
+                    owner_token,
+                    claimed_at,
+                ),
+            )
+    finally:
+        connection.close()
+    return InvestigationResult(
+        "claimed", "investigation_claimed", claim_id, scope.generation, owner_token
+    )
+
+
+def _abandon_claim(connection: sqlite3.Connection, claim_id: str) -> None:
+    connection.execute(
+        "UPDATE investigation_claims SET status='abandoned', completed_at=? "
+        "WHERE claim_id=? AND status='claimed'",
+        (datetime.now(UTC).isoformat().replace("+00:00", "Z"), claim_id),
+    )
+
+
+def record_publication_verification(
+    db_path: Path,
+    *,
+    claim_id: str,
+    owner_token: str,
+    generation: str,
+    results: Sequence[ReproductionResult],
+) -> None:
+    """Conditionally complete only the matching owner and frozen material generation."""
+    connection = open_intake_db(db_path)
+    try:
+        with write_transaction(connection):
+            claim = connection.execute(
+                """
+                SELECT issue_id, material_generation, preflight_reference, owner_token, status
+                FROM investigation_claims WHERE claim_id=?
+                """,
+                (claim_id,),
+            ).fetchone()
+            if claim is None or claim[3] != owner_token:
+                raise PublicationError("investigation_owner_mismatch")
+            if claim[1] != generation or claim[4] != "claimed":
+                raise PublicationError("investigation_stale")
+            scope, _ = _load_investigation_scope(connection, str(claim[0]))
+            if scope.generation != generation:
+                raise PublicationError("investigation_generation_changed")
+            by_coordinate = {result.coordinate: result for result in results}
+            if set(by_coordinate) != set(scope.coordinates):
+                _abandon_claim(connection, claim_id)
+                raise PublicationError("verification_scope_incomplete")
+            preflight = json.loads(str(claim[2]))
+            verifier_name = str(preflight["verifier"])
+            for coordinate in scope.coordinates:
+                result = by_coordinate[coordinate]
+                sources = scope.sources_by_coordinate.get(coordinate, ())
+                expected_ids = tuple(source.observation_id for source in sources)
+                expected_digests = tuple(source.text_digest for source in sources)
+                if (
+                    result.observation_ids != expected_ids
+                    or result.text_digests != expected_digests
+                ):
+                    _abandon_claim(connection, claim_id)
+                    raise PublicationError("verification_sources_changed")
+                policy = AuthorityResult(
+                    "policy",
+                    scope.issue_id,
+                    verification_sources=(verifier_name,),
+                    verification_freshness_seconds=3600,
+                )
+                observations = tuple(
+                    {
+                        "observation_id": source.observation_id,
+                        "target_name": scope.target_name,
+                        "dependency_version": coordinate.version,
+                        "dependency_revision": coordinate.revision,
+                        "public_text_digest": source.text_digest,
+                    }
+                    for source in sources
+                )
+                verification = {
+                    "verifier": verifier_name,
+                    "run_reference": result.run_reference,
+                    "verified_at": result.verified_at,
+                    "observation_ids": list(result.observation_ids),
+                    "public_text_digests": dict(
+                        zip(result.observation_ids, result.text_digests, strict=True)
+                    ),
+                    "target_name": scope.target_name,
+                    "dependency_version": coordinate.version,
+                    "dependency_revision": coordinate.revision,
+                    "expected": result.expected,
+                    "actual": result.actual,
+                    "verdict": result.verdict,
+                }
+                validation = validate_publication_verification(
+                    policy=policy,
+                    observations=observations,
+                    verification=verification,
+                )
+                if not validation.valid or result.verdict != "reproduced":
+                    _abandon_claim(connection, claim_id)
+                    raise PublicationError(validation.reason_code)
+                for source in sources:
+                    connection.execute(
+                        """
+                        INSERT INTO verification_records (
+                            verification_id, claim_id, observation_id,
+                            dependency_version, dependency_revision, verifier,
+                            run_reference, expected, actual, verified_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            str(uuid.uuid4()),
+                            claim_id,
+                            source.observation_id,
+                            coordinate.version,
+                            coordinate.revision,
+                            verifier_name,
+                            result.run_reference,
+                            result.expected,
+                            result.actual,
+                            result.verified_at,
+                        ),
+                    )
+            connection.execute(
+                "UPDATE investigation_claims SET status='completed', completed_at=? "
+                "WHERE claim_id=? AND owner_token=? AND status='claimed'",
+                (
+                    datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+                    claim_id,
+                    owner_token,
+                ),
+            )
+    finally:
+        connection.close()
+
+
+def investigate_novel_issue(
+    db_path: Path,
+    *,
+    issue_id: str,
+    verifier: TrustedVerifier,
+    reproduce: Callable[[InvestigationScope], Sequence[ReproductionResult]],
+) -> InvestigationResult:
+    """Run the trusted benign callback once for the committed winning claim."""
+    claim = claim_novel_investigation(db_path, issue_id=issue_id, verifier=verifier)
+    if claim.status != "claimed":
+        return claim
+    if claim.owner_token is None or claim.claim_id is None or claim.generation is None:
+        return InvestigationResult("held", "investigation_claim_invalid")
+    connection = open_intake_db(db_path)
+    try:
+        scope, _ = _load_investigation_scope(connection, issue_id)
+    finally:
+        connection.close()
+    try:
+        results = tuple(reproduce(scope))
+        record_publication_verification(
+            db_path,
+            claim_id=claim.claim_id,
+            owner_token=claim.owner_token,
+            generation=claim.generation,
+            results=results,
+        )
+    except PublicationError as error:
+        return InvestigationResult("held", error.code, claim.claim_id, claim.generation)
+    except Exception:
+        return InvestigationResult(
+            "held", "verification_callback_failed", claim.claim_id, claim.generation
+        )
+    return InvestigationResult(
+        "verified", "verification_recorded", claim.claim_id, claim.generation
+    )
+
+
+def select_publication_evidence(db_path: Path, *, issue_id: str) -> EvidenceSelection:
+    """Return only frozen, verified explicit public rows for a completed finding."""
+    connection = open_intake_db(db_path)
+    try:
+        claim = connection.execute(
+            """
+            SELECT claim_id, preflight_reference FROM investigation_claims
+            WHERE issue_id=? AND status='completed'
+            ORDER BY completed_at DESC LIMIT 1
+            """,
+            (issue_id,),
+        ).fetchone()
+        if claim is None:
+            return EvidenceSelection("held", "verification_required")
+        preflight = json.loads(str(claim[1]))
+        source_rows = preflight.get("sources")
+        if not isinstance(source_rows, list) or not source_rows:
+            return EvidenceSelection("held", "publishable_source_required")
+        records = {
+            str(row[0])
+            for row in connection.execute(
+                "SELECT observation_id FROM verification_records WHERE claim_id=?",
+                (claim[0],),
+            )
+        }
+        contents_by_coordinate: dict[tuple[str, str], set[str]] = {}
+        observation_ids: list[str] = []
+        digests: list[str] = []
+        for item in source_rows:
+            if not isinstance(item, dict):
+                return EvidenceSelection("held", "verification_sources_invalid")
+            observation_id = str(item.get("observation_id"))
+            if observation_id not in records:
+                return EvidenceSelection("held", "verification_sources_incomplete")
+            row = connection.execute(
+                """
+                SELECT p.text FROM publishable_texts AS p
+                JOIN observations AS o ON o.observation_id=p.observation_id
+                WHERE p.observation_id=? AND o.issue_id=?
+                """,
+                (observation_id, issue_id),
+            ).fetchone()
+            if row is None:
+                return EvidenceSelection("held", "publishable_source_missing")
+            text = str(row[0])
+            digest = hashlib.sha256(text.encode()).hexdigest()
+            if digest != item.get("digest"):
+                return EvidenceSelection("held", "publishable_text_changed")
+            coordinate = (str(item.get("version") or ""), str(item.get("revision") or ""))
+            contents_by_coordinate.setdefault(coordinate, set()).add(text)
+            observation_ids.append(observation_id)
+            digests.append(digest)
+        if any(len(values) != 1 for values in contents_by_coordinate.values()):
+            return EvidenceSelection("held", "conflicting_public_facts")
+        content = tuple(
+            next(iter(contents_by_coordinate[coordinate]))
+            for coordinate in sorted(contents_by_coordinate)
+        )
+        ordered = sorted(zip(observation_ids, digests, strict=True))
+        return EvidenceSelection(
+            "ready",
+            "verified_publication_evidence",
+            content,
+            tuple(item[0] for item in ordered),
+            tuple(item[1] for item in ordered),
+        )
+    finally:
+        connection.close()
 
 
 def _blocked(
