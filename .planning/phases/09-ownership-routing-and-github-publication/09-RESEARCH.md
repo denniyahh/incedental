@@ -56,18 +56,18 @@ Phase 10 owns scheduling, budgets and overnight execution. Phase 11 owns morning
 | OWN-03 | A third-party dependency stays local during the session and is published only overnight. | Make third-party classification an unconditional no-daytime-write branch with a zero-`gh` failing control. |
 | OWN-04 | Unknown ownership or ambiguous repository stays local; project/fork identity cannot imply ownership. | Require an explicit unique issue-to-repository mapping into an operator-controlled registry; no row or multiple destinations means defer. |
 | DUP-04 | Check rejection history and open/closed issues and PRs before investigation and immediately before creation; incomplete coverage defers. | Reuse Phase 08 policy evaluation, retain PR rows from the complete all-state repository inventory, and make search coverage a stored prerequisite invalidated before send. |
-| BAT-04 | Verify destination/evidence/rules, screen and authorize exact content, and reconcile uncertain effects before retry. | Store one digest-bound publication action and recovery marker in SQLite before network I/O; pending actions reconcile first and never automatically repost. |
+| BAT-04 | Verify destination/evidence/rules, screen and authorize exact content, and reconcile uncertain effects before retry. | Bind verified observation sources, policy and exact bytes in prepared SQLite intent. Commit a single dispatch claim before POST. After a possible send only reconcile. |
 </phase_requirements>
 
 ## Summary
 
 Phase 09 should add a small publication service beside the existing SQLite intake and decision layers, not reuse the legacy file-journal executor as the authoritative store. The current code already provides the difficult transport primitives: frozen `gh issue create` arguments and stdin body bytes, full paginated REST reads, exact operation markers, issue identity verification, marker reconciliation, and create verification. It also already provides transactional SQLite migration, applicable decision evaluation, strict CLI dispatch, and fail-closed PII scanning. [VERIFIED: src/incedental/github.py:160-180,201-241,278-296,357-379; src/incedental/intake_db.py:195-233,315-341,627-670; src/incedental/decisions.py:1122-1344; src/incedental/cli.py:92-135]
 
-The new work is the authority and orchestration boundary: an operator-owned repository policy, an explicit unique destination for the local issue, and an expiring task grant recorded by a trusted operator-side registrar and scoped to the local issue, canonical repository, and immediate remediation. The normal CLI looks up and verifies that durable grant; caller-supplied actor/reference text remains audit evidence and cannot create or replace authority. Issue/PR duplicate coverage and a SQLite publication-action row bind destination, exact screened payload, filing permission, verified grant provenance, duplicate evidence, operation marker, and remote result as separate inputs. The action row must be committed before `gh`; every pending row must be reconciled before any new post. This is the same proven state-machine shape as the legacy executor, but the v1.1 SQLite database—not a Markdown-adjacent sidecar—owns it. [VERIFIED: .planning/phases/09-ownership-routing-and-github-publication/09-CONTEXT.md:15-43,66-72; src/incedental/executor.py:431-479,740-785; src/incedental/journal.py:94-137]
+The new work is the authority and orchestration boundary: an operator-owned repository policy, an explicit unique destination for the local issue, and an expiring task grant recorded by a trusted operator-side registrar and scoped to the local issue, canonical repository, and immediate remediation. The normal CLI looks up and verifies that durable grant; caller-supplied actor/reference text remains audit evidence and cannot create or replace authority. Issue/PR duplicate coverage and a SQLite publication-action row bind destination, exact screened payload, filing permission, verified grant provenance, duplicate evidence, operation marker, and remote result as separate inputs. SQLite records provably unsent preparation separately from a committed dispatch claim. A restart may revalidate a prepared action. A committed claim only permits reconciliation on restart. This refines the existing recovery pattern for SQLite. [VERIFIED: .planning/phases/09-ownership-routing-and-github-publication/09-CONTEXT.md:15-43,66-72; src/incedental/executor.py:431-479,740-785; src/incedental/journal.py:94-137]
 
 For complete repository coverage, extend the existing all-state `repos/{repo}/issues?state=all&per_page=100` inventory so it preserves both issue and pull-request rows instead of filtering PRs. GitHub documents that issue endpoints return both types, distinguish PRs with the `pull_request` key, and accept `state=all`; `gh api --paginate --slurp` requests every page. Search API results may be useful as additional candidate evidence, but they must not be the completeness authority because official docs cap search at 1,000 results and may return `incomplete_results=true`. [VERIFIED: src/incedental/github.py:233-296] [CITED: https://docs.github.com/en/rest/issues/issues?apiVersion=latest] [CITED: https://cli.github.com/manual/gh_api] [CITED: https://docs.github.com/en/rest/search/search]
 
-**Primary recommendation:** add a v4 SQLite authority/action schema with operator policy plus scoped task-grant records, a profile-optional `ensure-issue ISSUE_ID` command, and one service flow that verifies the operator grant → resolves filing policy → evaluates current decision applicability → inventories issues/PRs → screens and binds the exact marked payload plus verified grant → commits intent → revalidates grant freshness → reconciles or creates once → atomically records the verified issue link → revalidates before returning immediate-remediation permission.
+**Primary recommendation:** use the schema 4 SQLite authority/action store and profile-optional `ensure-issue ISSUE_ID`. Verify policy and grant. Check unresolved dispatches and confirmed links first. For new work, evaluate live policy and complete duplicate coverage, select verified public evidence, validate current form and attribution, bind the screened marked payload, commit preparation, refresh inventory and atomically claim dispatch. Verify and adopt a single effect, then recheck the grant before allowing a fix.
 
 ## Architectural Responsibility Map
 
@@ -77,7 +77,7 @@ For complete repository coverage, extend the existing all-state `repos/{repo}/is
 | Repository ownership and action authority | Database / Storage | API / Backend | Operator-controlled policy and issue destination must be durable; an operator-side registrar separately records expiring task grants that the normal CLI verifies before remote work and before allowing remediation. Caller text is not an authority source. [VERIFIED: .planning/phases/09-ownership-routing-and-github-publication/09-CONTEXT.md:21-26,35-39] |
 | Decision applicability and suppression | API / Backend | Database / Storage | The existing pure evaluator folds immutable sourced history against supplied coordinates; publication consumes the result. [VERIFIED: src/incedental/decisions.py:1122-1344] |
 | Issue/PR discovery and remote identity verification | API / Backend (`gh` transport) | GitHub service boundary | Existing fixed-argv transport owns API calls and typed identity; orchestration consumes typed rows. [VERIFIED: src/incedental/github.py:201-296,357-379] |
-| Durable intent and retry reconciliation | Database / Storage | API / Backend | SQLite commits intent before network I/O; service reconciles marker/URL before any new write. [VERIFIED: src/incedental/intake_db.py:315-341; src/incedental/executor.py:431-479,740-785] |
+| Durable intent and retry reconciliation | Database / Storage | API / Backend | SQLite records preparation and the exclusive dispatch claim before POST. Retry of a claim reconciles by URL or marker only. [VERIFIED: src/incedental/intake_db.py:315-341; src/incedental/executor.py:431-479,740-785] |
 | Scheduling, budgets, overnight loop, morning review, migration | Out of Phase 09 | — | These are assigned to Phases 10, 11, and 12. [VERIFIED: .planning/phases/09-ownership-routing-and-github-publication/09-CONTEXT.md:81-85; .planning/ROADMAP.md:107-141] |
 
 ## Project Constraints (from user-provided AGENTS.md)
@@ -96,6 +96,8 @@ For complete repository coverage, extend the existing all-state `repos/{repo}/is
 DevFlow answer `18f7f9198afe1220` was recorded as an operator decision: **`operator_grant`**. The trusted operator-side registrar records an expiring grant scoped to the local issue, canonical repository, and immediate remediation. The CLI looks up and verifies the grant; caller text alone cannot authorize anything. The registrar is the trusted control plane and is not exposed as an ordinary caller grant-writer route. The supported threat model protects against forged/self-asserted CLI fields and stale or out-of-scope grants; it does not claim isolation from code executing with access to the operator control plane or its owned inputs.
 
 Repository-policy population is also resolved: use the already planned explicit operator policy-writer, with no live population during Phase 09 execution or acceptance.
+
+**Operational path (09-01, 09-02, 09-06).** The installed operator Python session uses `incedental.authority.register_task_grant`, `inspect_task_grant` and `revoke_task_grant` on the same private database as the ordinary CLI. The operator verifies the task independently and supplies scope, issuer, task reference and UTC lifetime. Inspection is read-only and revocation is append-only. Replay cannot extend or reactivate a grant. The executable README runbook uses production functions and the policy writer. Its acceptance test runs in the installed wheel with disposable records. The ordinary CLI cannot administer grants.
 
 ## Recommended [auto] Decisions for the Planner
 
@@ -132,7 +134,7 @@ The current GitHub `Issue` model has the exact fields `repo`, `number`, `state`,
 
 The exact current recovery marker is `<!-- incedental-op:{operation_id} -->`; `has_operation_marker()` accepts it only when the body contains one marker and the exact marker is a standalone normalized line. Reuse this format. [VERIFIED: src/incedental/execution_plan.py:104-113]
 
-The legacy executor already demonstrates the required ordering: append a pending checkpoint, save the operation with a null URL, create, save the verified effect URL, then finish the local checkpoint. On resume it calls `reconcile_create()` first; missing or ambiguous markers raise instead of reposting. Phase 09 should reproduce this ordering in one SQLite writer service. [VERIFIED: src/incedental/executor.py:431-479,740-785; src/incedental/github.py:363-379]
+The legacy executor already demonstrates the required ordering: append a pending checkpoint, save the operation with a null URL, create, save the verified effect URL, then finish the local checkpoint. On resume it calls `reconcile_create()` first; missing or ambiguous markers raise instead of reposting. Retain marker verification and add an explicit dispatch claim so a crash after preparation can resume without guessing from a null URL. [VERIFIED: src/incedental/executor.py:431-479,740-785; src/incedental/github.py:363-379]
 
 Phase 08's evaluator returns distinct current states including no history, reassessment, conflict, guidance, suppression, awaiting material evidence, and fixed evidence. Publication must consume this current result for the coordinates represented by the pending issue; it must not infer rejection from closure or blindly reuse a historical receipt snapshot. [VERIFIED: src/incedental/decisions.py:1122-1344; .planning/phases/08-agent-lookup-and-upstream-decision-history/08-LEARNINGS.md:27-41,61-67]
 
@@ -188,6 +190,12 @@ load one local issue + occurrences + explicit destination
         |         -> queue/defer, structured reason, ZERO remote calls
         |
         v
+after current grant checks, resolve existing action for the canonical issue
+        +--> confirmed -> verify linked issue and attribution before reuse
+        +--> dispatching / pending_reconciliation -> URL or marker recovery ONLY
+        +--> prepared -> keep original ID and revalidate all inputs
+        |
+        v
 evaluate current Phase 08 decision policy for represented coordinates
         |
         +--> suppress / await evidence / conflict / unresolved fix coverage
@@ -202,33 +210,37 @@ complete all-state GitHub inventory (issues + PRs)
         +--> incomplete/ambiguous -> persist pending match + defer
         |
         v
-render exact publishable issue body including recovery marker
+claim one investigation per canonical issue and material generation
+        -> committed owner runs verifier once -> scoped conditional completion
+        -> verify selected public observation rows, reproduction, rules and attribution
+        -> render exact public report and standalone marker
         -> freeze argv/body -> screen exact subjects -> compute binding digest
-        -> commit SQLite action intent + actor/rule + search generation
+        -> commit or revalidate prepared intent (provably unsent)
         |
         v
 FINAL duplicate refresh
         +--> changed coverage/policy/payload -> invalidate and defer/revalidate
         |
         v
-reconcile pending marker/URL BEFORE write
-        +--> unique verified issue -> adopt once, link, return reused/reconciled
-        +--> missing/ambiguous/unverifiable -> remain pending, NEVER repost
-        +--> proved no prior effect -> create once -> verify marker/identity
-                                      -> atomically link + complete action
+commit one conditional prepared -> dispatching claim with final search binding
+        +--> winner only -> send once -> verify effect -> atomic link + confirmed
+        +--> loser or restart after claim -> verify recorded URL or unique marker
+             +--> one verified identity -> adopt atomically and confirm
+             +--> zero, ambiguous or unverified -> pending_reconciliation, never repost
 ```
 
 ### Recommended Project Structure
 
 ```text
 src/incedental/
-├── authority.py          # strict target-policy input and repository routing
+├── authority.py          # policy, installed registrar, verification validation and routing
 ├── publication.py        # pure eligibility + durable action state machine
 ├── intake_db.py          # v4 migration and schema capability validation
 ├── github.py             # typed issue/PR inventory and existing create/reconcile
 ├── decisions.py          # existing current applicability evaluator
 ├── pii.py                # existing exact outbound screening
 └── cli.py                # ensure-issue and policy-recording routes
+README.md                 # executable installed operator and verifier workflow
 skills/incident-triage/
 └── SKILL.md              # issue-before-fix handoff and safe deferred outcomes
 tests/
@@ -267,13 +279,23 @@ Add a tagged repository item model that validates number, URL, state, title, bod
 
 Candidate matching should be broad and deterministic over stored technical evidence plus remote title/body, preserve every plausible issue/PR match, and treat an unparseable page, conflicting duplicate row, transport failure, or unresolved candidate as incomplete coverage. A PR alone cannot satisfy the qualifying-issue response. [VERIFIED: .planning/phases/09-ownership-routing-and-github-publication/09-CONTEXT.md:28-33]
 
-### Pattern 4: Bind the Exact Screened Payload and Authority
+### Pattern 4: Verify Evidence and Bind the Exact Screened Payload
+
+The installed trusted process passes a callable to `investigate_novel_issue`. It checks current authority, rejection history and complete issue/PR coverage before expensive work. Only a novel preflight permits an atomic SQLite claim unique per canonical issue and material generation. Compute the generation from technical scope, destination, relevant rules, decisions and distinct public evidence. Repeated reads and private-only recurrences at known coordinates preserve it. Persist the owner token, selected sources and preflight. Only the committed winner invokes the verifier outside the transaction. Contenders reuse the finding or hold. Never restart an interrupted owner automatically.
+
+The owner returns dated reproduction results for each coordinate, with verifier, immutable run reference, expected and actual outcomes and selected observation IDs. Internal `record_publication_verification` rechecks owner, generation, scope, eligibility and sources before atomically storing all validated results and completing the claim. Stale or unclaimed results cannot qualify. Verification supplies facts without a second filing approval.
+
+Join each selected observation to its canonical issue and `publishable_texts` row. Verify current digests, scope, freshness and agreement. Coalesce identical verified public content per coordinate in stable coordinate and observation-ID order. Hold missing, conflicting, stale or unverifiable selections. Only selected public text supplies the report title, affected coordinate, reproducible steps, expected and actual behavior and target-specific answers. A clean PII scan never authorizes use of private diagnostics. Bind all source IDs, content digests, verifier provenance, rule revisions and rendered template digest locally.
+
+Check the repository-bound contribution rules, required attribution, field mappings, choices and label permissions. Use `render_template` on the matching pinned profile when a form is required. Reject fallback or changed forms. Use a standard layout only under explicit no-template policy. Verify required attribution again on the returned or reused issue before allowing edits.
 
 Build the body with the operation marker first, then call existing `prepare_create()` to freeze exact argv/body and scan its `subjects`. Persist a deterministic digest over destination plus the exact prepared argv/body and labels, together with the repository-policy revision, authorizing actor/rule/reference, duplicate-search evidence generation, and operation ID. Any change invalidates the action and requires fresh search/screen/authorization. SHA-256 is a drift detector here, not proof of operator identity. [VERIFIED: src/incedental/github.py:160-180; src/incedental/execution_plan.py:97-113; .planning/phases/09-ownership-routing-and-github-publication/09-CONTEXT.md:23-26,35-39]
 
-### Pattern 5: SQLite Intent Before Network, Reconciliation Before Retry
+### Pattern 5: Commit Preparation and Dispatch Separately
 
-Within one immediate transaction, insert or validate the action row, its exact binding, and a pending effect with null URL; commit before `gh`. On every invocation, a pending row enters reconciliation first. If a stored URL exists, verify repository, number, non-PR issue type, and marker. Otherwise scan the expected repository for exactly one marker. One verified match is atomically adopted and linked; zero, multiple, or unverifiable matches remain pending. Only a state that proves no prior remote effect may proceed to creation. [VERIFIED: src/incedental/github.py:278-296,357-379; src/incedental/intake_db.py:315-341; src/incedental/executor.py:431-479,740-785]
+A short transaction commits `prepared` (exact unsent bytes, binding, search evidence, operation ID, no claim). A unique active create per canonical issue prevents a fresh ID or changed destination from racing an unresolved action. Revalidate prepared inputs and refresh complete duplicate coverage outside the lock. The final transaction checks the version, binding, grant, policy and absence of a link and conditionally advances the same prepared row to `dispatching` with the final search generation. Only the one invocation that changed a row and successfully committed may send immediately. Keep network I/O outside SQLite transactions.
+
+A crash before claim commit leaves no claim. A committed `dispatching` row means a send is possible even if the sender died before spawning gh. Race losers and restarts treat this and `pending_reconciliation` as read-only remote recovery paths after current grant verification. Verify the recorded URL or unique exact marker in the original repository. Atomically link and mark `confirmed` on verified non-PR identity. Never downgrade a confirmed action. Zero, multiple, incomplete or unverifiable matches retain `pending_reconciliation` and a safe next action. Elapsed time, an absent URL or a replacement grant never allows another send. See 09-05 and the existing URL/marker and transaction primitives in `src/incedental/github.py` and `src/incedental/intake_db.py`.
 
 The GitHub create endpoint documents `201 Created` plus failure statuses, but the consulted official documentation does not establish a retry-idempotency key for this workflow. Do not infer one; the marker reconciliation is the safety mechanism. [CITED: https://docs.github.com/en/rest/issues/issues?apiVersion=latest]
 
@@ -399,7 +421,7 @@ def reconcile_create(repo: str, operation_id: str, url: str | None) -> Issue:
 ```
 <!-- DATA_C3W8J1T6_END -->
 
-SQLite orchestration should call this behavior for pending actions before any create. The exact error values quoted above are existing source values, not proposed vocabulary. [VERIFIED: src/incedental/github.py:363-373]
+Use this reconciliation behavior for dispatching or pending_reconciliation on restart. A prepared intent has no dispatch claim and takes the revalidation path. [VERIFIED: src/incedental/github.py:363-373]
 
 ## State of the Art
 
@@ -472,12 +494,12 @@ The full-suite/static command forms are the established Phase 08 validation comm
 
 | Req ID | Behavior | Test Type | Automated Command | File Exists? |
 |---|---|---|---|---|
-| OWN-01 | Authorized personal fix reuses or creates one attributed qualifying issue and persists the link before returning | integration + CLI | `pytest -q tests/test_publication.py tests/test_publication_cli.py -k immediate` | ❌ Wave 0 |
-| OWN-02 | Personal target without immediate task authority queues with zero `gh` | unit + control | `pytest -q tests/test_authority.py -k personal_queued` | ❌ Wave 0 |
-| OWN-03 | Third-party target produces no daytime remote action | unit + installed guard | `pytest -q tests/test_authority.py tests/test_intake_acceptance.py -k third_party` | ❌ / extend existing |
+| OWN-01 | Installed operator grant lifecycle and qualifying issue | integration + CLI | `timeout 300s .venv/bin/python -m pytest -q tests/test_intake_acceptance.py` plus 09-06 named report gate | extend existing |
+| OWN-02 | Personal target without immediate fix queues with zero gh calls | unit + control | `timeout 90s .venv/bin/python -m pytest -q tests/test_authority.py` | ❌ Wave 0 |
+| OWN-03 | Third-party target produces no daytime remote action | unit + installed guard | `timeout 300s .venv/bin/python -m pytest -q tests/test_authority.py tests/test_intake_acceptance.py` | ❌ / extend existing |
 | OWN-04 | Unknown/ambiguous destination stays local; reporting project/fork cannot elevate | property + unit | `pytest -q tests/test_authority.py tests/test_publication_properties.py -k routing` | ❌ Wave 0 |
 | DUP-04 | Open/closed issues and PRs plus current decision history are checked; incomplete/final duplicate blocks create | transport + integration | `pytest -q tests/test_publication.py tests/test_execute_remote.py -k 'duplicate or pull_request or incomplete'` | ❌ / extend existing |
-| BAT-04 | Exact payload/actor/rule binding and crash recovery yield at most one post | property + fault integration | `pytest -q tests/test_publication.py tests/test_publication_properties.py -k 'binding or retry or interruption'` | ❌ Wave 0 |
+| BAT-04 | Verified public content and rule binding, dispatch claims and recovery | property + fault integration | `timeout 90s .venv/bin/python -m pytest -q tests/test_publication.py` plus the pinned property command | ❌ Wave 0 |
 
 ### Required Failing Controls
 
@@ -491,7 +513,10 @@ The full-suite/static command forms are the established Phase 08 validation comm
 8. **Post-success interruption:** fake `gh` records the issue then exits/raises before local URL save. Restart must find the unique marker, return the original number/URL, persist one link, and leave fake create count exactly 1.
 9. **Ambiguous/missing reconciliation:** zero or two marker matches after uncertain write keep the action pending and create count unchanged. Do not “prove no effect” from a failed lookup.
 10. **Final-check race:** add a duplicate after initial search but before send. Final refresh must stop creation and retain the match.
-11. **Installed normal route:** build/install the wheel, provision only disposable policy/grant rows through the test registrar seam, call the public console command, prove `gh` is allowed only for a currently valid scoped grant plus independent permissions, and confirm missing/forged/expired/mismatched/revoked grants and the offline `log` route make no remote call.
+11. **Installed normal route:** build the wheel and run the production README grant lifecycle in its interpreter, then call the console with unchanged inputs before and after revocation. Reject grant-writer attempts. Run the complete installed acceptance module and require all seven named tests from 09-06 to pass in its JUnit report. A missing or skipped required case must fail validation.
+12. **Evidence and disclosure:** independently remove a verified source, selected public row, required field or attribution. Each blocks creation. PII-clean private canaries must never reach authorized bytes, transport or output.
+13. **Claim boundary:** crash before and after claim commit. The former can resume after fresh checks, the latter cannot send on retry even with zero marker matches. Race two real connections on the same file and require one dispatch claim, one create and one confirmed link.
+14. **Investigation ordering:** count verifier starts. Rejection, matches and incomplete inventory give zero. Concurrent recurrences and later private-only repeats share one start. Wrong owners and stale results cannot complete the claim.
 
 ### Required Property Tests
 
@@ -499,7 +524,8 @@ Create `tests/test_publication_properties.py` so the existing `property-tests` j
 
 - **Routing/grant invariant:** for generated reporting-project/fork identities and caller audit text, the result depends only on explicit destination, registry policy, independent permissions, and a currently valid registrar grant scoped to issue/repository/immediate-remediation; expiry, revocation, or scope mismatch always blocks.
 - **Binding invariant:** any generated one-field mutation of material action input, filing authority, or verified grant provenance/scope/freshness changes the binding or makes stored authorization invalid.
-- **Retry invariant:** for generated crash points and retry counts, one operation ID produces at most one remote create and at most one verified issue link; ambiguous evidence never advances.
+- **Retry invariant:** for generated crash points, retries and competing operation IDs, one canonical issue produces at most one remote create and one verified link. Only unsent preparation can resume dispatch.
+- **Disclosure invariant:** vary private observation fields and row order while public evidence is fixed. No private text becomes public and missing verification cannot authorize creation.
 - **Inventory invariant:** generated page partitions/order/duplicate identical sightings produce the same typed issue/PR set; conflicting duplicate identities fail closed.
 - **Policy invariant:** generated uncovered coordinates cannot inherit suppression merely because a decision is active for another coordinate set.
 
@@ -540,7 +566,7 @@ Create `tests/test_publication_properties.py` so the existing `property-tests` j
 | Caller changes payload after authorization | Tampering | Exact prepared-payload digest plus policy/actor/search generation; revalidate on change. |
 | Authorizer cannot be reconstructed | Repudiation | Store actor/rule/reference as audit data plus the independently verified grant ID, issuer provenance, scope, validity/revocation generation, policy revision, payload digest, time, and issue/action IDs. |
 | Private diagnostic reaches GitHub/error output | Information disclosure | Separate publishable text, exact subject screening, planted-marker controls. |
-| Timeout causes duplicate issue | Tampering / Repudiation | SQLite intent before POST; unique marker reconciliation; no blind retry. |
+| Timeout causes duplicate issue | Tampering / Repudiation | Require a committed single-winner claim before POST. Recover possible sends only by verified identity. |
 | Huge or incomplete remote inventory | Denial of service | Bounded subprocess timeout, paginated typed parsing, incomplete outcome defers; Phase 10 owns budgets. |
 | PR mistaken for qualifying issue | Spoofing | Explicit item kind and issue-only qualification; PR evidence remains pending/coverage metadata. |
 | Search/API response injects instructions | Spoofing / Elevation | Treat all remote text as data only; deterministic matching and rendering; never execute content. |

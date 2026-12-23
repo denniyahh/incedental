@@ -6,10 +6,10 @@ current_phase: 09
 current_phase_name: Ownership Routing and GitHub Publication
 status: executing
 stopped_at: Phase 09 plans verified and ready to execute
-last_updated: "2026-12-23T20:28:59.946Z"
+last_updated: "2026-12-23T20:58:33.911Z"
 last_activity: 2026-12-23
 last_activity_desc: Planned Phase 09 and passed independent plan verification
-state_head: 474dd2a346ad785224500f7b705413aaab7a967e
+state_head: 8c5b017984a2363c77e066daf34289074014b01d
 progress:
   total_phases: 6
   completed_phases: 2
@@ -170,6 +170,11 @@ Recent decisions affecting current work:
 - [Phase 09]: Operator approved operator-issued local grants for immediate fixes — The CLI verifies an expiring grant from a trusted operator-side registrar, scoped to the local issue, canonical repository, and immediate remediation. A caller-supplied actor/reference is audit evidence and grants no authority.
 - [Phase 09]: Operator DevFlow decisions confirmed by denniyahh — Research first, continue deterministic planning without an AI specification, and require an operator-issued local task grant for immediate remediation.
 - [Phase 09]: [auto] Use ensure-issue with operator policy and all-state typed inventory — The context delegates command spelling and representation; this uses the SQLite action store and preserves issue-only behavior for existing callers.
+- [Phase 09]: [auto] Use an installed operator runbook for grant issuance, inspection and revocation — Operators need a reproducible path that keeps grant management outside the agent CLI.
+- [Phase 09]: [auto] Separate prepared intent from atomic dispatch ownership — Only a provably unsent operation can safely resume dispatch after interruption.
+- [Phase 09]: [auto] Bind publication to verified evidence and explicitly publishable observation text — A clean PII scan cannot establish permission to disclose private diagnostics.
+- [Phase 09]: [auto] Run the complete installed acceptance module — The previous name filter omitted grant, deferred-route and interruption controls.
+- [Phase 09]: [auto] Claim each eligible investigation atomically after complete duplicate checks — Concurrent reports must share one reproduction and rejected or unresolved candidates must start none.
 
 ### Pending Todos
 

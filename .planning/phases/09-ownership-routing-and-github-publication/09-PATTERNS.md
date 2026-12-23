@@ -116,7 +116,7 @@ post = github.prepare_create(repo, title, body, labels)
 _scan_outbound(profile, plan.log_path, post.subjects, index)
 ```
 
-Why it fits: this is the same uncertain-effect state machine. Phase 09 must additionally bind repository-policy revision/filing permission and the actual verified registrar grant as distinct inputs, plus caller audit evidence, final duplicate-search generation, exact prepared argv/body, and marker before inserting the pending SQLite action.
+Reuse URL and marker verification from this example. Phase 09 stores an unsent `prepared` action in SQLite with screened bytes, policy, verified grant, public source IDs, verification provenance and caller audit fields. After the final complete inventory, bind that generation and claim `dispatching` in a committed conditional update. Only its winner sends. On retry, recover `dispatching` and `pending_reconciliation` by URL or exact marker and atomically confirm the effect and link. Never take a null URL as evidence that the action was unsent.
 
 ---
 
@@ -151,7 +151,7 @@ if version == 2:
     connection.execute("PRAGMA user_version = 3")
 ```
 
-Why it fits: add v4 tables/statements and capability checks using the same ordered migration seam. Keep receipt schema `SCHEMA_VERSION = 1`; only advance `DATABASE_SCHEMA_VERSION`. Store policy, explicit issue destination, duplicate evidence/generation, exact action binding, pending/verified effect, and issue link under foreign keys and uniqueness constraints.
+Why it fits: add v4 tables/statements and capability checks using the same ordered migration seam. Keep receipt schema `SCHEMA_VERSION = 1`; only advance `DATABASE_SCHEMA_VERSION`. Store policy, explicit issue destination, duplicate evidence/generation, exact action binding, prepared intent, single dispatch claim, pending reconciliation or confirmed effect, and issue link under foreign keys and uniqueness constraints.
 
 ---
 
@@ -283,7 +283,7 @@ assert _calls(fake_gh) == []
 
 **Ambiguous evidence never reposts** (`tests/test_execute_remote.py:960-1005`): assert zero/multiple/incomplete marker evidence remains a reconcile error and `len(_posts(fake_gh)) == 1` across retries.
 
-Why it fits: reuse the fake `gh` fixture and causal injected faults. Add duplicate inventory (open/closed issue, open/merged PR, page partition), final-search race, policy drift, payload drift, and atomic link-adoption cases.
+Why it fits: reuse the fake `gh` fixture and causal injected faults. Add duplicate inventory (open/closed issue, open/merged PR, page partition), final-search race, policy drift, payload drift, and atomic link-adoption cases. Crash before and after dispatch commit. Resume only unsent preparation. Use real competing connections on the same file and assert one successful claim and one remote create across operation IDs.
 
 ---
 
@@ -372,7 +372,7 @@ Add v3→v4 success and every-statement rollback coverage, plus uniqueness/forei
 
 **Forbidden-effects control** (`tests/test_intake_acceptance.py:61-92`): network calls and child processes are blocked unless the executable is explicitly allowed.
 
-For Phase 09, provision disposable records through the operator policy-writer and trusted registrar test seam, then allow only the fake `gh` executable for the personal/immediate case with a current correctly scoped grant. Run the same installed command with forged/self-asserted, missing, expired, mismatched, revoked grants plus personal/no-immediate, third-party, unknown, and ambiguous authority and assert zero fake-`gh` calls. Perform no live population. Also rerun `log` under the original offline guard to prove D-01 did not regress.
+For Phase 09, run the executable operator steps in README.md from the installed wheel on a private disposable database. Use its policy writer and production Python functions `register_task_grant`, `inspect_task_grant` and `revoke_task_grant`. Have the trusted process pass a callback to `investigate_novel_issue`. Count zero starts for blocked cases and one for concurrent eligible recurrences. No direct authority inserts or agent grant writer. Compare the same request before issuance, during validity and after revocation. Only eligible requests may call fake gh. Invalid grants, deferred and queued targets make zero calls. Exercise offline log under its original guard. Run the full acceptance module and require all seven 09-06 scenarios to pass in the fresh JUnit report. Perform no live population.
 
 ## Shared Patterns
 
@@ -386,7 +386,7 @@ Use authenticated `gh` with prompting, paging, extensions, and update notices di
 
 **Sources:** `src/incedental/github.py:160-180`; `src/incedental/executor.py:307-343`
 
-Construct the recovery marker first, freeze the exact argv/body with `prepare_create()`, screen every returned `ScanSubject`, and only then compute/store the binding. A change to destination, title, body, labels, marker, filing-policy revision, verified grant ID/provenance/scope/validity/revocation generation, caller audit evidence, or duplicate-search generation invalidates authorization. Recheck grant freshness before remote work and before returning permission to remediate.
+Select only the explicitly verified observation IDs and their `publishable_texts` rows. Require current reproduction evidence for each coordinate, the target's required template answers and attribution. Never substitute private text even when PII-clean. Bind source identities, public text hashes, verification provenance, policy revision and template digest to the exact report. Construct the recovery marker first, freeze the exact argv/body with `prepare_create()`, screen every returned `ScanSubject`, and only then compute/store the binding. A change to destination, title, body, labels, marker, filing-policy revision, verified grant ID/provenance/scope/validity/revocation generation, caller audit evidence, or duplicate-search generation invalidates authorization. Recheck grant freshness before remote work and before returning permission to remediate.
 
 ### Error handling
 
@@ -398,13 +398,15 @@ Exceptions cross module boundaries with fixed reason/code and optional fixed fie
 
 **Source:** `src/incedental/intake_db.py:315-341`
 
-Use `BEGIN IMMEDIATE`, bounded busy handling, rollback on every failure, and a small commit boundary. Commit action intent before network I/O; atomically adopt the verified remote identity and issue link afterward.
+Use short `BEGIN IMMEDIATE` transactions, bounded busy handling and rollback on failure. Commit `prepared` before the final refresh, then atomically claim `dispatching` immediately before POST. Keep remote work outside transactions. A restart can revalidate unsent preparation, but a committed claim requires reconciliation even on zero marker matches. Persist `confirmed` with the effect and link atomically.
 
 ### Duplicate and decision evidence
 
 **Sources:** `src/incedental/github.py:233-296`; `src/incedental/decisions.py:1122-1344`
 
 Treat the paginated all-state repository inventory as completeness evidence. Preserve issues and PRs as typed candidates. Fold current decision history against every represented version/revision; closure alone is never rejection, and a PR alone never satisfies issue-before-fix.
+
+Before expensive investigation require current decision clearance and complete novel inventory. Commit a unique SQLite claim per canonical issue and material generation before invoking the verifier. Run it outside the transaction. Check durable owner, current scope and source bindings on completion. Reuse findings for private-only recurrences and hold an interrupted owner without restarting it.
 
 ### Tests and causal controls
 
