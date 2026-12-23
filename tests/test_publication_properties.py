@@ -8,6 +8,7 @@ from hypothesis import strategies as st
 
 from incedental.authority import record_repository_policy, resolve_authority
 from incedental.intake_db import initialize_schema, open_intake_db, write_transaction
+from incedental.publication import DuplicateCandidate, fold_duplicate_coverage
 
 ISSUE_ID = "property-issue"
 REPOSITORY = "example/project"
@@ -142,3 +143,24 @@ def test_routing_depends_only_on_explicit_authority_properties(
         connection = open_intake_db(db)
         assert connection.execute("SELECT COUNT(*) FROM publication_actions").fetchone() == (0,)
         connection.close()
+
+
+@settings(max_examples=30, deadline=None)
+@given(numbers=st.lists(st.integers(min_value=1, max_value=10000), unique=True, max_size=20))
+def test_duplicate_coverage_is_order_and_repeat_invariant(numbers: list[int]) -> None:
+    candidates = tuple(
+        DuplicateCandidate(
+            "issue" if number % 2 else "pull_request",
+            number,
+            "open",
+            f"Candidate {number}",
+            f"https://github.com/example/project/{'issues' if number % 2 else 'pull'}/{number}",
+        )
+        for number in numbers
+    )
+
+    forward = fold_duplicate_coverage(candidates)
+    reordered = fold_duplicate_coverage(tuple(reversed(candidates)) + candidates)
+
+    assert forward == reordered
+    assert [candidate.number for candidate in forward.candidates] == sorted(numbers)

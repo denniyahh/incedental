@@ -33,6 +33,8 @@ _GH_ENV = {
     "GH_PAGER": "cat",
 }
 _ISSUE_URL = re.compile(r"https://github\.com/([^/]+/[^/]+)/issues/([1-9][0-9]{0,18})")
+_PULL_URL = re.compile(r"https://github\.com/([^/]+/[^/]+)/pull/([1-9][0-9]{0,18})")
+_GITHUB_TIMESTAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 _MIRROR_REFERENCE = re.compile(
     r"(?<![\w./%+-])(?ai:https://github\.com/([a-z0-9-]+/[a-z0-9_.-]+)/issues/"
     r"|([a-z0-9-]+/[a-z0-9_.-]+)#)([1-9][0-9]{0,18})(?![\w/%?#-]|\.[\w.])"
@@ -68,6 +70,43 @@ class Issue:
 
 
 @dataclass(frozen=True, slots=True)
+class RepositoryItem:
+    """One validated issue-or-pull row from complete repository inventory."""
+
+    repo: str
+    number: int
+    kind: str
+    state: str
+    title: str
+    body: str
+
+    @property
+    def url(self) -> str:
+        segment = "issues" if self.kind == "issue" else "pull"
+        return f"https://github.com/{self.repo}/{segment}/{self.number}"
+
+
+@dataclass(frozen=True, slots=True)
+class PullRequestEvidence:
+    """Validated pull detail used only for a plausible duplicate candidate."""
+
+    repo: str
+    number: int
+    state: str
+    title: str
+    body: str
+    merged_at: str | None
+
+    @property
+    def kind(self) -> str:
+        return "pull_request"
+
+    @property
+    def url(self) -> str:
+        return f"https://github.com/{self.repo}/pull/{self.number}"
+
+
+@dataclass(frozen=True, slots=True)
 class Comment:
     issue: Issue
     id: int
@@ -93,6 +132,13 @@ def issue_url(repo: str, number: int) -> str:
 def issue_number(url: str, repo: str) -> int:
     """Accept only a canonical GitHub issue URL scoped to the expected repo."""
     match = _ISSUE_URL.fullmatch(url)
+    if match is None or match[1].casefold() != repo.casefold() or int(match[2]) > MAX_ISSUE_NUMBER:
+        raise GitHubError("unexpected_issue_identity")
+    return int(match[2])
+
+
+def _pull_number(url: str, repo: str) -> int:
+    match = _PULL_URL.fullmatch(url)
     if match is None or match[1].casefold() != repo.casefold() or int(match[2]) > MAX_ISSUE_NUMBER:
         raise GitHubError("unexpected_issue_identity")
     return int(match[2])
@@ -241,7 +287,7 @@ def _read(endpoint: str, *, pages: bool = False) -> object:
         raise GitHubError("gh_invalid_response") from None
 
 
-def _parse_issue(value: object, repo: str) -> Issue | None:
+def _parse_repository_item(value: object, repo: str) -> RepositoryItem:
     if not isinstance(value, dict):
         raise GitHubError("gh_invalid_issue")
     number, url, state, title, body = (
@@ -257,13 +303,20 @@ def _parse_issue(value: object, repo: str) -> Issue | None:
         or (body is not None and not isinstance(body, str))
     ):
         raise GitHubError("gh_invalid_issue")
-    if "pull_request" in value:
-        if not isinstance(value["pull_request"], dict):
-            raise GitHubError("gh_invalid_issue")
-        return None
-    if issue_number(url, repo) != number:
+    kind = "pull_request" if "pull_request" in value else "issue"
+    if kind == "pull_request" and not isinstance(value["pull_request"], dict):
+        raise GitHubError("gh_invalid_issue")
+    identity = issue_number(url, repo) if kind == "issue" else _pull_number(url, repo)
+    if identity != number:
         raise GitHubError("unexpected_issue_identity")
-    return Issue(repo, number, state, title, body or "")
+    return RepositoryItem(repo, number, kind, state, title, body or "")
+
+
+def _parse_issue(value: object, repo: str) -> Issue | None:
+    item = _parse_repository_item(value, repo)
+    if item.kind == "pull_request":
+        return None
+    return Issue(item.repo, item.number, item.state, item.title, item.body)
 
 
 def _records(value: object) -> Iterable[object]:
@@ -283,17 +336,59 @@ def read_issue(repo: str, number: int) -> Issue:
     return issue
 
 
-def list_issues(repo: str) -> tuple[Issue, ...]:
-    """Read and validate all issue pages, deduplicating identical sightings."""
-    items: dict[int, Issue] = {}
+def read_pull_request(repo: str, number: int) -> PullRequestEvidence:
+    """Read and validate one candidate pull's canonical identity and merge state."""
+    value = _read(f"repos/{repo}/pulls/{number}")
+    if not isinstance(value, dict):
+        raise GitHubError("gh_invalid_issue")
+    identifier, url, state, title, body, merged_at = (
+        value.get(field) for field in ("number", "html_url", "state", "title", "body", "merged_at")
+    )
+    if (
+        "body" not in value
+        or "merged_at" not in value
+        or type(identifier) is not int
+        or identifier <= 0
+        or not isinstance(url, str)
+        or state not in ("open", "closed")
+        or not isinstance(title, str)
+        or (body is not None and not isinstance(body, str))
+        or (merged_at is not None and not isinstance(merged_at, str))
+        or (isinstance(merged_at, str) and _GITHUB_TIMESTAMP.fullmatch(merged_at) is None)
+        or (merged_at is not None and state != "closed")
+        or _pull_number(url, repo) != identifier
+        or identifier != number
+    ):
+        raise GitHubError("gh_invalid_issue")
+    return PullRequestEvidence(
+        repo,
+        identifier,
+        "merged" if merged_at is not None else state,
+        title,
+        body or "",
+        merged_at,
+    )
+
+
+def list_repository_items(repo: str) -> tuple[RepositoryItem, ...]:
+    """Return a complete deterministic all-state issue and pull inventory."""
+    items: dict[int, RepositoryItem] = {}
     records = _records(_read(f"repos/{repo}/issues?state=all&per_page=100", pages=True))
     for record in records:
-        issue = _parse_issue(record, repo)
-        if issue is not None:
-            prior = items.setdefault(issue.number, issue)
-            if prior != issue:
-                raise GitHubError("gh_conflicting_listing")
-    return tuple(items.values())
+        item = _parse_repository_item(record, repo)
+        prior = items.setdefault(item.number, item)
+        if prior != item:
+            raise GitHubError("gh_conflicting_listing")
+    return tuple(sorted(items.values(), key=lambda item: (item.number, item.kind)))
+
+
+def list_issues(repo: str) -> tuple[Issue, ...]:
+    """Compatibility wrapper retaining only issues from typed inventory."""
+    return tuple(
+        Issue(item.repo, item.number, item.state, item.title, item.body)
+        for item in list_repository_items(repo)
+        if item.kind == "issue"
+    )
 
 
 def list_labels(repo: str) -> frozenset[str]:
