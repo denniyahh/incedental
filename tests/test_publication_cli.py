@@ -41,6 +41,7 @@ def _private_db(tmp_path: Path) -> Path:
 def _seed_issue(db: Path, *, link: bool = True) -> None:
     connection = intake_db.open_intake_db(db)
     with intake_db.write_transaction(connection):
+        intake_db.initialize_schema(connection)
         connection.execute(
             """
             INSERT INTO issues (
@@ -88,7 +89,14 @@ def _record_policy(authority: ModuleType, db: Path, *, destination: str = REPOSI
     )
 
 
-def _grant(authority: ModuleType, db: Path, *, task_ref: str = "task-09-01") -> object:
+def _grant(
+    authority: ModuleType,
+    db: Path,
+    *,
+    task_ref: str = "task-09-01",
+    issued_at: str | None = None,
+    expires_at: str | None = None,
+) -> object:
     now = datetime.now(UTC)
     return authority.register_task_grant(
         db,
@@ -97,8 +105,8 @@ def _grant(authority: ModuleType, db: Path, *, task_ref: str = "task-09-01") -> 
         action="immediate_remediation",
         issuer="operator:pytest",
         task_ref=task_ref,
-        issued_at=(now - timedelta(minutes=1)).isoformat(),
-        expires_at=(now + timedelta(hours=1)).isoformat(),
+        issued_at=issued_at or (now - timedelta(minutes=1)).isoformat(),
+        expires_at=expires_at or (now + timedelta(hours=1)).isoformat(),
     )
 
 
@@ -205,7 +213,7 @@ def test_registrar_lifecycle_controls_the_same_cli_request(
 
     assert _run_ensure(None, capsys, db)["reason_code"] == "task_grant_required"
     grant = _grant(authority, db)
-    replay = _grant(authority, db)
+    replay = _grant(authority, db, issued_at=grant.issued_at, expires_at=grant.expires_at)
     inspected = authority.inspect_task_grant(db, grant_id=grant.grant_id)
     assert replay.grant_id == grant.grant_id
     assert inspected.status == "active"
@@ -287,6 +295,7 @@ def test_policy_and_destination_are_required_not_inferred(
     authority, publication = _modules()
     db = _private_db(tmp_path)
     _seed_issue(db)
+    _record_policy(authority, db)
     grant = _grant(authority, db)
     calls: list[tuple[str, int]] = []
     monkeypatch.setattr(
@@ -295,6 +304,10 @@ def test_policy_and_destination_are_required_not_inferred(
         lambda repository, number: calls.append((repository, number)) or _attributed_issue(),
     )
 
+    connection = intake_db.open_intake_db(db)
+    with intake_db.write_transaction(connection):
+        connection.execute("DELETE FROM repository_policies")
+    connection.close()
     no_policy = _run_ensure(grant.grant_id, capsys, db)
     _record_policy(authority, db)
     connection = intake_db.open_intake_db(db)
@@ -340,9 +353,22 @@ def test_schema_four_migration_is_atomic_and_preserves_history(tmp_path: Path) -
 
     retry = tmp_path / "private" / "retry.sqlite3"
     base = intake_db.open_intake_db(retry)
+    with intake_db.write_transaction(base):
+        intake_db.initialize_schema(base)
+    base.execute("PRAGMA foreign_keys = OFF")
     base.execute("PRAGMA user_version = 3")
-    for table in required:
+    for table in (
+        "publication_effects",
+        "publication_actions",
+        "verification_records",
+        "investigation_claims",
+        "task_grant_events",
+        "task_grants",
+        "issue_destinations",
+        "repository_policies",
+    ):
         base.execute(f"DROP TABLE {table}")
+    base.execute("PRAGMA foreign_keys = ON")
     before = base.execute("SELECT COUNT(*) FROM issues").fetchone()
     with (
         pytest.raises(RuntimeError, match="injected migration fault"),
@@ -374,9 +400,13 @@ def test_log_remains_offline_after_publication_commands_exist(
         "target": {"name": "example-lib", "ecosystem": "python"},
         "title": "Dependency failure",
         "observed_behavior": "artifact missing",
+        "expected_behavior": "artifact resolves",
+        "reproduction": "resolve example-lib 1.2.3",
         "operation": "build",
         "diagnostic": {"component": "resolver", "condition": "missing artifact"},
         "project": {"name": "sample"},
+        "dependency_version": "1.2.3",
+        "publishable_text": "Public missing artifact reproduction",
     }
     input_path = tmp_path / "observation.json"
     input_path.write_text(json.dumps(payload), encoding="utf-8")
