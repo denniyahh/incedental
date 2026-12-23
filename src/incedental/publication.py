@@ -6,6 +6,7 @@ import re
 import sqlite3
 import uuid
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,17 +16,23 @@ from incedental.authority import (
     resolve_authority,
     validate_publication_verification,
 )
+from incedental.config import ProfileError, ProfileReadError, load_profile
 from incedental.decisions import PolicyResult, evaluate_decision_policy, iter_decision_timeline
 from incedental.github import (
     GitHubError,
     Issue,
     RepositoryItem,
+    create_issue,
     list_repository_items,
+    prepare_create,
     read_issue,
     read_pull_request,
+    reconcile_create,
 )
 from incedental.intake_db import open_intake_db, write_transaction
 from incedental.intake_match import normalize_coordinate
+from incedental.pii import ScanError, scan_strings
+from incedental.template import TemplateReadError, render_template, template_output
 
 
 class PublicationError(Exception):
@@ -180,6 +187,15 @@ class EvidenceSelection:
     content: tuple[str, ...] = ()
     observation_ids: tuple[str, ...] = ()
     text_digests: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class PublicReport:
+    """Exact explicit-public report ready for marker insertion and screening."""
+
+    title: str
+    body: str
+    labels: tuple[str, ...]
 
 
 def _candidate_matches(item: RepositoryItem, terms: Sequence[str]) -> bool:
@@ -972,3 +988,498 @@ def ensure_issue(
         remediation_authorized=True,
         next_action="begin_remediation",
     )
+
+
+def publication_action_binding(value: Mapping[str, object]) -> str:
+    """Return the canonical drift digest for every material action input."""
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
+    ).hexdigest()
+
+
+def _parse_public_report(text: str) -> tuple[str, dict[str, str]]:
+    fields: dict[str, str] = {}
+    attribution: list[str] = []
+    in_attribution = False
+    for raw_line in text.replace("\r\n", "\n").splitlines():
+        line = raw_line.strip()
+        if line == "Attribution:":
+            in_attribution = True
+            continue
+        if in_attribution:
+            if line:
+                attribution.append(line)
+            continue
+        if ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        normalized = key.strip()
+        if normalized in fields:
+            raise PublicationError("public_report_ambiguous")
+        fields[normalized] = value.strip()
+    if attribution:
+        fields["Attribution"] = "\n".join(attribution)
+    title = fields.get("Title", "")
+    if not title or "\n" in title:
+        raise PublicationError("public_report_incomplete")
+    return title, fields
+
+
+def render_publication_report(db_path: Path, *, issue_id: str) -> PublicReport:
+    """Render only verified explicit public rows under the current contribution policy."""
+    authority = resolve_authority(db_path, issue_id=issue_id, immediate_remediation=True)
+    if authority.status != "authorized":
+        raise PublicationError(authority.reason_code or "authority_required")
+    selection = select_publication_evidence(db_path, issue_id=issue_id)
+    if selection.status != "ready" or not selection.content:
+        raise PublicationError(selection.reason_code)
+    parsed = [_parse_public_report(text) for text in selection.content]
+    titles = {title for title, _fields in parsed}
+    if len(titles) != 1:
+        raise PublicationError("public_report_conflict")
+    required = ("Affected", "Steps", "Expected", "Actual", "Attribution")
+    if any(not fields.get(field) for _title, fields in parsed for field in required):
+        raise PublicationError("public_report_incomplete")
+    attribution_fields = authority.attribution_fields or {}
+    for _title, fields in parsed:
+        attribution = fields["Attribution"].splitlines()
+        actual = {
+            key.strip(): value.strip()
+            for line in attribution
+            if ":" in line
+            for key, value in (line.split(":", 1),)
+        }
+        if any(actual.get(key) != value for key, value in attribution_fields.items()):
+            raise PublicationError("required_attribution_missing")
+    title = next(iter(titles))
+    if authority.template_required:
+        if authority.template_profile is None or authority.template_digest is None:
+            raise PublicationError("template_validation_required")
+        try:
+            rendered = render_template(load_profile(Path(authority.template_profile)))
+        except ProfileError, ProfileReadError, TemplateReadError:
+            raise PublicationError("template_validation_required") from None
+        if rendered.fallback_used:
+            raise PublicationError("template_validation_required")
+        digest = hashlib.sha256(
+            json.dumps(template_output(rendered), sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        if digest != authority.template_digest:
+            raise PublicationError("template_changed")
+        field_map = authority.template_fields or {}
+        public_fields = parsed[0][1]
+        sections: list[str] = []
+        for section in rendered.sections:
+            if section.type == "markdown":
+                continue
+            key = section.id or section.label
+            public_key = field_map.get(key)
+            value = None if public_key is None else public_fields.get(public_key)
+            if section.required and not value:
+                raise PublicationError("template_field_missing")
+            if not value:
+                continue
+            if section.options and value not in section.options:
+                raise PublicationError("template_option_invalid")
+            if section.required_options:
+                selected = {item.strip() for item in value.split(",")}
+                if not set(section.required_options) <= selected:
+                    raise PublicationError("template_option_missing")
+            sections.append(f"### {section.label}\n\n{value}")
+        if not sections:
+            raise PublicationError("template_field_missing")
+        labels = rendered.default_labels
+        if any(label not in authority.authorized_labels for label in labels):
+            raise PublicationError("template_label_unauthorized")
+        return PublicReport(title, "\n\n".join(sections) + "\n", labels)
+    if not authority.no_template_rule:
+        raise PublicationError("no_template_rule_required")
+    body = "\n\n".join(text.strip() for text in selection.content).strip() + "\n"
+    return PublicReport(title, body, authority.authorized_labels)
+
+
+def _coverage_generation(coverage: DuplicateCoverage) -> str:
+    document = {
+        "complete": coverage.complete,
+        "disposition": coverage.disposition,
+        "reason_code": coverage.reason_code,
+        "candidates": [
+            [item.kind, item.number, item.state, item.title, item.url]
+            for item in coverage.candidates
+        ],
+    }
+    return publication_action_binding(document)
+
+
+def _load_create_action(connection: sqlite3.Connection, issue_id: str) -> tuple[object, ...] | None:
+    row = connection.execute(
+        """
+        SELECT action_id, repository, operation_id, state, policy_revision,
+               grant_id, grant_generation, binding_digest, match_evidence_json,
+               caller_actor, caller_reference, version
+        FROM publication_actions
+        WHERE issue_id=? AND action_kind='create'
+        ORDER BY prepared_at DESC LIMIT 1
+        """,
+        (issue_id,),
+    ).fetchone()
+    return None if row is None else tuple(row)
+
+
+def _result_pending(
+    issue_id: str, authority: AuthorityResult | None, reason: str
+) -> PublicationResult:
+    return PublicationResult(
+        issue_id,
+        "blocked",
+        repository=None if authority is None else authority.repository,
+        authority=authority,
+        reason_code=reason,
+        next_action="reconcile_publication" if reason == "pending_reconciliation" else "review",
+    )
+
+
+def _adopt_created_issue(
+    db_path: Path,
+    *,
+    action_id: str,
+    issue_id: str,
+    issue: Issue,
+    outcome: str,
+) -> None:
+    completed_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+    connection = open_intake_db(db_path)
+    try:
+        with write_transaction(connection):
+            row = connection.execute(
+                "SELECT state FROM publication_actions WHERE action_id=?",
+                (action_id,),
+            ).fetchone()
+            if row is None:
+                raise PublicationError("publication_action_missing")
+            if row[0] == "confirmed":
+                return
+            existing = connection.execute(
+                "SELECT repository, issue_number FROM issue_links WHERE issue_id=?",
+                (issue_id,),
+            ).fetchall()
+            if existing and existing != [(issue.repo, issue.number)]:
+                raise PublicationError("publication_identity_conflict")
+            connection.execute(
+                "INSERT OR IGNORE INTO issue_links VALUES (?, ?, ?)",
+                (issue_id, issue.repo, issue.number),
+            )
+            connection.execute(
+                """
+                INSERT OR IGNORE INTO publication_effects (
+                    effect_id, action_id, issue_id, repository, issue_number,
+                    url, effect_kind, verified_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(uuid.uuid5(uuid.NAMESPACE_URL, f"effect:{action_id}")),
+                    action_id,
+                    issue_id,
+                    issue.repo,
+                    issue.number,
+                    issue.url,
+                    outcome,
+                    completed_at,
+                ),
+            )
+            connection.execute(
+                "UPDATE publication_actions SET state='confirmed', confirmed_at=? "
+                "WHERE action_id=? AND state IN ('dispatching','pending_reconciliation')",
+                (completed_at, action_id),
+            )
+    finally:
+        connection.close()
+
+
+def _confirmed_result(
+    db_path: Path, issue_id: str, authority: AuthorityResult
+) -> PublicationResult:
+    connection = open_intake_db(db_path)
+    try:
+        row = connection.execute(
+            """
+            SELECT e.issue_number, e.url, e.effect_kind
+            FROM publication_effects AS e
+            JOIN publication_actions AS a ON a.action_id=e.action_id
+            WHERE a.issue_id=? AND a.state='confirmed'
+            ORDER BY e.verified_at DESC LIMIT 1
+            """,
+            (issue_id,),
+        ).fetchone()
+    finally:
+        connection.close()
+    if row is None:
+        return _result_pending(issue_id, authority, "pending_reconciliation")
+    refreshed = resolve_authority(db_path, issue_id=issue_id, immediate_remediation=True)
+    return PublicationResult(
+        issue_id,
+        "ready",
+        repository=authority.repository,
+        number=int(row[0]),
+        url=str(row[1]),
+        authority=refreshed,
+        outcome=str(row[2]),
+        remediation_authorized=refreshed.status == "authorized",
+        reason_code=None if refreshed.status == "authorized" else refreshed.reason_code,
+        next_action="begin_remediation" if refreshed.status == "authorized" else "review_authority",
+    )
+
+
+def publish_novel_issue(
+    db_path: Path,
+    *,
+    issue_id: str,
+    initial_coverage: DuplicateCoverage,
+    final_search: Callable[[InvestigationScope], DuplicateCoverage],
+    profile_patterns: Sequence[str] = (),
+    caller_actor: str | None = None,
+    caller_reference: str | None = None,
+    fault: str | None = None,
+) -> PublicationResult:
+    """Prepare, claim, send once, and reconcile one exact authorized issue creation."""
+    authority = resolve_authority(
+        db_path,
+        issue_id=issue_id,
+        immediate_remediation=True,
+        caller_actor=caller_actor,
+        caller_reference=caller_reference,
+    )
+    connection = open_intake_db(db_path)
+    try:
+        action = _load_create_action(connection, issue_id)
+    finally:
+        connection.close()
+    if action is not None and str(action[3]) == "confirmed":
+        return _confirmed_result(db_path, issue_id, authority)
+    if authority.status != "authorized" or authority.repository is None:
+        return _result_pending(issue_id, authority, authority.reason_code or "authority_required")
+    if action is not None and str(action[3]) in {"dispatching", "pending_reconciliation"}:
+        try:
+            recovered = reconcile_create(str(action[1]), str(action[2]), None)
+        except GitHubError:
+            connection = open_intake_db(db_path)
+            try:
+                with write_transaction(connection):
+                    connection.execute(
+                        "UPDATE publication_actions SET state='pending_reconciliation' "
+                        "WHERE action_id=? AND state='dispatching'",
+                        (str(action[0]),),
+                    )
+            finally:
+                connection.close()
+            return _result_pending(issue_id, authority, "pending_reconciliation")
+        _adopt_created_issue(
+            db_path,
+            action_id=str(action[0]),
+            issue_id=issue_id,
+            issue=recovered,
+            outcome="reconciled",
+        )
+        return _confirmed_result(db_path, issue_id, authority)
+    if not initial_coverage.complete or initial_coverage.disposition != "novel":
+        return _result_pending(issue_id, authority, "duplicate_or_incomplete_preflight")
+    try:
+        report = render_publication_report(db_path, issue_id=issue_id)
+    except PublicationError as error:
+        return _result_pending(issue_id, authority, error.code)
+    selection = select_publication_evidence(db_path, issue_id=issue_id)
+    if selection.status != "ready":
+        return _result_pending(issue_id, authority, selection.reason_code)
+    connection = open_intake_db(db_path)
+    try:
+        scope, _ = _load_investigation_scope(connection, issue_id)
+        claim = connection.execute(
+            "SELECT claim_id FROM investigation_claims WHERE issue_id=? AND status='completed' "
+            "ORDER BY completed_at DESC LIMIT 1",
+            (issue_id,),
+        ).fetchone()
+    finally:
+        connection.close()
+    if claim is None:
+        return _result_pending(issue_id, authority, "verification_required")
+    if action is None:
+        operation_id = uuid.uuid4().hex
+        marker = f"<!-- incedental-op:{operation_id} -->"
+        marked_body = f"{report.body.rstrip()}\n\n{marker}\n"
+        post = prepare_create(authority.repository, report.title, marked_body, report.labels)
+        try:
+            if scan_strings(post.subjects, profile_patterns):
+                return _result_pending(issue_id, authority, "payload_screening_failed")
+        except ScanError:
+            return _result_pending(issue_id, authority, "payload_screening_failed")
+        material: dict[str, object] = {
+            "destination": authority.repository,
+            "title": report.title,
+            "body": marked_body,
+            "labels": list(report.labels),
+            "operation_id": operation_id,
+            "policy_revision": authority.policy_revision,
+            "policy_validity": [authority.policy_valid_from, authority.policy_valid_until],
+            "template_profile": authority.template_profile,
+            "template_digest": authority.template_digest,
+            "template_fields": dict(authority.template_fields or {}),
+            "no_template_rule": authority.no_template_rule,
+            "attribution_section": authority.attribution_section,
+            "attribution_fields": dict(authority.attribution_fields or {}),
+            "grant_id": authority.grant_id,
+            "grant_issuer": authority.issuer,
+            "grant_scope": [issue_id, authority.repository, authority.action],
+            "grant_expiry": authority.expires_at,
+            "grant_generation": authority.revocation_generation,
+            "investigation_id": str(claim[0]),
+            "investigation_generation": scope.generation,
+            "observation_ids": list(selection.observation_ids),
+            "text_digests": list(selection.text_digests),
+            "caller_actor": caller_actor,
+            "caller_reference": caller_reference,
+            "search_generation": _coverage_generation(initial_coverage),
+        }
+        binding = publication_action_binding(material)
+        evidence = json.dumps(material, sort_keys=True, separators=(",", ":"))
+        action_id = str(uuid.uuid4())
+        prepared_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+        connection = open_intake_db(db_path)
+        try:
+            with write_transaction(connection), suppress(sqlite3.IntegrityError):
+                connection.execute(
+                    """
+                    INSERT INTO publication_actions (
+                        action_id, issue_id, repository, operation_id, action_kind,
+                        state, policy_revision, grant_id, grant_generation,
+                        binding_digest, match_evidence_json, caller_actor,
+                        caller_reference, prepared_at
+                    ) VALUES (?, ?, ?, ?, 'create', 'prepared', ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        action_id,
+                        issue_id,
+                        authority.repository,
+                        operation_id,
+                        authority.policy_revision,
+                        authority.grant_id,
+                        authority.revocation_generation,
+                        binding,
+                        evidence,
+                        caller_actor,
+                        caller_reference,
+                        prepared_at,
+                    ),
+                )
+        finally:
+            connection.close()
+        if fault == "after_prepare":
+            return _result_pending(issue_id, authority, "prepared_for_resume")
+        connection = open_intake_db(db_path)
+        try:
+            action = _load_create_action(connection, issue_id)
+        finally:
+            connection.close()
+    if action is None:
+        return _result_pending(issue_id, authority, "publication_action_missing")
+    material = json.loads(str(action[8]))
+    operation_id = str(material["operation_id"])
+    current_body = f"{report.body.rstrip()}\n\n<!-- incedental-op:{operation_id} -->\n"
+    current_material: dict[str, object] = {
+        "destination": authority.repository,
+        "title": report.title,
+        "body": current_body,
+        "labels": list(report.labels),
+        "operation_id": operation_id,
+        "policy_revision": authority.policy_revision,
+        "policy_validity": [authority.policy_valid_from, authority.policy_valid_until],
+        "template_profile": authority.template_profile,
+        "template_digest": authority.template_digest,
+        "template_fields": dict(authority.template_fields or {}),
+        "no_template_rule": authority.no_template_rule,
+        "attribution_section": authority.attribution_section,
+        "attribution_fields": dict(authority.attribution_fields or {}),
+        "grant_id": authority.grant_id,
+        "grant_issuer": authority.issuer,
+        "grant_scope": [issue_id, authority.repository, authority.action],
+        "grant_expiry": authority.expires_at,
+        "grant_generation": authority.revocation_generation,
+        "investigation_id": str(claim[0]),
+        "investigation_generation": scope.generation,
+        "observation_ids": list(selection.observation_ids),
+        "text_digests": list(selection.text_digests),
+        "caller_actor": caller_actor,
+        "caller_reference": caller_reference,
+        "search_generation": _coverage_generation(initial_coverage),
+    }
+    post = prepare_create(str(action[1]), report.title, current_body, report.labels)
+    try:
+        screened = scan_strings(post.subjects, profile_patterns)
+    except ScanError:
+        return _result_pending(issue_id, authority, "payload_screening_failed")
+    if screened:
+        return _result_pending(issue_id, authority, "payload_screening_failed")
+    if publication_action_binding(material) != str(action[7]) or publication_action_binding(
+        current_material
+    ) != str(action[7]):
+        return _result_pending(issue_id, authority, "action_binding_changed")
+    final_coverage = final_search(scope)
+    if not final_coverage.complete or final_coverage.disposition != "novel":
+        return _result_pending(issue_id, authority, "final_duplicate_found")
+    final_generation = _coverage_generation(final_coverage)
+    final_material = {**material, "final_search_generation": final_generation}
+    final_binding = publication_action_binding(final_material)
+    final_evidence = json.dumps(final_material, sort_keys=True, separators=(",", ":"))
+    claimed_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+    connection = open_intake_db(db_path)
+    try:
+        with write_transaction(connection):
+            changed = connection.execute(
+                """
+                UPDATE publication_actions
+                SET state='dispatching', dispatch_claimed_at=?, binding_digest=?,
+                    match_evidence_json=?, version=version+1
+                WHERE action_id=? AND state='prepared' AND binding_digest=? AND version=?
+                """,
+                (
+                    claimed_at,
+                    final_binding,
+                    final_evidence,
+                    str(action[0]),
+                    str(action[7]),
+                    int(str(action[11])),
+                ),
+            ).rowcount
+    finally:
+        connection.close()
+    if changed != 1:
+        return _result_pending(issue_id, authority, "pending_reconciliation")
+    if fault == "after_dispatch_claim":
+        return _result_pending(issue_id, authority, "pending_reconciliation")
+    refreshed = resolve_authority(db_path, issue_id=issue_id, immediate_remediation=True)
+    if refreshed.status != "authorized":
+        return _result_pending(issue_id, refreshed, refreshed.reason_code or "authority_required")
+    try:
+        created = create_issue(post, str(action[1]), str(action[2]))
+    except GitHubError:
+        connection = open_intake_db(db_path)
+        try:
+            with write_transaction(connection):
+                connection.execute(
+                    "UPDATE publication_actions SET state='pending_reconciliation', "
+                    "match_evidence_json=? WHERE action_id=? AND state='dispatching'",
+                    (
+                        final_evidence,
+                        str(action[0]),
+                    ),
+                )
+        finally:
+            connection.close()
+        return _result_pending(issue_id, refreshed, "pending_reconciliation")
+    _adopt_created_issue(
+        db_path,
+        action_id=str(action[0]),
+        issue_id=issue_id,
+        issue=created,
+        outcome="created",
+    )
+    return _confirmed_result(db_path, issue_id, refreshed)

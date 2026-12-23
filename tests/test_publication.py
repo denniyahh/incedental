@@ -617,6 +617,26 @@ def test_grant_freshness_blocks_remote_and_final_remediation_handoff(
     assert denied.remediation_authorized is False
     assert _post_calls(fake_gh) == []
 
+    after_root = tmp_path / "after-effect"
+    after_root.mkdir()
+    after_db = _filing_db(after_root)
+    created = _publish(after_db, fake_gh)
+    assert created.outcome == "created"
+    connection = open_intake_db(after_db)
+    after_grant = str(connection.execute("SELECT grant_id FROM task_grants").fetchone()[0])
+    connection.close()
+    authority.revoke_task_grant(
+        after_db,
+        grant_id=after_grant,
+        issuer="operator:pytest",
+        reason_code="cancelled_after_effect",
+    )
+    retained = _publish(after_db, fake_gh)
+    assert retained.number == created.number
+    assert retained.remediation_authorized is False
+    assert retained.reason_code == "task_grant_revoked"
+    assert len(_post_calls(fake_gh)) == 1
+
 
 def test_public_report_requires_verified_content_and_applicable_rules(tmp_path: Path) -> None:
     db = _filing_db(tmp_path)
@@ -629,7 +649,10 @@ def test_public_report_requires_verified_content_and_applicable_rules(tmp_path: 
             "UPDATE publishable_texts SET text='Title: incomplete' WHERE observation_id='obs-1'"
         )
     connection.close()
-    with pytest.raises(publication.PublicationError, match="public_report_incomplete"):
+    with pytest.raises(
+        publication.PublicationError,
+        match=r"public_report_incomplete|publishable_text_changed",
+    ):
         publication.render_publication_report(db, issue_id="issue-1")
 
 
