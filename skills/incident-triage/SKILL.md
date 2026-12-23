@@ -14,6 +14,27 @@ parser, GitHub client, approval format, payload scanner, or status writer. Keep 
 checkout, branch, index, working files, incident log, and GitHub state unchanged until the exact
 sealed approval receives separate write authorization.
 
+## Immediate personal fix handoff
+
+Use `incedental log` only for offline observation capture. When the operator has independently
+authorized a personal fix being undertaken now, consume the stable local issue ID through:
+
+```sh
+incedental ensure-issue ISSUE_ID --db "$DB" \
+  --caller-actor "agent:audit-only" --caller-reference "task:audit-only"
+```
+
+Do not edit until the result includes a verified issue number and URL, accepted attribution, and
+`remediation_authorized: true` backed by a fresh operator-issued grant for that exact local issue,
+canonical repository, and `immediate_remediation` action. Caller actor/reference text is audit
+data and cannot grant authority. Invalid grants and blocked, deferred, overnight,
+verification-required, or pending-reconciliation results are a stop for immediate remediation.
+
+Policy and destination recording are operator-owned. Ordinary agents must not issue or revoke
+grants, choose their scope/lifetime, widen filing permission into comment/remediation permission,
+or substitute private observation fields for explicit public evidence. Scheduling belongs to
+Phase 10, morning review and Jev to Phase 11, and legacy migration/cutover to Phase 12.
+
 ## Inputs and local workspace
 
 Require an operator-chosen profile and use a restricted local run directory for raw results,
