@@ -24,14 +24,18 @@ def _issue(
 
 
 def _pull(
-    number: int, *, state: str = "open", title: str = "Fix parser field"
+    number: int,
+    *,
+    state: str = "open",
+    title: str = "Fix parser field",
+    body: str = "The parser field fix",
 ) -> dict[str, object]:
     return {
         "number": number,
         "state": state,
         "html_url": f"https://github.com/{REPOSITORY}/pull/{number}",
         "title": title,
-        "body": "The parser field fix",
+        "body": body,
         "pull_request": {},
     }
 
@@ -150,7 +154,7 @@ def test_inventory_conflict_or_malformed_page_is_incomplete(fake_gh: Path, fault
 @pytest.mark.parametrize("merged", [False, True], ids=["open", "merged"])
 def test_pull_candidate_never_qualifies_as_issue(fake_gh: Path, merged: bool) -> None:
     matching = _pull(7, state="closed" if merged else "open")
-    unrelated = _pull(8, title="Unrelated documentation")
+    unrelated = _pull(8, title="Unrelated documentation", body="Documentation wording only")
     _seed(fake_gh, [unrelated, matching])
     _seed_pulls(fake_gh, _pull_detail(7, merged=merged), _pull_detail(8))
 

@@ -2,14 +2,23 @@
 
 import hashlib
 import json
+import re
 import sqlite3
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 from incedental.authority import AuthorityResult, resolve_authority
-from incedental.github import GitHubError, Issue, read_issue
+from incedental.github import (
+    GitHubError,
+    Issue,
+    RepositoryItem,
+    list_repository_items,
+    read_issue,
+    read_pull_request,
+)
 from incedental.intake_db import open_intake_db, write_transaction
 
 
@@ -60,6 +69,77 @@ class PublicationResult:
             "reason_code": self.reason_code,
             "next_action": self.next_action,
         }
+
+
+@dataclass(frozen=True, slots=True)
+class DuplicateCandidate:
+    """One plausible typed duplicate candidate."""
+
+    kind: str
+    number: int
+    state: str
+    title: str
+    url: str
+
+
+@dataclass(frozen=True, slots=True)
+class DuplicateCoverage:
+    """Complete-or-deferred duplicate evidence for later policy evaluation."""
+
+    complete: bool
+    disposition: str
+    candidates: tuple[DuplicateCandidate, ...] = ()
+    qualifying_issue: int | None = None
+    reason_code: str | None = None
+
+
+def _candidate_matches(item: RepositoryItem, terms: Sequence[str]) -> bool:
+    words = {token for token in re.findall(r"[a-z0-9]+", f"{item.title}\n{item.body}".casefold())}
+    requested = tuple(term.casefold().strip() for term in terms if term.strip())
+    return bool(requested) and all(term in words for term in requested)
+
+
+def fold_duplicate_coverage(candidates: Sequence[DuplicateCandidate]) -> DuplicateCoverage:
+    """Deduplicate validated candidates and derive an order-invariant disposition."""
+    distinct: dict[tuple[str, int], DuplicateCandidate] = {}
+    for candidate in candidates:
+        identity = (candidate.kind, candidate.number)
+        prior = distinct.setdefault(identity, candidate)
+        if prior != candidate:
+            return DuplicateCoverage(False, "deferred", reason_code="gh_conflicting_listing")
+    ordered = tuple(sorted(distinct.values(), key=lambda item: (item.number, item.kind)))
+    if not ordered:
+        return DuplicateCoverage(True, "novel")
+    issues = [candidate for candidate in ordered if candidate.kind == "issue"]
+    if issues:
+        return DuplicateCoverage(
+            True,
+            "duplicate",
+            ordered,
+            qualifying_issue=issues[0].number,
+        )
+    return DuplicateCoverage(True, "pending", ordered, reason_code="pull_request_evidence_only")
+
+
+def discover_duplicate_candidates(repo: str, *, terms: Sequence[str]) -> DuplicateCoverage:
+    """Fold complete typed inventory into deterministic duplicate evidence."""
+    try:
+        inventory = list_repository_items(repo)
+        plausible = [item for item in inventory if _candidate_matches(item, terms)]
+        candidates: list[DuplicateCandidate] = []
+        for item in plausible:
+            if item.kind == "issue":
+                candidates.append(
+                    DuplicateCandidate(item.kind, item.number, item.state, item.title, item.url)
+                )
+                continue
+            pull = read_pull_request(repo, item.number)
+            candidates.append(
+                DuplicateCandidate(pull.kind, pull.number, pull.state, pull.title, pull.url)
+            )
+    except GitHubError as error:
+        return DuplicateCoverage(False, "deferred", reason_code=error.reason)
+    return fold_duplicate_coverage(candidates)
 
 
 def _blocked(
