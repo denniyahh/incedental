@@ -6,7 +6,9 @@ from tempfile import TemporaryDirectory
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from incedental import publication as publication_module
 from incedental.authority import record_repository_policy, resolve_authority
+from incedental.decisions import PolicyResult
 from incedental.intake_db import initialize_schema, open_intake_db, write_transaction
 from incedental.publication import DuplicateCandidate, fold_duplicate_coverage
 
@@ -164,3 +166,34 @@ def test_duplicate_coverage_is_order_and_repeat_invariant(numbers: list[int]) ->
 
     assert forward == reordered
     assert [candidate.number for candidate in forward.candidates] == sorted(numbers)
+
+
+@settings(max_examples=30, deadline=None)
+@given(
+    covered=st.integers(min_value=1, max_value=999),
+    uncovered=st.integers(min_value=1000, max_value=1999),
+)
+def test_uncovered_coordinates_never_inherit_active_policy(covered: int, uncovered: int) -> None:
+    covered_coordinate = publication_module.PublicationCoordinate(f"1.{covered}.0", None)
+    uncovered_coordinate = publication_module.PublicationCoordinate(f"1.{uncovered}.0", None)
+    rejection = PolicyResult(
+        "suppress",
+        True,
+        True,
+        "equivalent_sourced_disposition",
+        disposition="wont_fix",
+        source_ref="https://github.com/example/lib/issues/1#issuecomment-2",
+        decision_date="2026-12-23",
+        rationale="Scoped rejection",
+    )
+    none = PolicyResult("none", False, False, "no_sourced_history")
+    result = publication_module.fold_current_publication(
+        fold_duplicate_coverage(()),
+        coordinates=(covered_coordinate, uncovered_coordinate),
+        policies={covered_coordinate: rejection, uncovered_coordinate: none},
+    )
+
+    assert (result.disposition, result.reason_code) == (
+        "reassess",
+        "coordinate_policy_uncovered",
+    )

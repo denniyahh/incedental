@@ -1,12 +1,18 @@
 """Typed issue/PR inventory and duplicate-coverage controls."""
 
 import json
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
 from incedental import github, publication
+from incedental.decisions import PolicyResult
 from incedental.github import Issue
+from incedental.intake_db import initialize_schema, open_intake_db, write_transaction
 
 REPOSITORY = "example-org/example-repo"
 
@@ -172,3 +178,308 @@ def test_pull_candidate_never_qualifies_as_issue(fake_gh: Path, merged: bool) ->
         if str(call[0][-1]).startswith(f"repos/{REPOSITORY}/pulls/")
     ]
     assert pull_endpoints == [f"repos/{REPOSITORY}/pulls/7"]
+
+
+def _policy(
+    state: str = "none",
+    *,
+    suppress: bool = False,
+    applicable: bool = False,
+    rationale: str | None = None,
+    fixed_version: str | None = None,
+) -> PolicyResult:
+    return PolicyResult(
+        state,
+        suppress,
+        applicable,
+        "test-policy",
+        disposition="fixed" if state == "fixed" else "wont_fix" if suppress else None,
+        source_ref="https://github.com/example/lib/issues/1#issuecomment-2" if applicable else None,
+        decision_date="2026-12-23" if applicable else None,
+        rationale=rationale,
+        fixed_version=fixed_version,
+    )
+
+
+def _coordinate(version: str, revision: str | None = None) -> object:
+    return publication.PublicationCoordinate(version, revision)
+
+
+def _coverage(*candidates: publication.DuplicateCandidate, complete: bool = True) -> object:
+    return (
+        publication.fold_duplicate_coverage(candidates)
+        if complete
+        else publication.DuplicateCoverage(False, "deferred", reason_code="gh_incomplete_listing")
+    )
+
+
+def test_open_issue_reuses_and_closed_issue_requires_policy() -> None:
+    coordinate = _coordinate("1.0.0")
+    open_result = publication.fold_current_publication(
+        _coverage(publication.DuplicateCandidate("issue", 4, "open", "match", "url")),
+        coordinates=(coordinate,),
+        policies={coordinate: _policy()},
+    )
+    closed_result = publication.fold_current_publication(
+        _coverage(publication.DuplicateCandidate("issue", 4, "closed", "match", "url")),
+        coordinates=(coordinate,),
+        policies={coordinate: _policy()},
+    )
+    assert open_result.disposition == "reuse"
+    assert (closed_result.disposition, closed_result.reason_code) == (
+        "pending",
+        "closed_issue_requires_policy",
+    )
+
+
+def test_applicable_rejection_suppresses_and_uncovered_coordinates_reassess() -> None:
+    assert hasattr(publication, "fold_current_publication"), (
+        "current coordinate policy fold missing"
+    )
+    covered = _coordinate("1.0.0")
+    uncovered = _coordinate("2.0.0")
+    rejection = _policy(suppress=True, applicable=True, rationale="Maintainer rejected this scope")
+    covered_result = publication.fold_current_publication(
+        _coverage(), coordinates=(covered,), policies={covered: rejection}
+    )
+    changed = publication.fold_current_publication(
+        _coverage(),
+        coordinates=(covered, uncovered),
+        policies={covered: rejection, uncovered: _policy()},
+    )
+    assert (covered_result.disposition, covered_result.rationale) == (
+        "suppress",
+        "Maintainer rejected this scope",
+    )
+    assert (changed.disposition, changed.reason_code) == (
+        "reassess",
+        "coordinate_policy_uncovered",
+    )
+    assert changed.rationale == "Maintainer rejected this scope"
+
+
+def test_occurrence_coordinate_disagreement_defers() -> None:
+    first, second = _coordinate("1.0.0"), _coordinate("2.0.0")
+    result = publication.fold_current_publication(
+        _coverage(),
+        coordinates=(first, second),
+        policies={
+            first: _policy(suppress=True, applicable=True, rationale="Scoped rejection"),
+            second: _policy("await_material_evidence", applicable=True),
+        },
+    )
+    assert (result.disposition, result.reason_code) == (
+        "pending",
+        "coordinate_policy_conflict",
+    )
+
+
+def test_pull_evidence_requires_issue_or_applicable_released_fix() -> None:
+    coordinate = _coordinate("1.0.0")
+    open_pull = _coverage(publication.DuplicateCandidate("pull_request", 9, "open", "fix", "url"))
+    merged_pull = _coverage(
+        publication.DuplicateCandidate("pull_request", 9, "merged", "fix", "url")
+    )
+    assert (
+        publication.fold_current_publication(
+            open_pull, coordinates=(coordinate,), policies={coordinate: _policy()}
+        ).disposition
+        == "pending"
+    )
+    fixed = publication.fold_current_publication(
+        merged_pull,
+        coordinates=(coordinate,),
+        policies={coordinate: _policy("fixed", applicable=True, fixed_version="2.0.0")},
+    )
+    assert (fixed.disposition, fixed.reason_code) == ("fixed_coverage", "released_fix_covers")
+
+
+def _publication_db(tmp_path: Path, *, public_rows: int = 1) -> Path:
+    db = tmp_path / "private" / "intake.sqlite3"
+    db.parent.mkdir(mode=0o700)
+    connection = open_intake_db(db)
+    with write_transaction(connection):
+        initialize_schema(connection)
+        connection.execute(
+            "INSERT INTO issues VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "issue-1",
+                "example-lib",
+                "python",
+                "build",
+                "resolver",
+                "missing artifact",
+                "E_MISSING",
+                "1.0.0",
+                None,
+                "2026-12-23T00:00:00Z",
+            ),
+        )
+        for index in range(1, public_rows + 1):
+            observation_id = f"obs-{index}"
+            connection.execute(
+                """
+                INSERT INTO observations (
+                    observation_id, submission_key, caller_hash, caller_json, receipt_json,
+                    issue_id, accepted_at, title, observed_behavior, external_links_json,
+                    dependency_version, target_name, target_ecosystem
+                ) VALUES (?, ?, 'hash', '{}', X'7B7D', 'issue-1', 'now', ?, ?, '[]',
+                          '1.0.0', 'example-lib', 'python')
+                """,
+                (
+                    observation_id,
+                    f"key-{index}",
+                    f"Private title {index}",
+                    f"Private detail {index}",
+                ),
+            )
+            connection.execute(
+                "INSERT INTO publishable_texts VALUES (?, ?)",
+                (observation_id, "Public benign reproduction"),
+            )
+    connection.close()
+    return db
+
+
+def _trusted_verifier(coverage: publication.DuplicateCoverage | None = None) -> object:
+    selected = coverage or _coverage()
+    return publication.TrustedVerifier("trusted-verifier", lambda _scope: selected)
+
+
+def _reproduction(scope: object) -> tuple[object, ...]:
+    coordinate = scope.coordinates[0]
+    sources = scope.sources_by_coordinate[coordinate]
+    return (
+        publication.ReproductionResult(
+            coordinate,
+            tuple(source.observation_id for source in sources),
+            tuple(source.text_digest for source in sources),
+            "run:immutable:1",
+            datetime.now(UTC).isoformat(),
+            "artifact resolves",
+            "artifact remains missing",
+            "reproduced",
+        ),
+    )
+
+
+def test_canonical_issue_shares_findings_without_merging_evidence(tmp_path: Path) -> None:
+    db = _publication_db(tmp_path)
+    starts = 0
+    lock = threading.Lock()
+    callers = threading.Barrier(2)
+
+    def reproduce(scope: object) -> tuple[object, ...]:
+        nonlocal starts
+        with lock:
+            starts += 1
+        time.sleep(0.1)
+        return _reproduction(scope)
+
+    def run() -> object:
+        callers.wait()
+        return publication.investigate_novel_issue(
+            db, issue_id="issue-1", verifier=_trusted_verifier(), reproduce=reproduce
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = tuple(pool.map(lambda _index: run(), range(2)))
+    assert starts == 1
+    assert {result.status for result in results} <= {"verified", "in_progress", "shared"}
+    connection = open_intake_db(db)
+    assert connection.execute("SELECT COUNT(*) FROM investigation_claims").fetchone() == (1,)
+    assert connection.execute("SELECT COUNT(*) FROM verification_records").fetchone() == (1,)
+    connection.close()
+
+
+@pytest.mark.parametrize(
+    "coverage",
+    [
+        _coverage(publication.DuplicateCandidate("issue", 1, "open", "match", "url")),
+        _coverage(publication.DuplicateCandidate("pull_request", 2, "open", "match", "url")),
+        publication.DuplicateCoverage(False, "deferred", reason_code="gh_incomplete_listing"),
+    ],
+)
+def test_preflight_gates_verifier_start(tmp_path: Path, coverage: object) -> None:
+    db = _publication_db(tmp_path)
+    starts = 0
+
+    def reproduce(_scope: object) -> tuple[object, ...]:
+        nonlocal starts
+        starts += 1
+        return ()
+
+    result = publication.investigate_novel_issue(
+        db, issue_id="issue-1", verifier=_trusted_verifier(coverage), reproduce=reproduce
+    )
+    assert result.status == "held"
+    assert starts == 0
+
+
+def test_stale_investigation_cannot_complete(tmp_path: Path) -> None:
+    db = _publication_db(tmp_path)
+    claimed = publication.claim_novel_investigation(
+        db, issue_id="issue-1", verifier=_trusted_verifier()
+    )
+    assert claimed.owner_token is not None
+    with pytest.raises(publication.PublicationError, match="investigation_owner_mismatch"):
+        publication.record_publication_verification(
+            db,
+            claim_id=claimed.claim_id,
+            owner_token=f"{claimed.owner_token}-wrong",
+            generation=claimed.generation,
+            results=(),
+        )
+    connection = open_intake_db(db)
+    assert connection.execute(
+        "SELECT status FROM investigation_claims WHERE claim_id = ?", (claimed.claim_id,)
+    ).fetchone() == ("claimed",)
+    connection.close()
+
+
+def test_novel_requires_verified_evidence_for_every_coordinate(tmp_path: Path) -> None:
+    db = _publication_db(tmp_path)
+    missing = publication.investigate_novel_issue(
+        db, issue_id="issue-1", verifier=_trusted_verifier(), reproduce=lambda _scope: ()
+    )
+    assert (missing.status, missing.reason_code) == ("held", "verification_scope_incomplete")
+    assert publication.select_publication_evidence(db, issue_id="issue-1").status == "held"
+
+
+def test_publishable_selection_respects_observation_identity(tmp_path: Path) -> None:
+    db = _publication_db(tmp_path, public_rows=2)
+    result = publication.investigate_novel_issue(
+        db, issue_id="issue-1", verifier=_trusted_verifier(), reproduce=_reproduction
+    )
+    assert result.status == "verified"
+    selected = publication.select_publication_evidence(db, issue_id="issue-1")
+    assert selected.status == "ready"
+    assert selected.content == ("Public benign reproduction",)
+    assert selected.observation_ids == ("obs-1", "obs-2")
+
+    connection = open_intake_db(db)
+    with write_transaction(connection):
+        connection.execute(
+            "UPDATE publishable_texts SET text = 'changed public text' WHERE observation_id='obs-1'"
+        )
+    connection.close()
+    assert publication.select_publication_evidence(db, issue_id="issue-1").reason_code == (
+        "publishable_text_changed"
+    )
+
+
+def test_private_fields_never_supply_publishable_content(tmp_path: Path) -> None:
+    db = _publication_db(tmp_path)
+    publication.investigate_novel_issue(
+        db, issue_id="issue-1", verifier=_trusted_verifier(), reproduce=_reproduction
+    )
+    before = publication.select_publication_evidence(db, issue_id="issue-1")
+    connection = open_intake_db(db)
+    with write_transaction(connection):
+        connection.execute(
+            "UPDATE observations SET title='different private title', "
+            "observed_behavior='different private detail' WHERE issue_id='issue-1'"
+        )
+    connection.close()
+    after = publication.select_publication_evidence(db, issue_id="issue-1")
+    assert before == after
