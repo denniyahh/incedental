@@ -13,7 +13,13 @@ ISSUE_ID = "property-issue"
 REPOSITORY = "example/project"
 
 
-def _prepared_store(path: Path) -> None:
+def _prepared_store(
+    path: Path,
+    *,
+    ownership: str = "personal",
+    filing: bool = True,
+    remediation: bool = True,
+) -> None:
     connection = open_intake_db(path)
     with write_transaction(connection):
         initialize_schema(connection)
@@ -31,10 +37,10 @@ def _prepared_store(path: Path) -> None:
         path,
         issue_id=ISSUE_ID,
         repository=REPOSITORY,
-        ownership="personal",
-        filing_permitted=True,
+        ownership=ownership,
+        filing_permitted=filing,
         commenting_permitted=False,
-        remediation_permitted=True,
+        remediation_permitted=remediation,
         destination=REPOSITORY,
         rule_source="https://example.invalid/contributing",
         rule_revision="property-policy-r1",
@@ -66,14 +72,73 @@ def test_caller_audit_text_never_supplies_task_authority(actor: str, reference: 
         result = resolve_authority(
             db,
             issue_id=ISSUE_ID,
-            grant_id=None,
+            immediate_remediation=True,
+            reporting_project="generated/reporter",
+            reporting_fork="generated/fork",
             caller_actor=actor,
             caller_reference=reference,
         )
 
-        assert result.status == "blocked"
+        assert result.route == "deferred"
         assert result.reason_code == "task_grant_required"
         connection = open_intake_db(db)
         assert connection.execute("SELECT COUNT(*) FROM task_grants").fetchone() == (0,)
+        assert connection.execute("SELECT COUNT(*) FROM publication_actions").fetchone() == (0,)
+        connection.close()
+
+
+@settings(max_examples=20, deadline=None)
+@given(
+    ownership=st.sampled_from(("personal", "third_party", "unknown")),
+    filing=st.booleans(),
+    remediation=st.booleans(),
+    immediate=st.booleans(),
+    project=st.from_regex(r"[a-z]{1,8}/[a-z]{1,8}", fullmatch=True),
+    fork=st.from_regex(r"[a-z]{1,8}/[a-z]{1,8}", fullmatch=True),
+    actor=st.from_regex(r"[A-Za-z0-9._-]{1,24}", fullmatch=True),
+    reference=st.from_regex(r"[A-Za-z0-9._-]{1,24}", fullmatch=True),
+)
+def test_routing_depends_only_on_explicit_authority_properties(
+    ownership: str,
+    filing: bool,
+    remediation: bool,
+    immediate: bool,
+    project: str,
+    fork: str,
+    actor: str,
+    reference: str,
+) -> None:
+    with TemporaryDirectory() as directory:
+        db = Path(directory) / "private" / "intake.sqlite3"
+        db.parent.mkdir(mode=0o700)
+        _prepared_store(
+            db,
+            ownership=ownership,
+            filing=filing,
+            remediation=remediation,
+        )
+
+        result = resolve_authority(
+            db,
+            issue_id=ISSUE_ID,
+            immediate_remediation=immediate,
+            reporting_project=project,
+            reporting_fork=fork,
+            caller_actor=actor,
+            caller_reference=reference,
+        )
+
+        if ownership == "third_party":
+            expected = ("overnight", "third_party_target")
+        elif ownership == "unknown":
+            expected = ("deferred", "ownership_unknown")
+        elif not immediate:
+            expected = ("overnight", "personal_without_immediate_fix")
+        elif not filing or not remediation:
+            expected = ("deferred", "permission_required")
+        else:
+            expected = ("deferred", "task_grant_required")
+        assert (result.route, result.reason_code) == expected
+        connection = open_intake_db(db)
         assert connection.execute("SELECT COUNT(*) FROM publication_actions").fetchone() == (0,)
         connection.close()
