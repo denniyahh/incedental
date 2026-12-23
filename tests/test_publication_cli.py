@@ -1,0 +1,394 @@
+"""Immediate-publication CLI, authority, and schema controls."""
+
+import importlib
+import importlib.util
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import ModuleType
+from typing import cast
+
+import pytest
+
+from incedental import intake_db
+from incedental.cli import main
+from incedental.github import Issue
+
+REPOSITORY = "example/project"
+ISSUE_ID = "issue-publication-1"
+ISSUE_NUMBER = 41
+ATTRIBUTION_SECTION = "### Attribution"
+ATTRIBUTION_FIELDS = {"Introduced by": "example-author", "Commit": "abc123"}
+
+
+def _modules() -> tuple[ModuleType, ModuleType]:
+    authority_spec = importlib.util.find_spec("incedental.authority")
+    publication_spec = importlib.util.find_spec("incedental.publication")
+    assert authority_spec is not None, "operator authority registrar is unavailable"
+    assert publication_spec is not None, "publication handoff is unavailable"
+    return (
+        importlib.import_module("incedental.authority"),
+        importlib.import_module("incedental.publication"),
+    )
+
+
+def _private_db(tmp_path: Path) -> Path:
+    parent = tmp_path / "private"
+    parent.mkdir(mode=0o700)
+    return parent / "intake.sqlite3"
+
+
+def _seed_issue(db: Path, *, link: bool = True) -> None:
+    connection = intake_db.open_intake_db(db)
+    with intake_db.write_transaction(connection):
+        connection.execute(
+            """
+            INSERT INTO issues (
+                issue_id, target_name, target_ecosystem, operation,
+                diagnostic_component, diagnostic_condition, diagnostic_code,
+                dependency_version, dependency_revision, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                ISSUE_ID,
+                "example-lib",
+                "python",
+                "build",
+                "resolver",
+                "missing artifact",
+                "E_MISSING",
+                "1.2.3",
+                "deadbeef",
+                "2026-12-23T00:00:00Z",
+            ),
+        )
+        if link:
+            connection.execute(
+                "INSERT INTO issue_links (issue_id, repository, issue_number) VALUES (?, ?, ?)",
+                (ISSUE_ID, REPOSITORY, ISSUE_NUMBER),
+            )
+    connection.close()
+
+
+def _record_policy(authority: ModuleType, db: Path, *, destination: str = REPOSITORY) -> None:
+    authority.record_repository_policy(
+        db,
+        issue_id=ISSUE_ID,
+        repository=REPOSITORY,
+        ownership="personal",
+        filing_permitted=True,
+        commenting_permitted=False,
+        remediation_permitted=True,
+        destination=destination,
+        rule_source="https://example.invalid/contributing",
+        rule_revision="policy-r1",
+        template_required=False,
+        attribution_section=ATTRIBUTION_SECTION,
+        attribution_fields=ATTRIBUTION_FIELDS,
+    )
+
+
+def _grant(authority: ModuleType, db: Path, *, task_ref: str = "task-09-01") -> object:
+    now = datetime.now(UTC)
+    return authority.register_task_grant(
+        db,
+        issue_id=ISSUE_ID,
+        repository=REPOSITORY,
+        action="immediate_remediation",
+        issuer="operator:pytest",
+        task_ref=task_ref,
+        issued_at=(now - timedelta(minutes=1)).isoformat(),
+        expires_at=(now + timedelta(hours=1)).isoformat(),
+    )
+
+
+def _attributed_issue(*, body: str | None = None) -> Issue:
+    if body is None:
+        body = f"{ATTRIBUTION_SECTION}\n\nIntroduced by: example-author\nCommit: abc123\n"
+    return Issue(REPOSITORY, ISSUE_NUMBER, "open", "Synthetic issue", body)
+
+
+def _run_ensure(
+    grant_id: str | None, capsys: pytest.CaptureFixture[str], db: Path
+) -> dict[str, object]:
+    arguments = ["ensure-issue", ISSUE_ID, "--db", str(db), "--format", "json"]
+    if grant_id is not None:
+        arguments += ["--grant-id", grant_id]
+    arguments += ["--caller-actor", "untrusted-agent", "--caller-reference", "self-asserted"]
+    exit_code = main(arguments)
+    output = capsys.readouterr()
+    assert output.err == ""
+    document = cast(dict[str, object], json.loads(output.out))
+    document["_exit_code"] = exit_code
+    return document
+
+
+def test_ensure_issue_reuses_verified_link_end_to_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    authority, publication = _modules()
+    db = _private_db(tmp_path)
+    _seed_issue(db)
+    _record_policy(authority, db)
+    grant = _grant(authority, db)
+    calls: list[tuple[str, int]] = []
+
+    def read_issue(repository: str, number: int) -> Issue:
+        calls.append((repository, number))
+        return _attributed_issue()
+
+    monkeypatch.setattr(publication, "read_issue", read_issue)
+    result = _run_ensure(grant.grant_id, capsys, db)
+
+    assert result == {
+        "schema_version": 1,
+        "issue_id": ISSUE_ID,
+        "disposition": "ready",
+        "repository": REPOSITORY,
+        "number": ISSUE_NUMBER,
+        "url": f"https://github.com/{REPOSITORY}/issues/{ISSUE_NUMBER}",
+        "attribution_status": "verified",
+        "grant": {
+            "grant_id": grant.grant_id,
+            "issuer": "operator:pytest",
+            "task_ref": "task-09-01",
+            "action": "immediate_remediation",
+        },
+        "outcome": "reused",
+        "remediation_authorized": True,
+        "reason_code": None,
+        "next_action": "begin_remediation",
+        "_exit_code": 0,
+    }
+    assert calls == [(REPOSITORY, ISSUE_NUMBER)]
+
+
+def test_caller_text_cannot_replace_operator_grant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    authority, publication = _modules()
+    db = _private_db(tmp_path)
+    _seed_issue(db)
+    _record_policy(authority, db)
+    calls: list[tuple[str, int]] = []
+    monkeypatch.setattr(
+        publication,
+        "read_issue",
+        lambda repository, number: calls.append((repository, number)) or _attributed_issue(),
+    )
+
+    denied = _run_ensure(None, capsys, db)
+    grant = _grant(authority, db)
+    allowed = _run_ensure(grant.grant_id, capsys, db)
+
+    assert denied["disposition"] == "blocked"
+    assert denied["reason_code"] == "task_grant_required"
+    assert denied["remediation_authorized"] is False
+    assert denied["_exit_code"] != 0
+    assert allowed["disposition"] == "ready"
+    assert calls == [(REPOSITORY, ISSUE_NUMBER)]
+
+
+def test_registrar_lifecycle_controls_the_same_cli_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    authority, publication = _modules()
+    db = _private_db(tmp_path)
+    _seed_issue(db)
+    _record_policy(authority, db)
+    calls: list[tuple[str, int]] = []
+    monkeypatch.setattr(
+        publication,
+        "read_issue",
+        lambda repository, number: calls.append((repository, number)) or _attributed_issue(),
+    )
+
+    assert _run_ensure(None, capsys, db)["reason_code"] == "task_grant_required"
+    grant = _grant(authority, db)
+    replay = _grant(authority, db)
+    inspected = authority.inspect_task_grant(db, grant_id=grant.grant_id)
+    assert replay.grant_id == grant.grant_id
+    assert inspected.status == "active"
+    assert _run_ensure(grant.grant_id, capsys, db)["disposition"] == "ready"
+
+    revoked = authority.revoke_task_grant(
+        db,
+        grant_id=grant.grant_id,
+        issuer="operator:pytest",
+        reason_code="task_complete",
+    )
+    replay_revocation = authority.revoke_task_grant(
+        db,
+        grant_id=grant.grant_id,
+        issuer="operator:pytest",
+        reason_code="task_complete",
+    )
+    denied = _run_ensure(grant.grant_id, capsys, db)
+
+    assert revoked.status == replay_revocation.status == "revoked"
+    assert authority.inspect_task_grant(db, grant_id=grant.grant_id).status == "revoked"
+    assert denied["reason_code"] == "task_grant_revoked"
+    assert calls == [(REPOSITORY, ISSUE_NUMBER)]
+    connection = intake_db.open_intake_db(db)
+    assert connection.execute(
+        "SELECT COUNT(*) FROM task_grant_events WHERE grant_id = ? AND event = 'revoked'",
+        (grant.grant_id,),
+    ).fetchone() == (1,)
+    connection.close()
+
+
+def test_reuse_requires_target_attribution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    authority, publication = _modules()
+    db = _private_db(tmp_path)
+    _seed_issue(db)
+    _record_policy(authority, db)
+    grant = _grant(authority, db)
+    monkeypatch.setattr(
+        publication,
+        "read_issue",
+        lambda _repository, _number: _attributed_issue(body="No attribution"),
+    )
+
+    result = _run_ensure(grant.grant_id, capsys, db)
+
+    assert result["disposition"] == "blocked"
+    assert result["attribution_status"] == "missing"
+    assert result["reason_code"] == "required_attribution_missing"
+    assert result["remediation_authorized"] is False
+
+
+def test_ensure_issue_blocks_without_qualifying_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    authority, publication = _modules()
+    db = _private_db(tmp_path)
+    _seed_issue(db, link=False)
+    _record_policy(authority, db)
+    grant = _grant(authority, db)
+    calls: list[tuple[str, int]] = []
+    monkeypatch.setattr(
+        publication,
+        "read_issue",
+        lambda repository, number: calls.append((repository, number)) or _attributed_issue(),
+    )
+
+    result = _run_ensure(grant.grant_id, capsys, db)
+
+    assert result["reason_code"] == "qualifying_issue_required"
+    assert result["next_action"] == "queue_for_publication"
+    assert calls == []
+
+
+def test_policy_and_destination_are_required_not_inferred(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    authority, publication = _modules()
+    db = _private_db(tmp_path)
+    _seed_issue(db)
+    grant = _grant(authority, db)
+    calls: list[tuple[str, int]] = []
+    monkeypatch.setattr(
+        publication,
+        "read_issue",
+        lambda repository, number: calls.append((repository, number)) or _attributed_issue(),
+    )
+
+    no_policy = _run_ensure(grant.grant_id, capsys, db)
+    _record_policy(authority, db)
+    connection = intake_db.open_intake_db(db)
+    with intake_db.write_transaction(connection):
+        connection.execute(
+            "INSERT INTO issue_destinations (issue_id, repository, recorded_at) VALUES (?, ?, ?)",
+            (ISSUE_ID, "other/project", "2026-12-23T00:00:00Z"),
+        )
+    connection.close()
+    ambiguous = _run_ensure(grant.grant_id, capsys, db)
+
+    assert no_policy["reason_code"] == "repository_policy_required"
+    assert ambiguous["reason_code"] == "destination_ambiguous"
+    assert calls == []
+
+
+def test_schema_four_migration_is_atomic_and_preserves_history(tmp_path: Path) -> None:
+    _modules()
+    db = _private_db(tmp_path)
+    _seed_issue(db)
+    connection = intake_db.open_intake_db(db)
+    assert intake_db.DATABASE_SCHEMA_VERSION == 4
+    assert connection.execute("PRAGMA user_version").fetchone() == (4,)
+    assert connection.execute("SELECT issue_id FROM issues").fetchone() == (ISSUE_ID,)
+    required = {
+        "repository_policies",
+        "issue_destinations",
+        "task_grants",
+        "task_grant_events",
+        "investigation_claims",
+        "verification_records",
+        "publication_actions",
+        "publication_effects",
+    }
+    tables = {
+        str(row[0])
+        for row in connection.execute(
+            "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+        )
+    }
+    assert required <= tables
+    connection.close()
+
+    retry = tmp_path / "private" / "retry.sqlite3"
+    base = intake_db.open_intake_db(retry)
+    base.execute("PRAGMA user_version = 3")
+    for table in required:
+        base.execute(f"DROP TABLE {table}")
+    before = base.execute("SELECT COUNT(*) FROM issues").fetchone()
+    with (
+        pytest.raises(RuntimeError, match="injected migration fault"),
+        intake_db.write_transaction(base),
+    ):
+        intake_db.migrate_schema(
+            base,
+            after_statement=lambda number: (
+                (_ for _ in ()).throw(RuntimeError("injected migration fault"))
+                if number == 2
+                else None
+            ),
+        )
+    assert base.execute("PRAGMA user_version").fetchone() == (3,)
+    assert base.execute("SELECT COUNT(*) FROM issues").fetchone() == before
+    with intake_db.write_transaction(base):
+        intake_db.migrate_schema(base)
+    assert base.execute("PRAGMA user_version").fetchone() == (4,)
+    base.close()
+
+
+def test_log_remains_offline_after_publication_commands_exist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _authority, publication = _modules()
+    db = _private_db(tmp_path)
+    payload = {
+        "submission_key": "offline-log",
+        "target": {"name": "example-lib", "ecosystem": "python"},
+        "title": "Dependency failure",
+        "observed_behavior": "artifact missing",
+        "operation": "build",
+        "diagnostic": {"component": "resolver", "condition": "missing artifact"},
+        "project": {"name": "sample"},
+    }
+    input_path = tmp_path / "observation.json"
+    input_path.write_text(json.dumps(payload), encoding="utf-8")
+    calls: list[tuple[object, ...]] = []
+    monkeypatch.setattr(publication, "read_issue", lambda *args: calls.append(args))
+
+    assert main(["log", "--db", str(db), "--input", str(input_path)]) == 0
+    output = capsys.readouterr()
+
+    assert json.loads(output.out)["status"] == "created"
+    assert output.err == ""
+    assert calls == []
+    connection = intake_db.open_intake_db(db)
+    assert connection.execute("SELECT COUNT(*) FROM task_grants").fetchone() == (0,)
+    connection.close()
