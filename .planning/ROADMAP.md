@@ -102,7 +102,24 @@ Plans:
 3. Reports sharing a candidate get one investigation after checking rejection history and open and closed upstream issue and PR matches. An incomplete search or a duplicate found during the final check prevents creation.
 4. Outbound actions require a verified destination, adequate evidence, applicable contribution rules and a screened payload bound to recorded authorization. Changing the payload requires new validation.
 5. After an interruption between GitHub creation and local acknowledgement, a retry reconciles the existing issue before considering any further write.
-**Plans**: TBD
+**Plans:** 0/6 plans executed
+
+Plans:
+**Wave 1**
+- [ ] 09-01-PLAN.md — Reuse a verified issue through the immediate-fix command.
+
+**Wave 2** *(blocked on Wave 1 completion)*
+- [ ] 09-02-PLAN.md — Route observations from explicit repository and task authority.
+- [ ] 09-03-PLAN.md — Verify complete GitHub issue and pull request inventory.
+
+**Wave 3** *(blocked on Wave 2 completion)*
+- [ ] 09-04-PLAN.md — Apply current rejection and duplicate policy to grouped evidence.
+
+**Wave 4** *(blocked on Wave 3 completion)*
+- [ ] 09-05-PLAN.md — Bind, file, and reconcile authorized publication.
+
+**Wave 5** *(blocked on Wave 4 completion)*
+- [ ] 09-06-PLAN.md — Verify the installed CLI and portable skill handoff.
 
 ### Phase 10: Resumable Overnight Processing
 
@@ -144,7 +161,7 @@ Plans:
 |-------|----------------|--------|-----------|
 | 07. SQLite Intake and Duplicate Detection | 4/4 | Complete - Ready to execute | 2026-12-13 |
 | 08. Agent Lookup and Upstream Decision History | 7/7 | Complete    | 2026-12-14 |
-| 09. Ownership Routing and GitHub Publication | 0/TBD | Not started | — |
+| 09. Ownership Routing and GitHub Publication | 0/6 | Planned     | — |
 | 10. Resumable Overnight Processing | 0/TBD | Not started | — |
 | 11. Morning Review and Jev Decision Support | 0/TBD | Not started | — |
 | 12. Legacy Ledger Migration and Cutover | 0/TBD | Not started | — |
