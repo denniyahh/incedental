@@ -91,7 +91,7 @@ Plans:
 **Wave 7** *(blocked on Wave 6 completion)*
 - [x] 08-07-PLAN.md — Ship the portable lookup skill and offline installed-wheel acceptance.
 
-### Phase 09: Ownership Routing and GitHub Publication
+### Phase 9: Ownership Routing and GitHub Publication
 
 **Goal**: An agent doing an authorized personal fix can obtain the required issue immediately, and each remote action can be validated and safely resumed.
 **Depends on**: Phase 08
