@@ -422,3 +422,14 @@ def test_log_remains_offline_after_publication_commands_exist(
     connection = intake_db.open_intake_db(db)
     assert connection.execute("SELECT COUNT(*) FROM task_grants").fetchone() == (0,)
     connection.close()
+
+
+def test_skill_requires_verified_issue_before_editing() -> None:
+    text = (Path(__file__).parents[1] / "skills/incident-triage/SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    assert "incedental ensure-issue ISSUE_ID" in text
+    assert "remediation_authorized" in text
+    assert "Caller actor/reference text" in text
+    assert "Phase 10" in text and "Phase 11" in text and "Phase 12" in text
+    assert "must not issue or revoke" in text
