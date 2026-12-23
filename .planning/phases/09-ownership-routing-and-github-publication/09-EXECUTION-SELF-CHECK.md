@@ -18,3 +18,9 @@
 - The summary scopes coverage to typed inventory using the shared fake transport. It records the initial timeout and the 79-test committed-tree pass within the original 90-second bound.
 - Gitleaks reported no findings across the three plan commits. The 28-test fork-mirror regression and five CI-profile properties passed as recorded. One incumbent property exceeded its local default deadline during an earlier run.
 - The schema-drift and UI gates did not block. The codebase-drift check skipped because the project lacks its structure map. No hosted CI result or live inventory behavior was verified.
+
+## Wave 3 — 09-04
+
+- The summary identifies the decision, claim, and typed evidence paths and records the extra Phase 08 fixture updates. The callback count applies to the tested two-connection scenario with synthetic functional evidence.
+- Gitleaks reported no findings in four plan commits. The 89 example tests, six CI-profile properties, and local static gates passed as recorded. Hosted CI remains unverified.
+- Graphify rebuilt after the implementation. The schema-drift and UI checks did not block, and the codebase-drift check skipped without a structure map. The tests exercised disposable databases and simulated GitHub access.
