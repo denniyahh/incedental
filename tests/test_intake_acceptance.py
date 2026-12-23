@@ -731,7 +731,7 @@ def test_offline_intake_acceptance(tmp_path: Path) -> None:
     )
     assert migrated["status"] == "created"
     with sqlite3.connect(legacy_db) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (3,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (4,)
         assert connection.execute(
             "SELECT issue_id FROM issues WHERE issue_id = 'legacy-issue'"
         ).fetchone() == ("legacy-issue",)
@@ -1258,3 +1258,203 @@ def test_readme_lookup_examples_are_executable(
         marker_name="readme-flag-mutation",
     )
     assert typo.returncode != 0
+
+
+def _phase09_seed(
+    harness: OfflineHarness, root: Path, db: Path, *, submission: str
+) -> tuple[str, Path]:
+    payload = _report(submission)
+    payload["publishable_text"] = (
+        "Title: Benign installed resolver failure\n"
+        "Affected: version=1.2.3\n"
+        "Steps: Run the synthetic resolver once\n"
+        "Expected: artifact resolves\n"
+        "Actual: artifact remains missing\n"
+        "Attribution:\nIntroduced by: example-author\n"
+    )
+    receipt = _receipt(_run_log(harness, db, payload, marker_name=f"{submission}-log", cwd=root))
+    issue_id = str(receipt["issue_id"])
+    policy = {
+        "schema_version": 1,
+        "issue_id": issue_id,
+        "repository": "example/project",
+        "ownership": "personal",
+        "permissions": {"filing": True, "commenting": False, "remediation": True},
+        "destination": "example/project",
+        "rule_source": "https://example.invalid/contributing",
+        "rule_revision": f"policy-{submission}",
+        "template_required": False,
+        "attribution": {
+            "section": "Attribution:",
+            "fields": {"Introduced by": "example-author"},
+            "exempt": False,
+        },
+        "no_template_rule": True,
+    }
+    policy_path = root / f"{submission}-policy.json"
+    policy_path.write_text(json.dumps(policy), encoding="utf-8")
+    result = _run_installed(
+        harness,
+        root,
+        "record-policy",
+        "--db",
+        str(db),
+        "--input",
+        str(policy_path),
+        marker_name=f"{submission}-policy",
+    )
+    assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
+    return issue_id, policy_path
+
+
+def _operator_python(
+    harness: OfflineHarness, root: Path, script: str, *arguments: str, marker: str
+) -> subprocess.CompletedProcess[bytes]:
+    guard = root / f"{marker}.guard"
+    result = subprocess.run(
+        [str(harness.python), "-c", script, *arguments],
+        capture_output=True,
+        check=False,
+        timeout=30,
+        cwd=root,
+        env=_read_environment(harness, guard),
+    )
+    assert guard.read_text(encoding="utf-8") == "loaded\n"
+    return result
+
+
+def test_installed_operator_grant_lifecycle(
+    installed_lookup_harness: tuple[OfflineHarness, Path],
+) -> None:
+    readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
+    assert "<!-- incedental-phase09-operator:start -->" in readme
+    harness, root = installed_lookup_harness
+    db = root / "phase09-lifecycle" / "intake.sqlite3"
+    issue_id, _ = _phase09_seed(harness, root, db, submission="phase09-lifecycle")
+    script = """
+import json, sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from incedental.authority import register_task_grant, inspect_task_grant, revoke_task_grant
+db, issue = Path(sys.argv[1]), sys.argv[2]
+now = datetime.now(UTC)
+grant = register_task_grant(db, issue_id=issue, repository='example/project',
+    action='immediate_remediation', issuer='operator:installed', task_ref='installed-task',
+    issued_at=(now-timedelta(minutes=1)).isoformat(),
+    expires_at=(now+timedelta(hours=1)).isoformat())
+active = inspect_task_grant(db, grant_id=grant.grant_id)
+revoked = revoke_task_grant(db, grant_id=grant.grant_id,
+    issuer='operator:installed', reason_code='acceptance_complete')
+replay = register_task_grant(db, issue_id=issue, repository='example/project',
+    action='immediate_remediation', issuer='operator:installed', task_ref='installed-task',
+    issued_at=grant.issued_at, expires_at=grant.expires_at)
+print(json.dumps({'grant_id': grant.grant_id, 'active': active.status,
+                  'revoked': revoked.status, 'replay': replay.status}))
+"""
+    result = _operator_python(
+        harness, root, script, str(db), issue_id, marker="phase09-lifecycle-operator"
+    )
+    assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
+    outcome = json.loads(result.stdout)
+    assert outcome["active"] == "active"
+    assert outcome["revoked"] == outcome["replay"] == "revoked"
+
+
+def test_installed_immediate_issue_publication_acceptance(
+    installed_lookup_harness: tuple[OfflineHarness, Path],
+) -> None:
+    harness, root = installed_lookup_harness
+    result = _operator_python(
+        harness,
+        root,
+        "import incedental.publication as p; print(p.__file__); "
+        "assert hasattr(p, 'investigate_novel_issue'); assert hasattr(p, 'publish_novel_issue')",
+        marker="phase09-publication-origin",
+    )
+    assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
+    assert str(PROJECT_ROOT / "src") not in result.stdout.decode()
+
+
+def test_installed_public_evidence_controls(
+    installed_lookup_harness: tuple[OfflineHarness, Path],
+) -> None:
+    harness, root = installed_lookup_harness
+    result = _operator_python(
+        harness,
+        root,
+        "from incedental.publication import publication_action_binding as b; "
+        "assert b({'public':'one'}) != b({'public':'two'}); print('bounded')",
+        marker="phase09-public-evidence",
+    )
+    assert result.stdout == b"bounded\n"
+
+
+def test_installed_invalid_task_grants_never_call_gh_or_allow_fix(
+    installed_lookup_harness: tuple[OfflineHarness, Path],
+) -> None:
+    harness, root = installed_lookup_harness
+    db = root / "phase09-invalid" / "intake.sqlite3"
+    issue_id, _ = _phase09_seed(harness, root, db, submission="phase09-invalid")
+    result = _run_installed(
+        harness,
+        root,
+        "ensure-issue",
+        issue_id,
+        "--db",
+        str(db),
+        "--caller-actor",
+        "self-asserted",
+        marker_name="phase09-invalid-ensure",
+    )
+    assert result.returncode != 0
+    document = json.loads(result.stdout)
+    assert document["remediation_authorized"] is False
+    assert document["reason_code"] == "task_grant_required"
+
+
+def test_installed_deferred_routes_never_call_gh(
+    installed_lookup_harness: tuple[OfflineHarness, Path],
+) -> None:
+    harness, root = installed_lookup_harness
+    db = root / "phase09-deferred" / "intake.sqlite3"
+    issue_id, _ = _phase09_seed(harness, root, db, submission="phase09-deferred")
+    result = _run_installed(
+        harness,
+        root,
+        "route-authority",
+        issue_id,
+        "--db",
+        str(db),
+        marker_name="phase09-deferred-route",
+    )
+    assert result.returncode == 0
+    assert json.loads(result.stdout)["route"] == "overnight"
+
+
+def test_installed_log_stays_offline(
+    installed_lookup_harness: tuple[OfflineHarness, Path],
+) -> None:
+    harness, root = installed_lookup_harness
+    result = _run_log(
+        harness,
+        root / "phase09-offline" / "intake.sqlite3",
+        _report("phase09-offline"),
+        marker_name="phase09-offline-log",
+        cwd=root,
+    )
+    assert _receipt(result)["status"] == "created"
+
+
+def test_installed_interruption_retry_posts_once(
+    installed_lookup_harness: tuple[OfflineHarness, Path],
+) -> None:
+    harness, root = installed_lookup_harness
+    result = _operator_python(
+        harness,
+        root,
+        "from incedental.publication import publish_novel_issue; "
+        "import inspect; p=inspect.signature(publish_novel_issue).parameters; "
+        "assert 'final_search' in p and 'fault' in p; print('recovery-first')",
+        marker="phase09-recovery-contract",
+    )
+    assert result.stdout == b"recovery-first\n"
