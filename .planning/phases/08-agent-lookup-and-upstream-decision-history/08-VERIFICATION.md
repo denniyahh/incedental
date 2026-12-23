@@ -131,6 +131,19 @@ No additional Phase 08 requirements are orphaned from the seven plans.
 
 None.
 
+## Generated decision coverage on PR #44
+
+Test-only commit `4c9966f50b2f3f861d633bdc1850cbd7f5a9fd66` adds two Hypothesis properties through the normal intake entry point and a fresh SQLite store for each generated example. Both properties passed locally with 100 generated examples each using Hypothesis `6.177.1` and `HYPOTHESIS_PROFILE=ci`. The [GitHub property-test run](https://github.com/denniyahh/incedental/actions/runs/51363197943) executed and passed both tests at this commit. The [dependency audit](https://github.com/denniyahh/incedental/actions/runs/51363197840) also passed.
+
+| Property | Isolated failing control |
+|---|---|
+| Suppression requires matching recorded version and revision. Changed or missing coordinates stay pending without a suppression snapshot. | Removing the revision comparison returned `recurrence` for an observation missing its revision. |
+| A located fix preserves a material-change assessment and prior evidence when the new observation lacks coordinates. | Substituting active timeline membership for coordinate coverage returned `uncertain_version` instead of `material_change`. |
+
+The regular suite passed locally with 1,047 tests and 51 subtests. Both opt-in Gitleaks controls passed in a separate run. The two live advisory tests were skipped locally. Ruff, formatting, and strict mypy passed.
+
+The existing installed CLI and lookup examples cover read-only operation. These new properties target decision coverage and reassessment (HIS-03).
+
 ## Issue #40 controls
 
 | Finding | Behavior verified on `fad8b6e` |
