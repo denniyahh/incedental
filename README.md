@@ -173,6 +173,98 @@ Keep the successful receipt's `observation_id`. Do not add lookup status or priv
 fields to the observation JSON. Rejected input is screened before persistence and safe errors omit
 the rejected value. These local commands authorize no network, GitHub, or other remote action.
 
+## Immediate-fix authority and publication
+
+This workflow separates the operator-controlled Python process from the ordinary agent CLI. The
+operator verifies the current task, records repository policy, and manages a finite scoped grant.
+The agent can consume that state but cannot issue, select, revoke, extend, or revive a grant.
+Caller actor/reference fields are audit data only. An actor able to run arbitrary operator code or
+write the private SQLite file already controls this trust boundary.
+
+First record the benign observation offline and retain its returned `issue_id` as `ISSUE_ID`:
+
+<!-- incedental-phase09-public-evidence -->
+```json
+{
+  "submission_key": "installed-immediate-fix",
+  "target": {"name": "example-lib", "ecosystem": "python"},
+  "title": "Private local title",
+  "observed_behavior": "private local diagnostic",
+  "operation": "build",
+  "diagnostic": {"component": "resolver", "condition": "artifact missing"},
+  "dependency_version": "1.2.3",
+  "publishable_text": "Title: Benign resolver artifact failure\nAffected: version=1.2.3\nSteps: Run the synthetic resolver once\nExpected: artifact resolves\nActual: artifact remains missing\nAttribution:\nIntroduced by: example-author\n"
+}
+```
+
+The labeled public text is deliberate disclosure. `Title`, `Affected`, `Steps`, `Expected`,
+`Actual`, and required attribution must agree with the trusted verification. Private titles,
+diagnostics, paths, caller JSON, and unselected observations are never fallback report content.
+
+Record policy and the unique destination with `incedental record-policy`. Ownership, filing,
+commenting, and remediation permissions remain independent. Use an explicit no-template rule or a
+current pinned template profile, digest, and field mapping.
+
+<!-- incedental-phase09-operator:start -->
+Run grant lifecycle operations only in the operator-controlled installed interpreter:
+
+```python
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from incedental.authority import (
+    inspect_task_grant,
+    register_task_grant,
+    revoke_task_grant,
+)
+
+DB = Path("./private/intake.sqlite3")
+ISSUE_ID = "replace-with-offline-intake-issue-id"
+now = datetime.now(UTC)
+grant = register_task_grant(
+    DB,
+    issue_id=ISSUE_ID,
+    repository="example/project",
+    action="immediate_remediation",
+    issuer="operator:confirmed-session",
+    task_ref="operator-confirmed-task-reference",
+    issued_at=(now - timedelta(minutes=1)).isoformat(),
+    expires_at=(now + timedelta(hours=1)).isoformat(),
+)
+print(inspect_task_grant(DB, grant_id=grant.grant_id))
+print(
+    revoke_task_grant(
+        DB,
+        grant_id=grant.grant_id,
+        issuer="operator:confirmed-session",
+        reason_code="task_complete",
+    )
+)
+print(inspect_task_grant(DB, grant_id=grant.grant_id))
+```
+<!-- incedental-phase09-operator:end -->
+
+Exact issuance replay returns the original grant and never revives a revoked grant. A replacement
+needs a new operator-confirmed task reference. The normal agent entry point is consumption-only:
+
+```sh
+incedental ensure-issue "$ISSUE_ID" --db "$DB" \
+  --caller-actor "agent:audit-only" --caller-reference "task:audit-only"
+```
+
+Proceed only when the result contains a verified issue number and URL, accepted attribution, and
+`"remediation_authorized": true`. Every invalid grant, queued/deferred route, verification hold,
+or pending reconciliation means no immediate-fix authority.
+
+For novel work, the installed trusted producer passes its callable to
+`investigate_novel_issue`; it never supplies a precomputed assertion. Only the committed winner
+invokes the benign reproduction and control. Publication then uses selected public rows, refreshes
+complete duplicate coverage, commits the dispatch claim, and creates once or reconciles forever.
+Standing filing policy needs no second approval but never grants comment or remediation permission.
+
+`overnight` and `deferred` are local outcomes, not scheduled work. Phase 10 owns scheduling,
+Phase 11 owns morning review and Jev, and Phase 12 owns legacy migration and cutover.
+
 ## Staged secret scanning
 
 Install [Gitleaks 8.30.1](https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1)
