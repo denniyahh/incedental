@@ -418,9 +418,15 @@ def test_preflight_gates_verifier_start(tmp_path: Path, coverage: object) -> Non
 
 def test_stale_investigation_cannot_complete(tmp_path: Path) -> None:
     db = _publication_db(tmp_path)
-    claimed = publication.claim_novel_investigation(
-        db, issue_id="issue-1", verifier=_trusted_verifier()
-    )
+    coverage = [_coverage()]
+    scopes: list[object] = []
+
+    def preflight(scope: object) -> object:
+        scopes.append(scope)
+        return coverage[0]
+
+    verifier = publication.TrustedVerifier("trusted-verifier", preflight)
+    claimed = publication.claim_novel_investigation(db, issue_id="issue-1", verifier=verifier)
     assert claimed.owner_token is not None
     with pytest.raises(publication.PublicationError, match="investigation_owner_mismatch"):
         publication.record_publication_verification(
@@ -429,6 +435,16 @@ def test_stale_investigation_cannot_complete(tmp_path: Path) -> None:
             owner_token=f"{claimed.owner_token}-wrong",
             generation=claimed.generation,
             results=(),
+        )
+    coverage[0] = _coverage(publication.DuplicateCandidate("issue", 99, "open", "new match", "url"))
+    with pytest.raises(publication.PublicationError, match="investigation_preflight_changed"):
+        publication.record_publication_verification(
+            db,
+            claim_id=claimed.claim_id,
+            owner_token=claimed.owner_token,
+            generation=claimed.generation,
+            results=_reproduction(scopes[-1]),
+            verifier=verifier,
         )
     connection = open_intake_db(db)
     assert connection.execute(
