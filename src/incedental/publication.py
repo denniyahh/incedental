@@ -503,6 +503,7 @@ def record_publication_verification(
     owner_token: str,
     generation: str,
     results: Sequence[ReproductionResult],
+    verifier: TrustedVerifier | None = None,
 ) -> None:
     """Conditionally complete only the matching owner and frozen material generation."""
     connection = open_intake_db(db_path)
@@ -519,14 +520,25 @@ def record_publication_verification(
                 raise PublicationError("investigation_owner_mismatch")
             if claim[1] != generation or claim[4] != "claimed":
                 raise PublicationError("investigation_stale")
-            scope, _ = _load_investigation_scope(connection, str(claim[0]))
+            scope, policies = _load_investigation_scope(connection, str(claim[0]))
             if scope.generation != generation:
                 raise PublicationError("investigation_generation_changed")
+            preflight = json.loads(str(claim[2]))
+            if verifier is not None:
+                if verifier.name != preflight.get("verifier"):
+                    raise PublicationError("investigation_verifier_changed")
+                refreshed_coverage = verifier.preflight(scope)
+                refreshed_disposition = fold_current_publication(
+                    refreshed_coverage,
+                    coordinates=scope.coordinates,
+                    policies=policies,
+                )
+                if refreshed_disposition.disposition != "novel":
+                    raise PublicationError("investigation_preflight_changed")
             by_coordinate = {result.coordinate: result for result in results}
             if set(by_coordinate) != set(scope.coordinates):
                 _abandon_claim(connection, claim_id)
                 raise PublicationError("verification_scope_incomplete")
-            preflight = json.loads(str(claim[2]))
             verifier_name = str(preflight["verifier"])
             for coordinate in scope.coordinates:
                 result = by_coordinate[coordinate]
@@ -639,6 +651,7 @@ def investigate_novel_issue(
             owner_token=claim.owner_token,
             generation=claim.generation,
             results=results,
+            verifier=verifier,
         )
     except PublicationError as error:
         return InvestigationResult("held", error.code, claim.claim_id, claim.generation)
