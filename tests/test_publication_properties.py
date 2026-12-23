@@ -197,3 +197,51 @@ def test_uncovered_coordinates_never_inherit_active_policy(covered: int, uncover
         "reassess",
         "coordinate_policy_uncovered",
     )
+
+
+@settings(max_examples=40, deadline=None)
+@given(
+    field=st.sampled_from(
+        (
+            "destination",
+            "title",
+            "body",
+            "labels",
+            "operation_id",
+            "policy_revision",
+            "grant_id",
+            "grant_generation",
+            "investigation_generation",
+            "observation_ids",
+            "text_digests",
+            "caller_actor",
+            "caller_reference",
+            "search_generation",
+        )
+    ),
+    suffix=st.from_regex(r"[A-Za-z0-9]{1,12}", fullmatch=True),
+)
+def test_binding_retry_inventory_properties(field: str, suffix: str) -> None:
+    baseline: dict[str, object] = {
+        "destination": "example/project",
+        "title": "Benign failure",
+        "body": "Public body",
+        "labels": ["bug"],
+        "operation_id": "a" * 32,
+        "policy_revision": "r1",
+        "grant_id": "g1",
+        "grant_generation": 0,
+        "investigation_generation": "i1",
+        "observation_ids": ["obs-1"],
+        "text_digests": ["digest-1"],
+        "caller_actor": "agent:test",
+        "caller_reference": "request:test",
+        "search_generation": "search-1",
+    }
+    changed = dict(baseline)
+    value = changed[field]
+    changed[field] = [*value, suffix] if isinstance(value, list) else f"{value}-{suffix}"
+
+    assert publication_module.publication_action_binding(changed) != (
+        publication_module.publication_action_binding(baseline)
+    )

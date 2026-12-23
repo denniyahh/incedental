@@ -4,12 +4,12 @@ import json
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-from incedental import github, publication
+from incedental import authority, github, publication
 from incedental.decisions import PolicyResult
 from incedental.github import Issue
 from incedental.intake_db import initialize_schema, open_intake_db, write_transaction
@@ -499,3 +499,219 @@ def test_private_fields_never_supply_publishable_content(tmp_path: Path) -> None
     connection.close()
     after = publication.select_publication_evidence(db, issue_id="issue-1")
     assert before == after
+
+
+STRUCTURED_PUBLIC = """Title: Benign artifact resolution failure
+Affected: version=1.0.0
+Steps: Run the synthetic resolver once
+Expected: artifact resolves
+Actual: artifact remains missing
+Attribution:
+Introduced by: example-author
+"""
+
+
+def _filing_db(tmp_path: Path) -> Path:
+    db = _publication_db(tmp_path)
+    connection = open_intake_db(db)
+    with write_transaction(connection):
+        connection.execute(
+            "UPDATE publishable_texts SET text=? WHERE observation_id='obs-1'",
+            (STRUCTURED_PUBLIC,),
+        )
+    connection.close()
+    policy = authority.record_repository_policy(
+        db,
+        issue_id="issue-1",
+        repository=REPOSITORY,
+        ownership="personal",
+        filing_permitted=True,
+        commenting_permitted=False,
+        remediation_permitted=True,
+        destination=REPOSITORY,
+        rule_source="https://example.invalid/contributing",
+        rule_revision="policy-filing-r1",
+        template_required=False,
+        attribution_section="Attribution:",
+        attribution_fields={"Introduced by": "example-author"},
+        no_template_rule=True,
+    )
+    assert policy.status == "policy_recorded"
+    now = datetime.now(UTC)
+    authority.register_task_grant(
+        db,
+        issue_id="issue-1",
+        repository=REPOSITORY,
+        action="immediate_remediation",
+        issuer="operator:pytest",
+        task_ref="filing-task",
+        issued_at=(now - timedelta(minutes=1)).isoformat(),
+        expires_at=(now + timedelta(hours=1)).isoformat(),
+    )
+    verified = publication.investigate_novel_issue(
+        db, issue_id="issue-1", verifier=_trusted_verifier(), reproduce=_reproduction
+    )
+    assert verified.status == "verified"
+    return db
+
+
+def _post_calls(root: Path) -> list[list[object]]:
+    return [call for call in _calls(root) if call[0][:2] == ["issue", "create"]]
+
+
+def _publish(
+    db: Path,
+    fake_gh: Path,
+    *,
+    final: publication.DuplicateCoverage | None = None,
+    patterns: tuple[str, ...] = (),
+    fault: str | None = None,
+) -> object:
+    return publication.publish_novel_issue(
+        db,
+        issue_id="issue-1",
+        initial_coverage=publication.fold_duplicate_coverage(()),
+        final_search=lambda _scope: final or publication.fold_duplicate_coverage(()),
+        profile_patterns=patterns,
+        caller_actor="agent:test",
+        caller_reference="request:test",
+        fault=fault,
+    )
+
+
+def test_exact_binding_invalidates_each_material_mutation() -> None:
+    baseline = {
+        "destination": REPOSITORY,
+        "title": "Benign failure",
+        "body": "Public body",
+        "labels": ["bug"],
+        "operation_id": "a" * 32,
+        "policy_revision": "r1",
+        "grant_id": "g1",
+        "grant_generation": 0,
+        "investigation_generation": "i1",
+        "observation_ids": ["obs-1"],
+        "text_digests": ["d1"],
+        "caller_actor": "agent:test",
+        "caller_reference": "request:test",
+        "search_generation": "s1",
+    }
+    original = publication.publication_action_binding(baseline)
+    for key in baseline:
+        changed = dict(baseline)
+        changed[key] = ["changed"] if isinstance(changed[key], list) else f"{changed[key]}-changed"
+        assert publication.publication_action_binding(changed) != original
+
+
+def test_grant_freshness_blocks_remote_and_final_remediation_handoff(
+    tmp_path: Path, fake_gh: Path
+) -> None:
+    db = _filing_db(tmp_path)
+    connection = open_intake_db(db)
+    grant_id = str(connection.execute("SELECT grant_id FROM task_grants").fetchone()[0])
+    connection.close()
+    authority.revoke_task_grant(
+        db, grant_id=grant_id, issuer="operator:pytest", reason_code="cancelled"
+    )
+    denied = _publish(db, fake_gh)
+    assert denied.remediation_authorized is False
+    assert _post_calls(fake_gh) == []
+
+
+def test_public_report_requires_verified_content_and_applicable_rules(tmp_path: Path) -> None:
+    db = _filing_db(tmp_path)
+    report = publication.render_publication_report(db, issue_id="issue-1")
+    assert report.title == "Benign artifact resolution failure"
+    assert "Private" not in report.body
+    connection = open_intake_db(db)
+    with write_transaction(connection):
+        connection.execute(
+            "UPDATE publishable_texts SET text='Title: incomplete' WHERE observation_id='obs-1'"
+        )
+    connection.close()
+    with pytest.raises(publication.PublicationError, match="public_report_incomplete"):
+        publication.render_publication_report(db, issue_id="issue-1")
+
+
+def test_screened_marker_body_precedes_intent_and_remote_call(
+    tmp_path: Path, fake_gh: Path
+) -> None:
+    db = _filing_db(tmp_path)
+    denied = _publish(db, fake_gh, patterns=("synthetic resolver",))
+    assert denied.reason_code == "payload_screening_failed"
+    connection = open_intake_db(db)
+    assert connection.execute("SELECT COUNT(*) FROM publication_actions").fetchone() == (0,)
+    connection.close()
+    assert _post_calls(fake_gh) == []
+
+
+def test_prepared_crash_resumes_once_after_revalidation(tmp_path: Path, fake_gh: Path) -> None:
+    db = _filing_db(tmp_path)
+    prepared = _publish(db, fake_gh, fault="after_prepare")
+    assert prepared.reason_code == "prepared_for_resume"
+    assert _post_calls(fake_gh) == []
+    resumed = _publish(db, fake_gh)
+    assert resumed.outcome == "created"
+    assert len(_post_calls(fake_gh)) == 1
+
+
+def test_dispatch_claim_crash_never_reopens_send(tmp_path: Path, fake_gh: Path) -> None:
+    db = _filing_db(tmp_path)
+    claimed = _publish(db, fake_gh, fault="after_dispatch_claim")
+    assert claimed.reason_code == "pending_reconciliation"
+    assert _post_calls(fake_gh) == []
+    retry = _publish(db, fake_gh)
+    assert retry.reason_code == "pending_reconciliation"
+    assert _post_calls(fake_gh) == []
+
+
+def test_final_duplicate_race_stops_create_and_retains_match(tmp_path: Path, fake_gh: Path) -> None:
+    db = _filing_db(tmp_path)
+    duplicate = publication.fold_duplicate_coverage(
+        (publication.DuplicateCandidate("issue", 77, "open", "match", "url"),)
+    )
+    result = _publish(db, fake_gh, final=duplicate)
+    assert result.reason_code == "final_duplicate_found"
+    assert _post_calls(fake_gh) == []
+
+
+def test_post_success_interruption_reconciles_one_issue(tmp_path: Path, fake_gh: Path) -> None:
+    assert hasattr(publication, "publish_novel_issue"), "publication dispatch state machine missing"
+    db = _filing_db(tmp_path)
+    _settings(fake_gh, reply="lost")
+    first = _publish(db, fake_gh)
+    assert first.reason_code == "pending_reconciliation"
+    assert len(_post_calls(fake_gh)) == 1
+    _settings(fake_gh)
+    recovered = _publish(db, fake_gh)
+    assert recovered.outcome == "reconciled"
+    assert recovered.number == 101
+    assert len(_post_calls(fake_gh)) == 1
+
+
+def test_missing_or_ambiguous_reconciliation_never_reposts(tmp_path: Path, fake_gh: Path) -> None:
+    db = _filing_db(tmp_path)
+    _publish(db, fake_gh, fault="after_dispatch_claim")
+    for rows in ([], [_issue(88), _issue(89)]):
+        _seed(fake_gh, rows)
+        result = _publish(db, fake_gh)
+        assert result.reason_code == "pending_reconciliation"
+        assert _post_calls(fake_gh) == []
+
+
+def test_concurrent_ensure_calls_converge(tmp_path: Path, fake_gh: Path) -> None:
+    db = _filing_db(tmp_path)
+    barrier = threading.Barrier(2)
+
+    def run() -> object:
+        barrier.wait()
+        return _publish(db, fake_gh)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = tuple(pool.map(lambda _index: run(), range(2)))
+    assert len(_post_calls(fake_gh)) == 1
+    assert any(result.outcome in {"created", "reconciled"} for result in results)
+    connection = open_intake_db(db)
+    assert connection.execute("SELECT COUNT(*) FROM publication_effects").fetchone() == (1,)
+    assert connection.execute("SELECT COUNT(*) FROM issue_links").fetchone() == (1,)
+    connection.close()
