@@ -24,3 +24,9 @@
 - The summary identifies the decision, claim, and typed evidence paths and records the extra Phase 08 fixture updates. The callback count applies to the tested two-connection scenario with synthetic functional evidence.
 - Gitleaks reported no findings in four plan commits. The 89 example tests, six CI-profile properties, and local static gates passed as recorded. Hosted CI remains unverified.
 - Graphify rebuilt after the implementation. The schema-drift and UI checks did not block, and the codebase-drift check skipped without a structure map. The tests exercised disposable databases and simulated GitHub access.
+
+## Wave 4 — 09-05
+
+- The summary identifies the bound payload, dispatch claim, and recovery paths. It distinguishes the earlier 90-second pass from the final 123-test run that needed a 180-second bound.
+- Gitleaks reported no findings in four plan commits. Seven CI-profile properties and the local static gates passed as recorded. Hosted CI remains unverified.
+- The dispatch, lost-reply, and recovery claims are scoped to fake GitHub and disposable databases.
