@@ -5,11 +5,11 @@ milestone_name: Dependency Incident Management MVP
 current_phase: 09
 current_phase_name: Ownership Routing and GitHub Publication
 status: planning
-stopped_at: Phase 8 complete, ready to plan Phase 09
-last_updated: "2026-12-21T21:23:31.229Z"
+stopped_at: Session resumed, proceeding to Phase 09 context publication and planning
+last_updated: "2026-12-22T20:57:04.589Z"
 last_activity: 2026-12-21
 last_activity_desc: Extracted and curated Phase 08 learnings
-state_head: 7b2d8f465651ad07262db24e76d9d0f0bd954ba2
+state_head: d462287cd5ccc8d2f902e28f73c0232485616b46
 progress:
   total_phases: 6
   completed_phases: 2
@@ -162,6 +162,7 @@ Recent decisions affecting current work:
 - [Phase 08]: Optional briefing is context only; a concrete clue always triggers check before substantial diagnosis.
 - [Phase 08]: Unavailable handoffs keep only safe status, an allowlisted reason, and a later successful observation ID.
 - [Phase 08]: Installed read and decision commands deny child processes; fixture Git is permitted only for controlled log provenance.
+- [Phase 09]: [auto] Publish the approved Phase 09 planning records — The prior session's handoff remains local under GSD session ownership.
 
 ### Pending Todos
 
@@ -198,9 +199,9 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-14T19:48:03.347Z
-Stopped at: Phase 8 complete, ready to plan Phase 09
-Resume file: None
+Last session: 2026-12-22T20:57:04.429Z
+Stopped at: Session resumed, proceeding to Phase 09 context publication and planning
+Resume file: .planning/phases/09-ownership-routing-and-github-publication/09-CONTEXT.md
 
 ## Operator Next Steps
 
