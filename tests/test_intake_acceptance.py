@@ -2,6 +2,8 @@
 
 import json
 import os
+import shlex
+import shutil
 import sqlite3
 import stat
 import subprocess
@@ -10,6 +12,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
+
+import pytest
 
 import incedental
 from incedental.intake_db import APPLICATION_ID
@@ -202,6 +206,130 @@ def _environment(harness: OfflineHarness, marker: Path) -> dict[str, str]:
         "PYTHONPATH": os.pathsep.join(map(str, python_paths)),
         "XDG_DATA_HOME": str(harness.xdg),
     }
+
+
+def _read_environment(harness: OfflineHarness, marker: Path) -> dict[str, str]:
+    environment = _environment(harness, marker)
+    environment["INCEDENTAL_TEST_ALLOWED_EXECUTABLE"] = ""
+    return environment
+
+
+@pytest.fixture(scope="module")
+def installed_lookup_harness(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> tuple[OfflineHarness, Path]:
+    """Build and install the current wheel without source-checkout imports."""
+    root = tmp_path_factory.mktemp("installed-lookup")
+    uv = shutil.which("uv")
+    assert uv is not None, "uv is required for installed-wheel acceptance"
+    uv_environment = dict(os.environ)
+    uv_environment["UV_CACHE_DIR"] = str(root / "uv-cache")
+    dist = root / "dist"
+    dist.mkdir()
+    build = subprocess.run(
+        [uv, "--no-cache", "--offline", "build", "--out-dir", str(dist)],
+        capture_output=True,
+        check=False,
+        timeout=90,
+        cwd=PROJECT_ROOT,
+        env=uv_environment,
+    )
+    assert build.returncode == 0, build.stderr.decode("utf-8", "replace")
+    wheels = sorted(dist.glob("*.whl"))
+    assert len(wheels) == 1
+
+    environment = root / "environment"
+    created = subprocess.run(
+        [uv, "venv", "--python", sys.executable, str(environment)],
+        capture_output=True,
+        check=False,
+        timeout=30,
+        cwd=PROJECT_ROOT,
+        env=uv_environment,
+    )
+    assert created.returncode == 0, created.stderr.decode("utf-8", "replace")
+    python = environment / "bin" / "python"
+    installed = subprocess.run(
+        [
+            uv,
+            "pip",
+            "install",
+            "--python",
+            str(python),
+            "--no-deps",
+            str(wheels[0]),
+        ],
+        capture_output=True,
+        check=False,
+        timeout=30,
+        cwd=PROJECT_ROOT,
+        env=uv_environment,
+    )
+    assert installed.returncode == 0, installed.stderr.decode("utf-8", "replace")
+
+    guard_dir = root / "startup"
+    guard_dir.mkdir()
+    (guard_dir / "sitecustomize.py").write_text(OFFLINE_GUARD, encoding="utf-8")
+    fake_bin = root / "bin"
+    fake_bin.mkdir()
+    git_log = root / "git-calls.jsonl"
+    fake_git = fake_bin / "git"
+    fake_git.write_text(
+        f"#!{python}\n"
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        "with Path(os.environ['INCEDENTAL_FAKE_GIT_LOG']).open('a', encoding='utf-8') as f:\n"
+        "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        "args = sys.argv[1:]\n"
+        "if args[-3:] == ['remote', 'get-url', 'origin']:\n"
+        "    print('https://github.com/example/project.git')\n"
+        "elif args[-3:] == ['rev-parse', '--verify', 'HEAD']:\n"
+        "    print(os.environ['INCEDENTAL_FAKE_GIT_HEAD'])\n"
+        "else:\n"
+        "    raise SystemExit(17)\n",
+        encoding="utf-8",
+    )
+    fake_git.chmod(0o700)
+    home = root / "home"
+    xdg = root / "xdg"
+    home.mkdir(mode=0o700)
+    xdg.mkdir(mode=0o700)
+    harness = OfflineHarness(
+        console=environment / "bin" / "incedental",
+        python=python,
+        guard_dir=guard_dir,
+        fake_git=fake_git,
+        git_log=git_log,
+        home=home,
+        xdg=xdg,
+        source_override=None,
+    )
+    return harness, root
+
+
+def _run_installed(
+    harness: OfflineHarness,
+    root: Path,
+    *arguments: str,
+    payload: Mapping[str, object] | None = None,
+    allow_fixture_git: bool = False,
+    marker_name: str,
+) -> subprocess.CompletedProcess[bytes]:
+    marker = root / f"{marker_name}.guard"
+    environment = (
+        _environment(harness, marker) if allow_fixture_git else _read_environment(harness, marker)
+    )
+    result = subprocess.run(
+        [str(harness.console), *arguments],
+        input=None if payload is None else json.dumps(payload).encode(),
+        capture_output=True,
+        check=False,
+        timeout=30,
+        cwd=root,
+        env=environment,
+    )
+    assert marker.read_text(encoding="utf-8") == "loaded\n"
+    return result
 
 
 def _command(
@@ -603,7 +731,7 @@ def test_offline_intake_acceptance(tmp_path: Path) -> None:
     )
     assert migrated["status"] == "created"
     with sqlite3.connect(legacy_db) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (2,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (3,)
         assert connection.execute(
             "SELECT issue_id FROM issues WHERE issue_id = 'legacy-issue'"
         ).fetchone() == ("legacy-issue",)
@@ -670,3 +798,463 @@ def test_readme_intake_examples_are_executable(tmp_path: Path) -> None:
     with sqlite3.connect(db) as connection:
         assert connection.execute("SELECT count(*) FROM issues").fetchone() == (1,)
         assert connection.execute("SELECT count(*) FROM observations").fetchone() == (2,)
+
+
+def _lookup_documents() -> tuple[dict[str, object], dict[str, object]]:
+    check: dict[str, object] = {
+        "target": {"name": "example-lib", "ecosystem": "python"},
+        "operation": "install",
+        "diagnostic": {
+            "component": "resolver",
+            "condition": "dependency lookup failed",
+            "code": "E_RESOLVE",
+        },
+        "dependency_version": "1.2.3",
+        "dependency_revision": "dependency-revision",
+    }
+    briefing: dict[str, object] = {
+        "project": {"repository": "example/project", "revision": "project-head"},
+        "dependencies": [
+            {
+                "target": {"name": "example-lib", "ecosystem": "python"},
+                "dependency_version": "1.2.3",
+                "dependency_revision": "dependency-revision",
+            }
+        ],
+    }
+    return check, briefing
+
+
+def _json_success(result: subprocess.CompletedProcess[bytes]) -> dict[str, object]:
+    assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
+    assert result.stderr == b""
+    value = json.loads(result.stdout)
+    assert isinstance(value, dict)
+    return cast(dict[str, object], value)
+
+
+def test_installed_cli_lookup_history_acceptance(
+    installed_lookup_harness: tuple[OfflineHarness, Path],
+) -> None:
+    """Every Phase 08 public command works from the guarded installed wheel."""
+    harness, root = installed_lookup_harness
+    assert harness.source_override is None
+    assert harness.console.resolve().is_relative_to(root.resolve())
+    origin_marker = root / "origin.guard"
+    origin = subprocess.run(
+        [
+            str(harness.python),
+            "-c",
+            "import incedental,pathlib; print(pathlib.Path(incedental.__file__).resolve())",
+        ],
+        capture_output=True,
+        check=False,
+        timeout=20,
+        cwd=root,
+        env=_read_environment(harness, origin_marker),
+    )
+    assert origin.returncode == 0, origin.stderr.decode("utf-8", "replace")
+    assert Path(origin.stdout.decode().strip()).is_relative_to(root.resolve())
+    assert str(PROJECT_ROOT / "src") not in origin.stdout.decode()
+
+    network_marker = root / "installed-network.guard"
+    network = subprocess.run(
+        [str(harness.python), "-c", "import socket; socket.create_connection(('127.0.0.1', 9))"],
+        capture_output=True,
+        check=False,
+        timeout=20,
+        cwd=root,
+        env=_read_environment(harness, network_marker),
+    )
+    assert network.returncode != 0
+    assert b"offline guard blocked network access" in network.stderr
+
+    child_marker = root / "installed-child.guard"
+    child = subprocess.run(
+        [
+            str(harness.python),
+            "-c",
+            "import subprocess,sys; subprocess.run([sys.argv[1], '--version'])",
+            str(harness.fake_git),
+        ],
+        capture_output=True,
+        check=False,
+        timeout=20,
+        cwd=root,
+        env=_read_environment(harness, child_marker),
+    )
+    assert child.returncode != 0
+    assert b"offline guard blocked child command" in child.stderr
+    assert not harness.git_log.exists()
+
+    db = root / "private" / "lookup.sqlite3"
+    first = _json_success(
+        _run_installed(
+            harness,
+            root,
+            "log",
+            "--db",
+            str(db),
+            payload=_report("installed-lookup-history"),
+            allow_fixture_git=True,
+            marker_name="lookup-log",
+        )
+    )
+    issue_id = str(first["issue_id"])
+    observation_id = str(first["observation_id"])
+    decision = {
+        "issue_id": issue_id,
+        "source_ref": "https://github.com/example/project/issues/41#issuecomment-900",
+        "decision_date": "2026-12-14",
+        "disposition": "intended_behavior",
+        "rationale": "The maintainer confirmed the installed resolver contract.",
+        "attribution": "maintainer_statement",
+        "maintainer_attested": True,
+        "use_issue_coordinates": True,
+        "guidance": {
+            "text": "Keep the stable installed resolver configuration.",
+            "use_issue_coordinates": True,
+        },
+    }
+    recorded = _json_success(
+        _run_installed(
+            harness,
+            root,
+            "record-decision",
+            "--db",
+            str(db),
+            "--input",
+            "-",
+            "--format",
+            "json",
+            payload=decision,
+            marker_name="lookup-decision",
+        )
+    )
+    decision_id = str(recorded["decision_id"])
+    check, briefing = _lookup_documents()
+    checked = _json_success(
+        _run_installed(
+            harness,
+            root,
+            "check",
+            "--db",
+            str(db),
+            "--input",
+            "-",
+            "--format",
+            "json",
+            payload=check,
+            marker_name="lookup-check",
+        )
+    )
+    assert checked["status"] == "match"
+    assert checked["issue_id"] == issue_id
+    assert cast(dict[str, object], checked["policy"])["decision_id"] == decision_id
+
+    briefed = _json_success(
+        _run_installed(
+            harness,
+            root,
+            "brief",
+            "--db",
+            str(db),
+            "--input",
+            "-",
+            "--format",
+            "json",
+            payload=briefing,
+            marker_name="lookup-brief",
+        )
+    )
+    assert [item["issue_id"] for item in cast(list[dict[str, object]], briefed["items"])] == [
+        issue_id
+    ]
+
+    listed = _json_success(
+        _run_installed(
+            harness,
+            root,
+            "list",
+            "--db",
+            str(db),
+            "--resource",
+            "issues",
+            "--format",
+            "json",
+            marker_name="lookup-list",
+        )
+    )
+    searched = _json_success(
+        _run_installed(
+            harness,
+            root,
+            "search",
+            "--db",
+            str(db),
+            "--query",
+            "example-lib",
+            "--format",
+            "json",
+            marker_name="lookup-search",
+        )
+    )
+    assert cast(list[dict[str, object]], listed["records"])[0]["issue_id"] == issue_id
+    assert any(
+        record.get("issue_id") == issue_id
+        for record in cast(list[dict[str, object]], searched["records"])
+    )
+    for record_id in (issue_id, observation_id, decision_id):
+        shown = _json_success(
+            _run_installed(
+                harness,
+                root,
+                "show",
+                "--db",
+                str(db),
+                record_id,
+                "--format",
+                "json",
+                marker_name=f"lookup-show-{record_id}",
+            )
+        )
+        assert shown["status"] == "ok"
+
+    recurrence_payload = _report("installed-lookup-recurrence")
+    recurrence = _json_success(
+        _run_installed(
+            harness,
+            root,
+            "log",
+            "--db",
+            str(db),
+            payload=recurrence_payload,
+            allow_fixture_git=True,
+            marker_name="lookup-recurrence",
+        )
+    )
+    assert recurrence["status"] == "recurrence"
+    assert cast(dict[str, object], recurrence["policy_snapshot"])["decision_id"] == decision_id
+
+
+def test_installed_lookup_guard_rejects_fixture_git_for_reads(
+    installed_lookup_harness: tuple[OfflineHarness, Path],
+) -> None:
+    harness, root = installed_lookup_harness
+    allowed_marker = root / "allowed-git-control.guard"
+    allowed = subprocess.run(
+        [
+            str(harness.python),
+            "-c",
+            "import subprocess,sys; "
+            "subprocess.run([sys.argv[1], 'rev-parse', '--verify', 'HEAD'], check=True)",
+            str(harness.fake_git),
+        ],
+        capture_output=True,
+        check=False,
+        timeout=20,
+        cwd=root,
+        env=_environment(harness, allowed_marker),
+    )
+    assert allowed.returncode == 0, allowed.stderr.decode("utf-8", "replace")
+    marker = root / "read-git-control.guard"
+    denied = subprocess.run(
+        [
+            str(harness.python),
+            "-c",
+            "import subprocess,sys; subprocess.run([sys.argv[1], 'rev-parse', '--verify', 'HEAD'])",
+            str(harness.fake_git),
+        ],
+        capture_output=True,
+        check=False,
+        timeout=20,
+        cwd=root,
+        env=_read_environment(harness, marker),
+    )
+    assert denied.returncode != 0
+    assert b"offline guard blocked child command" in denied.stderr
+    assert harness.git_log.is_file(), "the controlled log path must have invoked fixture Git"
+
+
+def test_installed_lookup_rejected_secret_neither_persists_nor_echoes(
+    installed_lookup_harness: tuple[OfflineHarness, Path],
+) -> None:
+    harness, root = installed_lookup_harness
+    db = root / "private-rejected" / "lookup.sqlite3"
+    accepted = _json_success(
+        _run_installed(
+            harness,
+            root,
+            "log",
+            "--db",
+            str(db),
+            payload=_report("rejected-secret-baseline"),
+            allow_fixture_git=True,
+            marker_name="rejected-baseline",
+        )
+    )
+    issue_id = str(accepted["issue_id"])
+    before = (0,)
+    rejected = {
+        "issue_id": issue_id,
+        "source_ref": "https://github.com/example/project/issues/41#issuecomment-901",
+        "decision_date": "2026-12-15",
+        "disposition": "wont_fix",
+        "rationale": PRIVATE_REJECTED,
+        "attribution": "maintainer_statement",
+        "maintainer_attested": True,
+        "use_issue_coordinates": True,
+    }
+    result = _run_installed(
+        harness,
+        root,
+        "record-decision",
+        "--db",
+        str(db),
+        "--input",
+        "-",
+        "--format",
+        "json",
+        payload=rejected,
+        marker_name="lookup-rejected",
+    )
+    assert result.returncode == 2
+    assert PRIVATE_REJECTED.encode() not in result.stdout + result.stderr
+    assert PRIVATE_REJECTED.encode() not in db.read_bytes()
+    assert PRIVATE_REJECTED not in harness.git_log.read_text(encoding="utf-8")
+    with sqlite3.connect(db) as connection:
+        assert connection.execute("SELECT count(*) FROM upstream_decisions").fetchone() == before
+
+
+def test_readme_lookup_examples_are_executable(
+    installed_lookup_harness: tuple[OfflineHarness, Path],
+) -> None:
+    harness, root = installed_lookup_harness
+    readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
+    start = "<!-- incedental-lookup-commands:start -->"
+    end = "<!-- incedental-lookup-commands:end -->"
+    assert start in readme and end in readme
+    commands_section = readme.split(start, 1)[1].split(end, 1)[0]
+    commands = commands_section.split("```sh\n", 1)[1].split("\n```", 1)[0]
+    for command in (
+        "incedental brief",
+        "incedental check",
+        "incedental list",
+        "incedental search",
+        "incedental show",
+        "incedental record-decision",
+        "incedental log",
+    ):
+        assert command in commands
+
+    db = root / "private-readme" / "lookup.sqlite3"
+    baseline = _json_success(
+        _run_installed(
+            harness,
+            root,
+            "log",
+            "--db",
+            str(db),
+            payload=_report("readme-baseline"),
+            allow_fixture_git=True,
+            marker_name="readme-baseline",
+        )
+    )
+    baseline_decision = {
+        "issue_id": baseline["issue_id"],
+        "source_ref": "https://github.com/example/project/issues/41#issuecomment-900",
+        "decision_date": "2026-12-14",
+        "disposition": "intended_behavior",
+        "rationale": "The maintainer confirmed the installed resolver contract.",
+        "attribution": "maintainer_statement",
+        "maintainer_attested": True,
+        "use_issue_coordinates": True,
+        "guidance": {
+            "text": "Keep the stable installed resolver configuration.",
+            "use_issue_coordinates": True,
+        },
+    }
+    _json_success(
+        _run_installed(
+            harness,
+            root,
+            "record-decision",
+            "--db",
+            str(db),
+            "--input",
+            "-",
+            "--format",
+            "json",
+            payload=baseline_decision,
+            marker_name="readme-baseline-decision",
+        )
+    )
+    with sqlite3.connect(db) as connection:
+        issue_id, observation_id, decision_id = connection.execute(
+            "SELECT i.issue_id, o.observation_id, d.decision_id "
+            "FROM issues i JOIN observations o ON o.issue_id = i.issue_id "
+            "JOIN upstream_decisions d ON d.issue_id = i.issue_id "
+            "ORDER BY o.accepted_at, d.append_sequence LIMIT 1"
+        ).fetchone()
+    check, briefing = _lookup_documents()
+    paths = {
+        "$DB": str(db),
+        "$DEPENDENCIES": str(root / "readme-dependencies.json"),
+        "$CHECK": str(root / "readme-check.json"),
+        "$DECISION": str(root / "readme-decision.json"),
+        "$OBSERVATION": str(root / "readme-observation.json"),
+        "$ISSUE_ID": str(issue_id),
+        "$OBSERVATION_ID": str(observation_id),
+        "$DECISION_ID": str(decision_id),
+    }
+    Path(paths["$DEPENDENCIES"]).write_text(json.dumps(briefing), encoding="utf-8")
+    Path(paths["$CHECK"]).write_text(json.dumps(check), encoding="utf-8")
+    Path(paths["$DECISION"]).write_text(
+        json.dumps(
+            {
+                "issue_id": issue_id,
+                "source_ref": "https://github.com/example/project/issues/41#issuecomment-900",
+                "decision_date": "2026-12-14",
+                "disposition": "intended_behavior",
+                "rationale": "The maintainer confirmed the installed resolver contract.",
+                "attribution": "maintainer_statement",
+                "maintainer_attested": True,
+                "use_issue_coordinates": True,
+                "guidance": {
+                    "text": "Keep the stable installed resolver configuration.",
+                    "use_issue_coordinates": True,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    Path(paths["$OBSERVATION"]).write_text(
+        json.dumps(_report("readme-lookup-observation")), encoding="utf-8"
+    )
+    for index, line in enumerate(commands.splitlines()):
+        tokens = shlex.split(line)
+        assert tokens[0] == "incedental"
+        substituted = [paths.get(token, token) for token in tokens[1:]]
+        result = _run_installed(
+            harness,
+            root,
+            *substituted,
+            allow_fixture_git=tokens[1] == "log",
+            marker_name=f"readme-command-{index}",
+        )
+        assert result.returncode == 0, f"{line}: {result.stderr.decode('utf-8', 'replace')}"
+
+    typo = _run_installed(
+        harness,
+        root,
+        "check",
+        "--db",
+        str(db),
+        "--input",
+        "-",
+        "--format",
+        "yaml",
+        payload=_lookup_documents()[0],
+        marker_name="readme-flag-mutation",
+    )
+    assert typo.returncode != 0

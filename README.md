@@ -93,6 +93,86 @@ successful `log` call has committed the local observation before returning. The 
 incident workflow remains authoritative for that legacy workflow until the planned coordinated
 cutover; local intake does not edit the Markdown ledger.
 
+## Local lookup and sourced history
+
+Use the local commands before substantial diagnosis when a dependency and concrete clue are known.
+`brief` is optional session context; it does not replace `check` and neither command records an
+occurrence. `match`, `candidates`, `no_match`, and `unavailable` are distinct outcomes. Guidance is
+actionable only when the returned policy is applicable. An unavailable or uninitialized store is a
+safe nonzero result; continue local diagnosis and do not reinterpret it as no match.
+
+The examples below are executable against an installed wheel. Set `DB` to a private store and
+materialize the marked JSON documents as `DEPENDENCIES`, `CHECK`, `DECISION`, and `OBSERVATION`.
+Use the stable IDs emitted by the preceding commands for `ISSUE_ID`, `OBSERVATION_ID`, and
+`DECISION_ID`. JSON is required for paging so `next_cursor` can be passed unchanged to
+`--decision-after`.
+
+<!-- incedental-lookup-brief -->
+```json
+{
+  "project": {"repository": "example/project", "revision": "project-head"},
+  "dependencies": [
+    {
+      "target": {"name": "example-lib", "ecosystem": "python"},
+      "dependency_version": "1.2.3",
+      "dependency_revision": "dependency-revision"
+    }
+  ]
+}
+```
+
+<!-- incedental-lookup-check -->
+```json
+{
+  "target": {"name": "example-lib", "ecosystem": "python"},
+  "operation": "install",
+  "diagnostic": {
+    "component": "resolver",
+    "condition": "dependency lookup failed",
+    "code": "E_RESOLVE"
+  },
+  "dependency_version": "1.2.3",
+  "dependency_revision": "dependency-revision"
+}
+```
+
+<!-- incedental-lookup-decision -->
+```json
+{
+  "issue_id": "ISSUE_ID",
+  "source_ref": "https://github.com/example/project/issues/41#issuecomment-900",
+  "decision_date": "2026-12-14",
+  "disposition": "intended_behavior",
+  "rationale": "The maintainer confirmed the installed resolver contract.",
+  "attribution": "maintainer_statement",
+  "maintainer_attested": true,
+  "use_issue_coordinates": true,
+  "guidance": {
+    "text": "Keep the stable installed resolver configuration.",
+    "use_issue_coordinates": true
+  }
+}
+```
+
+<!-- incedental-lookup-commands:start -->
+```sh
+incedental brief --db "$DB" --input "$DEPENDENCIES" --format json
+incedental check --db "$DB" --input "$CHECK" --format json
+incedental list --db "$DB" --resource issues --limit 10 --format json
+incedental search --db "$DB" --query example-lib --limit 10 --format json
+incedental show --db "$DB" "$ISSUE_ID" --decision-limit 10 --format json
+incedental show --db "$DB" "$OBSERVATION_ID" --format json
+incedental show --db "$DB" "$DECISION_ID" --format json
+incedental record-decision --db "$DB" --input "$DECISION" --format json
+incedental log --db "$DB" --input "$OBSERVATION"
+```
+<!-- incedental-lookup-commands:end -->
+
+Only call `log` after a failure was actually observed, including when a workaround later succeeds.
+Keep the successful receipt's `observation_id`. Do not add lookup status or private diagnostic
+fields to the observation JSON. Rejected input is screened before persistence and safe errors omit
+the rejected value. These local commands authorize no network, GitHub, or other remote action.
+
 ## Staged secret scanning
 
 Install [Gitleaks 8.30.1](https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1)

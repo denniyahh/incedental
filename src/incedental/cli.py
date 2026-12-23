@@ -2,18 +2,35 @@
 
 import argparse
 import json
+import sqlite3
 import sys
 import unicodedata
 from collections.abc import Sequence
 from pathlib import Path
-from typing import NoReturn
+from typing import NoReturn, cast
 
 from incedental.cluster import cluster_output
 from incedental.config import Profile, ProfileError, ProfileReadError, load_profile
+from incedental.decisions import DecisionError, read_decision_file, record_decision
 from incedental.execution_plan import load_approved_plan
 from incedental.executor import ExecutionError, execute_plan
 from incedental.github import GitHubError, find_mirrors, list_issues, parse_issue_numbers
 from incedental.intake import run_log
+from incedental.intake_db import IntakeDatabaseError
+from incedental.lookup import (
+    BriefingResult,
+    InspectionResult,
+    LookupError,
+    LookupResult,
+    brief_issues,
+    check_issue,
+    list_records,
+    read_briefing_request,
+    read_lookup_request,
+    search_records,
+    show_record,
+    unavailable_result,
+)
 from incedental.models import ExitCode
 from incedental.parser import (
     MAX_LOG_BYTES,
@@ -39,6 +56,15 @@ SUBCOMMANDS: tuple[str, ...] = (
     "check-fork-mirrors",
     "apply-status",
     "execute",
+)
+LOCAL_SUBCOMMANDS: tuple[str, ...] = (
+    "log",
+    "brief",
+    "check",
+    "record-decision",
+    "list",
+    "search",
+    "show",
 )
 # Escape controls, format characters, line separators and surrogates before display.
 UNSAFE_CHAR_CATEGORIES: frozenset[str] = frozenset({"Cc", "Cf", "Zl", "Zp", "Cs"})
@@ -69,7 +95,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--config", metavar="PATH")
     subparsers = parser.add_subparsers(dest="command", required=True)
     commands = {name: subparsers.add_parser(name, color=False) for name in SUBCOMMANDS}
-    commands["log"] = subparsers.add_parser("log", color=False)
+    commands.update({name: subparsers.add_parser(name, color=False) for name in LOCAL_SUBCOMMANDS})
     commands["pii-check"].add_argument("file", metavar="FILE")
     commands["check-fork-mirrors"].add_argument("--upstream-numbers", required=True, metavar="CSV")
     commands["apply-status"].add_argument("--updates", required=True, metavar="PATH")
@@ -78,7 +104,263 @@ def build_parser() -> argparse.ArgumentParser:
     commands["execute"].add_argument("--write", action="store_true")
     commands["log"].add_argument("--input", metavar="FILE", default=None)
     commands["log"].add_argument("--db", metavar="PATH", default=None)
+    commands["brief"].add_argument("--input", metavar="FILE", default=None)
+    commands["brief"].add_argument("--db", metavar="PATH", default=None)
+    commands["brief"].add_argument("--format", default="json")
+    commands["brief"].add_argument("--limit", default="10")
+    commands["check"].add_argument("--input", metavar="FILE", default=None)
+    commands["check"].add_argument("--db", metavar="PATH", default=None)
+    commands["check"].add_argument("--format", default="json")
+    commands["record-decision"].add_argument("--input", metavar="FILE", default=None)
+    commands["record-decision"].add_argument("--db", metavar="PATH", default=None)
+    commands["record-decision"].add_argument("--format", default="json")
+    commands["list"].add_argument("--db", metavar="PATH", default=None)
+    commands["list"].add_argument("--resource", required=True)
+    commands["list"].add_argument("--project")
+    commands["list"].add_argument("--target")
+    commands["list"].add_argument("--limit", default="10")
+    commands["list"].add_argument("--format", default="json")
+    commands["search"].add_argument("--db", metavar="PATH", default=None)
+    commands["search"].add_argument("--query", required=True)
+    commands["search"].add_argument("--resource", default="all")
+    commands["search"].add_argument("--project")
+    commands["search"].add_argument("--target")
+    commands["search"].add_argument("--limit", default="10")
+    commands["search"].add_argument("--format", default="json")
+    commands["show"].add_argument("record_id", metavar="ID")
+    commands["show"].add_argument("--db", metavar="PATH", default=None)
+    commands["show"].add_argument("--decision-limit", default="10")
+    commands["show"].add_argument("--decision-after")
+    commands["show"].add_argument("--format", default="json")
     return parser
+
+
+def _optional_profile_patterns(config: str | None) -> tuple[str, ...]:
+    if config is None:
+        return ()
+    try:
+        return load_profile(Path(config)).pii_patterns
+    except ProfileReadError as error:
+        raise LookupError(
+            "profile_unavailable",
+            field="config",
+            exit_code=ExitCode.RUNTIME,
+        ) from error
+    except ProfileError as error:
+        raise LookupError("invalid_profile", field="config") from error
+
+
+def _render_lookup_human(result: LookupResult) -> str:
+    document = result.as_dict()
+    if result.status == "match":
+        return f"match: {_escaped(str(document['issue_id']))}; next action: inspect_issue\n"
+    if result.status == "candidates":
+        lines = [f"candidates: {len(result.candidates)}; has more: {str(result.has_more).lower()}"]
+        for candidate in result.candidates:
+            candidate_reasons = cast(list[object], candidate["reason_codes"])
+            lines.append(
+                f"- {_escaped(str(candidate['issue_id']))}: "
+                f"{','.join(_escaped(str(reason)) for reason in candidate_reasons)}"
+            )
+        return "\n".join(lines) + "\n"
+    if result.status == "unavailable":
+        return f"unavailable: {_escaped(str(document['reason_code']))}; continue local diagnosis\n"
+    return "no_match: no known issue matched the supplied evidence\n"
+
+
+def _run_check(
+    *,
+    input_path: str | None,
+    db_path: Path | None,
+    output_format: str,
+    profile_patterns: Sequence[str],
+) -> int:
+    try:
+        request = read_lookup_request(input_path)
+        result = check_issue(request, db_path, profile_patterns=profile_patterns)
+    except LookupError as error:
+        if error.exit_code == ExitCode.RUNTIME and error.code == "output_screening_failed":
+            result = LookupResult("unavailable", reason_code=error.code)
+        else:
+            sys.stderr.buffer.write(error.output())
+            return error.exit_code
+    except (IntakeDatabaseError, sqlite3.Error) as error:
+        result = unavailable_result(error)
+    if output_format == "human":
+        sys.stdout.write(_render_lookup_human(result))
+    else:
+        sys.stdout.write(
+            json.dumps(result.as_dict(), separators=(",", ":"), ensure_ascii=True) + "\n"
+        )
+    return ExitCode.RUNTIME if result.status == "unavailable" else ExitCode.OK
+
+
+def _render_brief_human(result: BriefingResult) -> str:
+    lines: list[str] = []
+    for item in result.items:
+        policy = item.policy
+        next_action = _escaped(str(policy.get("next_action", "inspect_issue")))
+        line = f"{_escaped(item.issue_id)}: {_escaped(item.target_name)}; {next_action}"
+        guidance = policy.get("guidance")
+        if isinstance(guidance, str):
+            line += f"; workaround: {_escaped(guidance)}"
+        fixed_version = policy.get("fixed_version")
+        fixed_source = policy.get("fixed_source")
+        if isinstance(fixed_version, str):
+            line += f"; fixed version: {_escaped(fixed_version)}"
+        elif isinstance(fixed_source, str):
+            line += f"; fix: {_escaped(fixed_source)}"
+        conflicts = policy.get("conflicts")
+        if isinstance(conflicts, list):
+            sources = [
+                f"{_escaped(str(item.get('source_ref')))} "
+                f"({_escaped(str(item.get('decision_date')))})"
+                for item in conflicts
+                if isinstance(item, dict)
+            ]
+            if sources:
+                line += f"; review sources: {', '.join(sources)}"
+        lines.append(line)
+    return "\n".join(lines) + ("\n" if lines else "")
+
+
+def _write_brief_unavailable(result: LookupResult, *, output_format: str) -> int:
+    if output_format == "human":
+        sys.stderr.write(_render_lookup_human(result))
+    else:
+        sys.stderr.write(json.dumps(result.as_dict(), separators=(",", ":")) + "\n")
+    return ExitCode.RUNTIME
+
+
+def _run_brief(
+    *,
+    input_path: str | None,
+    db_path: Path | None,
+    output_format: str,
+    limit: int,
+    profile_patterns: Sequence[str],
+) -> int:
+    try:
+        request = read_briefing_request(input_path)
+        result = brief_issues(
+            request,
+            db_path,
+            limit=limit,
+            profile_patterns=profile_patterns,
+        )
+    except LookupError as error:
+        if error.exit_code == ExitCode.RUNTIME and error.code == "output_screening_failed":
+            return _write_brief_unavailable(
+                LookupResult("unavailable", reason_code=error.code), output_format=output_format
+            )
+        sys.stderr.buffer.write(error.output())
+        return error.exit_code
+    except (IntakeDatabaseError, sqlite3.Error) as error:
+        return _write_brief_unavailable(unavailable_result(error), output_format=output_format)
+    if output_format == "human":
+        sys.stdout.write(_render_brief_human(result))
+    else:
+        sys.stdout.write(
+            json.dumps(result.as_dict(), separators=(",", ":"), ensure_ascii=True) + "\n"
+        )
+    return ExitCode.OK
+
+
+def _run_record_decision(
+    *,
+    input_path: str | None,
+    db_path: Path | None,
+    profile_patterns: Sequence[str],
+) -> int:
+    try:
+        value = read_decision_file(input_path)
+        event = record_decision(value, db_path, profile_patterns=profile_patterns)
+    except DecisionError as error:
+        sys.stderr.buffer.write(error.output())
+        return error.exit_code
+    sys.stdout.write(json.dumps(event.as_dict(), separators=(",", ":"), ensure_ascii=True) + "\n")
+    return ExitCode.OK
+
+
+def _render_inspection_human(result: InspectionResult) -> str:
+    document = result.as_dict()
+    if document["status"] == "not_found":
+        return f"not_found: {_escaped(str(document['record_id']))}\n"
+    records = document.get("records")
+    if isinstance(records, list):
+        lines = [
+            _escaped(json.dumps(record, separators=(",", ":"), ensure_ascii=True))
+            for record in records
+        ]
+        lines.append(f"has_more: {str(bool(document.get('has_more'))).lower()}")
+        return "\n".join(lines) + "\n"
+    record = document.get("record")
+    if not isinstance(record, dict):
+        return "not_found\n"
+    lines = [_escaped(json.dumps(record, separators=(",", ":"), ensure_ascii=True))]
+    cursor = record.get("next_cursor")
+    if isinstance(cursor, str):
+        lines.append(f"next_cursor: {_escaped(cursor)}")
+    return "\n".join(lines) + "\n"
+
+
+def _integer_argument(value: str, field: str) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError) as error:
+        raise LookupError("invalid_value", field=field, rule="integer_1_to_32") from error
+
+
+def _run_inspection(args: argparse.Namespace, profile_patterns: Sequence[str]) -> int:
+    try:
+        if args.command == "list":
+            result = list_records(
+                None if args.db is None else Path(args.db),
+                resource=args.resource,
+                project=args.project,
+                target=args.target,
+                limit=_integer_argument(args.limit, "limit"),
+                profile_patterns=profile_patterns,
+            )
+        elif args.command == "search":
+            result = search_records(
+                None if args.db is None else Path(args.db),
+                query=args.query,
+                resource=args.resource,
+                project=args.project,
+                target=args.target,
+                limit=_integer_argument(args.limit, "limit"),
+                profile_patterns=profile_patterns,
+            )
+        else:
+            result = show_record(
+                None if args.db is None else Path(args.db),
+                args.record_id,
+                decision_limit=_integer_argument(args.decision_limit, "decision_limit"),
+                decision_after=args.decision_after,
+                profile_patterns=profile_patterns,
+            )
+    except LookupError as error:
+        sys.stderr.buffer.write(error.output())
+        return error.exit_code
+    except IntakeDatabaseError, sqlite3.Error:
+        unavailable = {
+            "schema_version": 1,
+            "status": "unavailable",
+            "reason_code": "database_unavailable",
+        }
+        if args.format == "human":
+            sys.stderr.write("unavailable: database_unavailable\n")
+        else:
+            sys.stderr.write(json.dumps(unavailable, separators=(",", ":")) + "\n")
+        return ExitCode.RUNTIME
+    if args.format == "human":
+        sys.stdout.write(_render_inspection_human(result))
+    else:
+        sys.stdout.write(
+            json.dumps(result.as_dict(), separators=(",", ":"), ensure_ascii=True) + "\n"
+        )
+    return ExitCode.OK
 
 
 def _report_profile_failure(config: str, error: ProfileError | ProfileReadError) -> int:
@@ -238,27 +520,87 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Run the CLI and return the process exit code."""
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "brief":
+        if args.format not in {"json", "human"}:
+            format_error = LookupError("invalid_value", field="format", rule="json_or_human")
+            sys.stderr.buffer.write(format_error.output())
+            return format_error.exit_code
+        try:
+            briefing_patterns = _optional_profile_patterns(args.config)
+            briefing_limit = _integer_argument(args.limit, "limit")
+        except LookupError as lookup_error:
+            sys.stderr.buffer.write(lookup_error.output())
+            return lookup_error.exit_code
+        return _run_brief(
+            input_path=args.input,
+            db_path=None if args.db is None else Path(args.db),
+            output_format=args.format,
+            limit=briefing_limit,
+            profile_patterns=briefing_patterns,
+        )
+    if args.command == "check":
+        if args.format not in {"json", "human"}:
+            format_error = LookupError("invalid_value", field="format", rule="json_or_human")
+            sys.stderr.buffer.write(format_error.output())
+            return format_error.exit_code
+        try:
+            lookup_patterns = _optional_profile_patterns(args.config)
+        except LookupError as lookup_error:
+            sys.stderr.buffer.write(lookup_error.output())
+            return lookup_error.exit_code
+        return _run_check(
+            input_path=args.input,
+            db_path=None if args.db is None else Path(args.db),
+            output_format=args.format,
+            profile_patterns=lookup_patterns,
+        )
     if args.command == "log":
-        patterns: tuple[str, ...] = ()
+        log_patterns: tuple[str, ...] = ()
         if args.config is not None:
             try:
-                patterns = load_profile(Path(args.config)).pii_patterns
+                log_patterns = load_profile(Path(args.config)).pii_patterns
             except ProfileReadError:
-                error = {"code": "profile_unavailable", "field": "config"}
-                sys.stderr.write(json.dumps(error, separators=(",", ":")) + "\n")
+                profile_failure = {"code": "profile_unavailable", "field": "config"}
+                sys.stderr.write(json.dumps(profile_failure, separators=(",", ":")) + "\n")
                 return ExitCode.RUNTIME
             except ProfileError:
-                error = {"code": "invalid_profile", "field": "config"}
-                sys.stderr.write(json.dumps(error, separators=(",", ":")) + "\n")
+                profile_failure = {"code": "invalid_profile", "field": "config"}
+                sys.stderr.write(json.dumps(profile_failure, separators=(",", ":")) + "\n")
                 return ExitCode.VALIDATION
         exit_code, stdout, stderr = run_log(
             input_path=args.input,
             db_path=None if args.db is None else Path(args.db),
-            profile_patterns=patterns,
+            profile_patterns=log_patterns,
         )
         sys.stdout.buffer.write(stdout)
         sys.stderr.buffer.write(stderr)
         return exit_code
+    if args.command == "record-decision":
+        if args.format != "json":
+            failure = DecisionError("invalid_value", field="format", rule="json")
+            sys.stderr.buffer.write(failure.output())
+            return failure.exit_code
+        try:
+            decision_patterns = _optional_profile_patterns(args.config)
+        except LookupError as lookup_error:
+            sys.stderr.buffer.write(lookup_error.output())
+            return lookup_error.exit_code
+        return _run_record_decision(
+            input_path=args.input,
+            db_path=None if args.db is None else Path(args.db),
+            profile_patterns=decision_patterns,
+        )
+    if args.command in {"list", "search", "show"}:
+        if args.format not in {"json", "human"}:
+            format_error = LookupError("invalid_value", field="format", rule="json_or_human")
+            sys.stderr.buffer.write(format_error.output())
+            return format_error.exit_code
+        try:
+            inspection_patterns = _optional_profile_patterns(args.config)
+        except LookupError as lookup_error:
+            sys.stderr.buffer.write(lookup_error.output())
+            return lookup_error.exit_code
+        return _run_inspection(args, inspection_patterns)
     if args.config is None:
         parser.error("the following arguments are required: --config")
     try:

@@ -12,11 +12,13 @@ from pathlib import Path
 APPLICATION_ID = 0x494E4344
 # Receipt JSON has an independent compatibility contract used by intake_store.
 SCHEMA_VERSION = 1
-DATABASE_SCHEMA_VERSION = 2
+DATABASE_SCHEMA_VERSION = 3
 PRIVATE_DIRECTORY_MODE = 0o700
 PRIVATE_FILE_MODE = 0o600
 BUSY_TIMEOUT_SECONDS = 5.0
 _SIDECAR_SUFFIXES = ("-journal", "-wal", "-shm")
+_SQLITE_HEADER_SIZE = 100
+_SQLITE_MAGIC = b"SQLite format 3\x00"
 _V1_TABLES = {"issues", "observations", "publishable_texts", "match_candidates"}
 _V2_TABLES = {
     *_V1_TABLES,
@@ -26,6 +28,19 @@ _V2_TABLES = {
     "processing_state",
     "authorization_events",
 }
+_V3_TABLES = {
+    *_V2_TABLES,
+    "upstream_decisions",
+    "upstream_decision_applicability",
+    "upstream_decision_guidance",
+    "upstream_decision_changes",
+    "upstream_decision_bindings",
+}
+_V3_TRIGGERS = {
+    "applicability_binding_invalidate_delete",
+    "applicability_binding_invalidate_replace",
+    "applicability_binding_invalidate_update",
+}
 
 
 class IntakeDatabaseError(OSError):
@@ -34,6 +49,14 @@ class IntakeDatabaseError(OSError):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+class ReadonlyIntakeConnection(sqlite3.Connection):
+    """A verified read transaction with immutable schema capability metadata."""
+
+    schema_version: int
+    schema_tables: frozenset[str]
+    database_path: Path
 
 
 def default_db_path() -> Path:
@@ -155,7 +178,7 @@ def open_existing_intake_db(path: Path | None) -> sqlite3.Connection | None:
             return connection
         if application_id != APPLICATION_ID or version < 1 or version > DATABASE_SCHEMA_VERSION:
             raise IntakeDatabaseError("unsupported_schema")
-        _require_tables(tables, _V1_TABLES if version == 1 else _V2_TABLES)
+        _require_schema_capabilities(connection, version, tables)
         _require_private_file(selected)
         _require_private_sidecars(selected)
     except IntakeDatabaseError:
@@ -191,7 +214,7 @@ def open_intake_db(path: Path | None) -> sqlite3.Connection:
             return connection
         if application_id != APPLICATION_ID or version < 1 or version > DATABASE_SCHEMA_VERSION:
             raise IntakeDatabaseError("unsupported_schema")
-        _require_tables(tables, _V1_TABLES if version == 1 else _V2_TABLES)
+        _require_schema_capabilities(connection, version, tables)
         if version < DATABASE_SCHEMA_VERSION:
             with write_transaction(connection):
                 migrate_schema(connection)
@@ -208,6 +231,85 @@ def open_intake_db(path: Path | None) -> sqlite3.Connection:
     if connection is None:
         raise IntakeDatabaseError("database_unavailable")
     return connection
+
+
+def open_readonly_intake_db(path: Path | None) -> ReadonlyIntakeConnection:
+    """Open one verified rollback-journal store in an engine-enforced read snapshot."""
+    selected = default_db_path() if path is None else path.expanduser()
+    descriptor: int | None = None
+    connection: ReadonlyIntakeConnection | None = None
+    try:
+        selected = selected.absolute()
+        _require_private_directory(selected.parent)
+        _require_private_file(selected)
+        for suffix in ("-wal", "-shm"):
+            try:
+                Path(f"{selected}{suffix}").lstat()
+            except FileNotFoundError:
+                continue
+            raise IntakeDatabaseError("unsupported_journal_format")
+        journal = Path(f"{selected}-journal")
+        if journal.exists():
+            _require_private_file(journal)
+
+        descriptor = os.open(
+            selected,
+            os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0),
+        )
+        preflight = os.fstat(descriptor)
+        header = os.read(descriptor, _SQLITE_HEADER_SIZE)
+        if (
+            len(header) != _SQLITE_HEADER_SIZE
+            or header[:16] != _SQLITE_MAGIC
+            or header[18:20] != b"\x01\x01"
+        ):
+            raise IntakeDatabaseError("unsupported_journal_format")
+
+        connection = sqlite3.connect(
+            f"{selected.as_uri()}?mode=ro",
+            uri=True,
+            factory=ReadonlyIntakeConnection,
+            autocommit=True,
+            timeout=BUSY_TIMEOUT_SECONDS,
+        )
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute(f"PRAGMA busy_timeout = {int(BUSY_TIMEOUT_SECONDS * 1000)}")
+        connection.execute("PRAGMA temp_store = MEMORY")
+        connection.execute("PRAGMA query_only = ON")
+        if connection.execute("PRAGMA query_only").fetchone() != (1,):
+            raise IntakeDatabaseError("readonly_barrier_unavailable")
+        journal_mode = str(connection.execute("PRAGMA journal_mode").fetchone()[0]).casefold()
+        if journal_mode == "wal":
+            raise IntakeDatabaseError("unsupported_journal_format")
+        current = selected.stat()
+        if (current.st_dev, current.st_ino) != (preflight.st_dev, preflight.st_ino):
+            raise IntakeDatabaseError("database_identity_changed")
+
+        connection.execute("BEGIN")
+        application_id, version, tables = _schema_identity(connection)
+        if application_id != APPLICATION_ID or version < 1 or version > DATABASE_SCHEMA_VERSION:
+            raise IntakeDatabaseError("unsupported_schema")
+        _require_schema_capabilities(connection, version, tables)
+        connection.schema_version = version
+        connection.schema_tables = frozenset(tables)
+        connection.database_path = selected
+        _require_private_file(selected)
+        return connection
+    except IntakeDatabaseError:
+        if connection is not None:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            connection.close()
+        raise
+    except (OSError, RuntimeError, ValueError, sqlite3.Error) as error:
+        if connection is not None:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            connection.close()
+        raise IntakeDatabaseError("database_unavailable") from error
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
 
 
 @contextmanager
@@ -229,7 +331,14 @@ def write_transaction(connection: sqlite3.Connection) -> Iterator[None]:
         connection.execute("ROLLBACK")
         raise
     else:
-        connection.execute("COMMIT")
+        try:
+            connection.execute("COMMIT")
+        except sqlite3.Error as error:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            if error.sqlite_errorcode & 0xFF in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}:
+                raise IntakeDatabaseError("database_busy") from error
+            raise
 
 
 def _schema_identity(connection: sqlite3.Connection) -> tuple[int, int, set[str]]:
@@ -246,6 +355,21 @@ def _schema_identity(connection: sqlite3.Connection) -> tuple[int, int, set[str]
 
 def _require_tables(actual: set[str], required: set[str]) -> None:
     if not required <= actual:
+        raise IntakeDatabaseError("unsupported_schema")
+
+
+def _require_schema_capabilities(
+    connection: sqlite3.Connection, version: int, tables: set[str]
+) -> None:
+    required = _V1_TABLES if version == 1 else _V2_TABLES if version == 2 else _V3_TABLES
+    _require_tables(tables, required)
+    if version != 3:
+        return
+    triggers = {
+        str(row[0])
+        for row in connection.execute("SELECT name FROM sqlite_schema WHERE type = 'trigger'")
+    }
+    if not triggers >= _V3_TRIGGERS:
         raise IntakeDatabaseError("unsupported_schema")
 
 
@@ -376,6 +500,129 @@ _V2_STATEMENTS = (
     """,
 )
 
+_V3_STATEMENTS = (
+    """
+    CREATE TABLE upstream_decisions (
+        decision_id TEXT PRIMARY KEY,
+        issue_id TEXT NOT NULL REFERENCES issues(issue_id) ON DELETE CASCADE,
+        retry_digest TEXT NOT NULL UNIQUE,
+        source_ref TEXT NOT NULL,
+        decision_date TEXT NOT NULL,
+        recorded_at TEXT NOT NULL,
+        append_sequence INTEGER NOT NULL CHECK (append_sequence > 0),
+        attribution TEXT NOT NULL
+            CHECK (attribution IN ('maintainer_statement', 'operator_inference')),
+        maintainer_attested INTEGER NOT NULL CHECK (maintainer_attested IN (0, 1)),
+        authoritative INTEGER NOT NULL CHECK (authoritative IN (0, 1)),
+        disposition TEXT NOT NULL CHECK (disposition IN (
+            'duplicate', 'intended_behavior', 'wont_fix', 'out_of_scope',
+            'insufficient_information', 'cannot_reproduce', 'unsupported_version',
+            'fixed', 'unclear'
+        )),
+        rationale TEXT NOT NULL,
+        excerpt TEXT,
+        fixed_version TEXT,
+        fixed_revision TEXT,
+        fixed_source TEXT,
+        change_kind TEXT CHECK (change_kind IS NULL OR change_kind IN (
+            'supersedes', 'support_policy_changed', 'resubmission_invited'
+        )),
+        UNIQUE (issue_id, append_sequence)
+    )
+    """,
+    "CREATE INDEX upstream_decisions_issue_date ON upstream_decisions "
+    "(issue_id, decision_date, recorded_at, decision_id)",
+    "CREATE INDEX upstream_decisions_issue_sequence ON upstream_decisions "
+    "(issue_id, append_sequence)",
+    """
+    CREATE TABLE upstream_decision_applicability (
+        decision_id TEXT NOT NULL
+            REFERENCES upstream_decisions(decision_id) ON DELETE CASCADE,
+        position INTEGER NOT NULL,
+        origin_kind TEXT NOT NULL
+            CHECK (origin_kind IN ('issue_coordinates', 'applicability_id')),
+        origin_id TEXT,
+        dependency_version TEXT,
+        dependency_revision TEXT,
+        version_independent INTEGER NOT NULL CHECK (version_independent IN (0, 1)),
+        PRIMARY KEY (decision_id, position),
+        CHECK (
+            (origin_kind = 'issue_coordinates' AND origin_id IS NULL)
+            OR (origin_kind = 'applicability_id' AND origin_id IS NOT NULL)
+        )
+    )
+    """,
+    """
+    CREATE TABLE upstream_decision_guidance (
+        decision_id TEXT PRIMARY KEY
+            REFERENCES upstream_decisions(decision_id) ON DELETE CASCADE,
+        guidance_text TEXT NOT NULL,
+        origin_kind TEXT NOT NULL
+            CHECK (origin_kind IN ('issue_coordinates', 'applicability_id')),
+        origin_id TEXT,
+        dependency_version TEXT,
+        dependency_revision TEXT,
+        version_independent INTEGER NOT NULL CHECK (version_independent IN (0, 1)),
+        CHECK (
+            (origin_kind = 'issue_coordinates' AND origin_id IS NULL)
+            OR (origin_kind = 'applicability_id' AND origin_id IS NOT NULL)
+        )
+    )
+    """,
+    """
+    CREATE TABLE upstream_decision_changes (
+        decision_id TEXT NOT NULL
+            REFERENCES upstream_decisions(decision_id) ON DELETE CASCADE,
+        position INTEGER NOT NULL,
+        prior_decision_id TEXT NOT NULL
+            REFERENCES upstream_decisions(decision_id),
+        PRIMARY KEY (decision_id, position),
+        UNIQUE (decision_id, prior_decision_id)
+    )
+    """,
+    """
+    CREATE TABLE upstream_decision_bindings (
+        decision_id TEXT NOT NULL
+            REFERENCES upstream_decisions(decision_id) ON DELETE CASCADE,
+        binding_kind TEXT NOT NULL CHECK (binding_kind IN ('decision', 'guidance')),
+        scope_position INTEGER NOT NULL,
+        origin_id TEXT NOT NULL,
+        PRIMARY KEY (decision_id, binding_kind, scope_position)
+    )
+    """,
+    """
+    CREATE TRIGGER applicability_binding_invalidate_delete
+    AFTER DELETE ON issue_applicability
+    BEGIN
+        DELETE FROM upstream_decision_bindings WHERE origin_id = OLD.id;
+    END
+    """,
+    """
+    CREATE TRIGGER applicability_binding_invalidate_update
+    AFTER UPDATE OF id, issue_id, dependency_version, dependency_revision, version_independent
+    ON issue_applicability
+    WHEN OLD.id IS NOT NEW.id
+      OR OLD.issue_id IS NOT NEW.issue_id
+      OR OLD.dependency_version IS NOT NEW.dependency_version
+      OR OLD.dependency_revision IS NOT NEW.dependency_revision
+      OR OLD.version_independent IS NOT NEW.version_independent
+    BEGIN
+        DELETE FROM upstream_decision_bindings WHERE origin_id = OLD.id;
+    END
+    """,
+    """
+    CREATE TRIGGER applicability_binding_invalidate_replace
+    BEFORE INSERT ON issue_applicability
+    WHEN EXISTS (SELECT 1 FROM issue_applicability WHERE id = NEW.id)
+    BEGIN
+        DELETE FROM upstream_decision_bindings WHERE origin_id = NEW.id;
+    END
+    """,
+    "CREATE INDEX observations_project_repository_name ON observations "
+    "(project_repository, project_name)",
+    "CREATE INDEX observations_target_filter ON observations (target_name, target_ecosystem)",
+)
+
 
 def migrate_schema(
     connection: sqlite3.Connection,
@@ -396,15 +643,24 @@ def migrate_schema(
         application_id, version, tables = _schema_identity(connection)
     if application_id != APPLICATION_ID or version < 1 or version > DATABASE_SCHEMA_VERSION:
         raise IntakeDatabaseError("unsupported_schema")
-    _require_tables(tables, _V1_TABLES if version == 1 else _V2_TABLES)
-    if version == DATABASE_SCHEMA_VERSION:
-        return
+    _require_schema_capabilities(connection, version, tables)
+    statement_number = 0
     try:
-        for number, statement in enumerate(_V2_STATEMENTS, start=1):
-            connection.execute(statement)
-            if after_statement is not None:
-                after_statement(number)
-        connection.execute(f"PRAGMA user_version = {DATABASE_SCHEMA_VERSION}")
+        if version == 1:
+            for statement in _V2_STATEMENTS:
+                statement_number += 1
+                connection.execute(statement)
+                if after_statement is not None:
+                    after_statement(statement_number)
+            connection.execute("PRAGMA user_version = 2")
+            version = 2
+        if version == 2:
+            for statement in _V3_STATEMENTS:
+                statement_number += 1
+                connection.execute(statement)
+                if after_statement is not None:
+                    after_statement(statement_number)
+            connection.execute("PRAGMA user_version = 3")
     except sqlite3.Error as error:
         raise IntakeDatabaseError("schema_upgrade_failed") from error
 

@@ -52,7 +52,8 @@ class MatchDecision:
     candidates: tuple[IssueCandidate, ...]
 
 
-def _clean(value: object) -> str | None:
+def normalize_coordinate(value: object) -> str | None:
+    """Canonicalize a text coordinate without changing its case or punctuation."""
     if not isinstance(value, str):
         return None
     cleaned = value.replace("\r\n", "\n").replace("\r", "\n").strip()
@@ -61,7 +62,7 @@ def _clean(value: object) -> str | None:
 
 def normalize_repository(value: object) -> str | None:
     """Return an exact lowercase GitHub owner/repository identity."""
-    cleaned = _clean(value)
+    cleaned = normalize_coordinate(value)
     if cleaned is None or "\n" in cleaned or "\t" in cleaned:
         return None
     path = cleaned
@@ -86,8 +87,8 @@ def normalize_repository(value: object) -> str | None:
 
 def normalize_target(name: object, ecosystem: object) -> tuple[str | None, str | None]:
     """Normalize a package name only where ecosystem identity rules are known."""
-    clean_name = _clean(name)
-    clean_ecosystem = _clean(ecosystem)
+    clean_name = normalize_coordinate(name)
+    clean_ecosystem = normalize_coordinate(ecosystem)
     if clean_name is None:
         return (None, clean_ecosystem)
     ecosystem_key = clean_ecosystem.casefold() if clean_ecosystem is not None else None
@@ -107,15 +108,15 @@ def version_applies(
     applicability: Sequence[ApplicabilityEvidence],
 ) -> bool:
     """Require independent same-dimension coverage for version and revision."""
-    clean_version = _clean(supplied_version)
-    clean_revision = _clean(supplied_revision)
+    clean_version = normalize_coordinate(supplied_version)
+    clean_revision = normalize_coordinate(supplied_revision)
     has_coordinate = clean_version is not None or clean_revision is not None
     recorded = (
-        (_clean(issue_version), _clean(issue_revision), False),
+        (normalize_coordinate(issue_version), normalize_coordinate(issue_revision), False),
         *(
             (
-                _clean(evidence.dependency_version),
-                _clean(evidence.dependency_revision),
+                normalize_coordinate(evidence.dependency_version),
+                normalize_coordinate(evidence.dependency_revision),
                 evidence.version_independent,
             )
             for evidence in applicability
@@ -128,10 +129,34 @@ def version_applies(
     )
 
 
+def scope_applies(
+    *,
+    supplied_version: str | None,
+    supplied_revision: str | None,
+    covered_version: str | None,
+    covered_revision: str | None,
+    version_independent: bool,
+) -> bool:
+    """Match every constrained scope dimension without rejecting safe extras."""
+    clean_supplied_version = normalize_coordinate(supplied_version)
+    clean_supplied_revision = normalize_coordinate(supplied_revision)
+    clean_covered_version = normalize_coordinate(covered_version)
+    clean_covered_revision = normalize_coordinate(covered_revision)
+    if (
+        not version_independent
+        and clean_covered_version is not None
+        and clean_supplied_version != clean_covered_version
+    ):
+        return False
+    if clean_covered_revision is not None:
+        return clean_supplied_revision == clean_covered_revision
+    return clean_covered_version is not None or version_independent
+
+
 def diagnostic_codes_conflict(supplied: object, recorded: object) -> bool:
     """Compare optional diagnostic codes when both reports supply one."""
-    supplied_code = _clean(supplied)
-    recorded_code = _clean(recorded)
+    supplied_code = normalize_coordinate(supplied)
+    recorded_code = normalize_coordinate(recorded)
     return (
         supplied_code is not None and recorded_code is not None and supplied_code != recorded_code
     )
@@ -148,14 +173,14 @@ def technical_match(
     if observation_target[0] is None or observation_target != issue_target:
         return (False, False)
 
-    operation = _clean(observation.get("operation"))
-    issue_operation = _clean(issue.get("operation"))
+    operation = normalize_coordinate(observation.get("operation"))
+    issue_operation = normalize_coordinate(issue.get("operation"))
     diagnostic = observation.get("diagnostic")
     diagnostic_map = diagnostic if isinstance(diagnostic, Mapping) else {}
-    component = _clean(diagnostic_map.get("component"))
-    condition = _clean(diagnostic_map.get("condition"))
-    issue_component = _clean(issue.get("diagnostic_component"))
-    issue_condition = _clean(issue.get("diagnostic_condition"))
+    component = normalize_coordinate(diagnostic_map.get("component"))
+    condition = normalize_coordinate(diagnostic_map.get("condition"))
+    issue_component = normalize_coordinate(issue.get("diagnostic_component"))
+    issue_condition = normalize_coordinate(issue.get("diagnostic_condition"))
 
     operation_equal = operation is not None and operation == issue_operation
     diagnostic_equal = (
@@ -181,8 +206,8 @@ def technical_match(
 def has_dependency_coordinate(observation: Mapping[str, object]) -> bool:
     """Return whether the report supplies a version or revision coordinate."""
     return (
-        _clean(observation.get("dependency_version")) is not None
-        or _clean(observation.get("dependency_revision")) is not None
+        normalize_coordinate(observation.get("dependency_version")) is not None
+        or normalize_coordinate(observation.get("dependency_revision")) is not None
     )
 
 
@@ -196,9 +221,9 @@ def complete_distinct_evidence(observation: Mapping[str, object]) -> bool:
     return all(
         (
             target_name,
-            _clean(observation.get("operation")),
-            _clean(diagnostic_map.get("component")),
-            _clean(diagnostic_map.get("condition")),
+            normalize_coordinate(observation.get("operation")),
+            normalize_coordinate(diagnostic_map.get("component")),
+            normalize_coordinate(diagnostic_map.get("condition")),
         )
     ) and has_dependency_coordinate(observation)
 
