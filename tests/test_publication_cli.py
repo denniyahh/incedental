@@ -117,11 +117,9 @@ def _attributed_issue(*, body: str | None = None) -> Issue:
 
 
 def _run_ensure(
-    grant_id: str | None, capsys: pytest.CaptureFixture[str], db: Path
+    _grant_id: str | None, capsys: pytest.CaptureFixture[str], db: Path
 ) -> dict[str, object]:
     arguments = ["ensure-issue", ISSUE_ID, "--db", str(db), "--format", "json"]
-    if grant_id is not None:
-        arguments += ["--grant-id", grant_id]
     arguments += ["--caller-actor", "untrusted-agent", "--caller-reference", "self-asserted"]
     exit_code = main(arguments)
     output = capsys.readouterr()
@@ -334,6 +332,7 @@ def test_schema_four_migration_is_atomic_and_preserves_history(tmp_path: Path) -
     assert connection.execute("SELECT issue_id FROM issues").fetchone() == (ISSUE_ID,)
     required = {
         "repository_policies",
+        "repository_policy_constraints",
         "issue_destinations",
         "task_grants",
         "task_grant_events",
@@ -365,6 +364,7 @@ def test_schema_four_migration_is_atomic_and_preserves_history(tmp_path: Path) -
         "task_grant_events",
         "task_grants",
         "issue_destinations",
+        "repository_policy_constraints",
         "repository_policies",
     ):
         base.execute(f"DROP TABLE {table}")

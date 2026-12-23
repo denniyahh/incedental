@@ -41,7 +41,7 @@ _V3_TRIGGERS = {
     "applicability_binding_invalidate_replace",
     "applicability_binding_invalidate_update",
 }
-_V4_TABLES = {
+_V4_CORE_TABLES = {
     *_V3_TABLES,
     "repository_policies",
     "issue_destinations",
@@ -52,6 +52,7 @@ _V4_TABLES = {
     "publication_actions",
     "publication_effects",
 }
+_V4_TABLES = {*_V4_CORE_TABLES, "repository_policy_constraints"}
 
 
 class IntakeDatabaseError(OSError):
@@ -225,10 +226,16 @@ def open_intake_db(path: Path | None) -> sqlite3.Connection:
             return connection
         if application_id != APPLICATION_ID or version < 1 or version > DATABASE_SCHEMA_VERSION:
             raise IntakeDatabaseError("unsupported_schema")
-        _require_schema_capabilities(connection, version, tables)
+        if version == 4 and tables >= _V4_CORE_TABLES and not tables >= _V4_TABLES:
+            with write_transaction(connection):
+                migrate_schema(connection)
+        else:
+            _require_schema_capabilities(connection, version, tables)
         if version < DATABASE_SCHEMA_VERSION:
             with write_transaction(connection):
                 migrate_schema(connection)
+        _, current_version, current_tables = _schema_identity(connection)
+        _require_schema_capabilities(connection, current_version, current_tables)
         _require_private_file(selected)
         _require_private_sidecars(selected)
     except IntakeDatabaseError:
@@ -662,6 +669,33 @@ _V4_STATEMENTS = (
     )
     """,
     """
+    CREATE TABLE repository_policy_constraints (
+        repository TEXT NOT NULL,
+        revision TEXT NOT NULL,
+        valid_from TEXT NOT NULL,
+        valid_until TEXT NOT NULL,
+        authorized_labels_json TEXT NOT NULL,
+        verification_sources_json TEXT NOT NULL,
+        verification_freshness_seconds INTEGER NOT NULL
+            CHECK (verification_freshness_seconds BETWEEN 1 AND 604800),
+        template_profile TEXT,
+        template_digest TEXT,
+        template_fields_json TEXT NOT NULL,
+        no_template_rule INTEGER NOT NULL CHECK (no_template_rule IN (0, 1)),
+        PRIMARY KEY (repository, revision),
+        FOREIGN KEY (repository, revision)
+            REFERENCES repository_policies(repository, revision) ON DELETE CASCADE,
+        CHECK (
+            (no_template_rule = 1 AND template_profile IS NULL AND template_digest IS NULL)
+            OR (
+                no_template_rule = 0
+                AND template_profile IS NOT NULL
+                AND template_digest IS NOT NULL
+            )
+        )
+    )
+    """,
+    """
     CREATE TABLE issue_destinations (
         issue_id TEXT NOT NULL REFERENCES issues(issue_id) ON DELETE CASCADE,
         repository TEXT NOT NULL,
@@ -794,7 +828,10 @@ def migrate_schema(
         application_id, version, tables = _schema_identity(connection)
     if application_id != APPLICATION_ID or version < 1 or version > DATABASE_SCHEMA_VERSION:
         raise IntakeDatabaseError("unsupported_schema")
-    _require_schema_capabilities(connection, version, tables)
+    if version == 4 and tables >= _V4_CORE_TABLES:
+        _require_tables(tables, _V4_CORE_TABLES)
+    else:
+        _require_schema_capabilities(connection, version, tables)
     statement_number = 0
     try:
         if version == 1:
@@ -820,6 +857,13 @@ def migrate_schema(
                 if after_statement is not None:
                     after_statement(statement_number)
             connection.execute("PRAGMA user_version = 4")
+            version = 4
+            tables.add("repository_policy_constraints")
+        if version == 4 and "repository_policy_constraints" not in tables:
+            statement_number += 1
+            connection.execute(_V4_STATEMENTS[1])
+            if after_statement is not None:
+                after_statement(statement_number)
     except sqlite3.Error as error:
         raise IntakeDatabaseError("schema_upgrade_failed") from error
 

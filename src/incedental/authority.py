@@ -3,7 +3,7 @@
 import json
 import re
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -49,6 +49,25 @@ class AuthorityResult:
     expires_at: str | None = None
     revocation_generation: int = 0
     reason_code: str | None = None
+    route: str = "deferred"
+    next_action: str = "inspect_authority"
+    policy_valid_from: str | None = None
+    policy_valid_until: str | None = None
+    authorized_labels: tuple[str, ...] = ()
+    verification_sources: tuple[str, ...] = ()
+    verification_freshness_seconds: int = 0
+    template_profile: str | None = None
+    template_digest: str | None = None
+    template_fields: Mapping[str, str] | None = None
+    no_template_rule: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class VerificationResult:
+    """Pure validation result for one trusted publication-verification record."""
+
+    valid: bool
+    reason_code: str
 
 
 def _fail(code: str, field: str | None = None) -> NoReturn:
@@ -101,6 +120,21 @@ def _policy_fields(value: Mapping[str, str]) -> tuple[str, dict[str, str]]:
     return json.dumps(normalized, sort_keys=True, separators=(",", ":")), normalized
 
 
+def _safe_values(values: Sequence[str], field: str, *, limit: int = 100) -> tuple[str, ...]:
+    if isinstance(values, str):
+        _fail("invalid_value", field)
+    normalized = tuple(_safe_text(value, field, limit=limit) for value in values)
+    if len(normalized) != len(set(normalized)) or len(normalized) > 32:
+        _fail("invalid_value", field)
+    return normalized
+
+
+def _policy_freshness(value: object) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 604800:
+        _fail("invalid_value", "verification_freshness_seconds")
+    return value
+
+
 def record_repository_policy(
     db_path: Path | None,
     *,
@@ -117,6 +151,15 @@ def record_repository_policy(
     attribution_section: str | None,
     attribution_fields: Mapping[str, str],
     attribution_exempt: bool = False,
+    valid_from: str | None = None,
+    valid_until: str | None = None,
+    authorized_labels: Sequence[str] = (),
+    verification_sources: Sequence[str] = ("trusted-verifier",),
+    verification_freshness_seconds: int = 86400,
+    template_profile: str | None = None,
+    template_digest: str | None = None,
+    template_fields: Mapping[str, str] | None = None,
+    no_template_rule: bool | None = None,
 ) -> AuthorityResult:
     """Record one immutable repository policy and one explicit issue destination."""
     local_issue = _safe_text(issue_id, "issue_id", limit=200)
@@ -149,6 +192,56 @@ def record_repository_policy(
     if not attribution_exempt and (section is None or not normalized_fields):
         _fail("attribution_required", "attribution_fields")
     recorded_at, _ = _now()
+    valid_from_text, valid_from_time = _instant(valid_from or "1970-01-01T00:00:00Z", "valid_from")
+    valid_until_text, valid_until_time = _instant(
+        valid_until or "9999-12-31T23:59:59Z", "valid_until"
+    )
+    if valid_from_time >= valid_until_time:
+        _fail("invalid_interval", "valid_until")
+    labels = _safe_values(authorized_labels, "authorized_labels")
+    verifier_sources = _safe_values(verification_sources, "verification_sources", limit=200)
+    if not verifier_sources:
+        _fail("invalid_value", "verification_sources")
+    freshness = _policy_freshness(verification_freshness_seconds)
+    selected_no_template = not template_required if no_template_rule is None else no_template_rule
+    if not isinstance(selected_no_template, bool):
+        _fail("invalid_value", "no_template_rule")
+    selected_profile = (
+        None
+        if template_profile is None
+        else _safe_text(template_profile, "template_profile", limit=300)
+    )
+    selected_digest = (
+        None
+        if template_digest is None
+        else _safe_text(template_digest, "template_digest", limit=64)
+    )
+    if selected_digest is not None and re.fullmatch(r"[0-9a-f]{64}", selected_digest) is None:
+        _fail("invalid_value", "template_digest")
+    template_fields_json, normalized_template_fields = _policy_fields(template_fields or {})
+    if template_required:
+        if (
+            selected_no_template
+            or selected_profile is None
+            or selected_digest is None
+            or not normalized_template_fields
+        ):
+            _fail("template_policy_required", "template_profile")
+    elif not selected_no_template or selected_profile is not None or selected_digest is not None:
+        _fail("contradictory_template_policy", "no_template_rule")
+    constraints = (
+        canonical,
+        revision,
+        valid_from_text,
+        valid_until_text,
+        json.dumps(labels, separators=(",", ":")),
+        json.dumps(verifier_sources, separators=(",", ":")),
+        freshness,
+        selected_profile,
+        selected_digest,
+        template_fields_json,
+        int(selected_no_template),
+    )
     connection = open_intake_db(db_path)
     try:
         with write_transaction(connection):
@@ -190,7 +283,7 @@ def record_repository_policy(
                 "SELECT repository, policy_revision FROM issue_destinations WHERE issue_id = ?",
                 (local_issue,),
             ).fetchall()
-            if destinations and destinations != [(canonical, revision)]:
+            if destinations and (len(destinations) != 1 or str(destinations[0][0]) != canonical):
                 _fail("destination_conflict", "destination")
             if existing is None:
                 connection.execute(
@@ -204,11 +297,39 @@ def record_repository_policy(
                     """,
                     (*expected, recorded_at),
                 )
+            existing_constraints = connection.execute(
+                """
+                SELECT repository, revision, valid_from, valid_until,
+                       authorized_labels_json, verification_sources_json,
+                       verification_freshness_seconds, template_profile,
+                       template_digest, template_fields_json, no_template_rule
+                FROM repository_policy_constraints
+                WHERE repository = ? AND revision = ?
+                """,
+                (canonical, revision),
+            ).fetchone()
+            if existing_constraints is not None and tuple(existing_constraints) != constraints:
+                _fail("policy_replay_conflict", "rule_revision")
+            if existing_constraints is None:
+                connection.execute(
+                    """
+                    INSERT INTO repository_policy_constraints (
+                        repository, revision, valid_from, valid_until,
+                        authorized_labels_json, verification_sources_json,
+                        verification_freshness_seconds, template_profile,
+                        template_digest, template_fields_json, no_template_rule
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    constraints,
+                )
             connection.execute(
                 """
-                INSERT OR IGNORE INTO issue_destinations (
+                INSERT INTO issue_destinations (
                     issue_id, repository, policy_revision, recorded_at
                 ) VALUES (?, ?, ?, ?)
+                ON CONFLICT (issue_id, repository) DO UPDATE SET
+                    policy_revision = excluded.policy_revision,
+                    recorded_at = excluded.recorded_at
                 """,
                 (local_issue, canonical, revision, recorded_at),
             )
@@ -227,6 +348,15 @@ def record_repository_policy(
         attribution_section=section,
         attribution_fields=normalized_fields,
         attribution_exempt=attribution_exempt,
+        policy_valid_from=valid_from_text,
+        policy_valid_until=valid_until_text,
+        authorized_labels=labels,
+        verification_sources=verifier_sources,
+        verification_freshness_seconds=freshness,
+        template_profile=selected_profile,
+        template_digest=selected_digest,
+        template_fields=normalized_template_fields,
+        no_template_rule=selected_no_template,
     )
 
 
@@ -296,6 +426,18 @@ def register_task_grant(
                     expires_at=expires_text,
                     revocation_generation=int(existing[9]),
                 )
+            overlap = connection.execute(
+                """
+                SELECT 1 FROM task_grants
+                WHERE issue_id = ? AND repository = ? AND action = ?
+                  AND revoked_at IS NULL
+                  AND issued_at < ? AND expires_at > ?
+                LIMIT 1
+                """,
+                (local_issue, canonical, selected_action, expires_text, issued_text),
+            ).fetchone()
+            if overlap is not None:
+                _fail("overlapping_task_grant", "task_ref")
             grant_id = str(uuid.uuid4())
             connection.execute(
                 """
@@ -429,20 +571,50 @@ def revoke_task_grant(
     )
 
 
+def _json_string_map(value: object) -> dict[str, str] | None:
+    try:
+        decoded = json.loads(str(value))
+    except json.JSONDecodeError, ValueError:
+        return None
+    if not isinstance(decoded, dict) or not all(
+        isinstance(key, str) and isinstance(item, str) for key, item in decoded.items()
+    ):
+        return None
+    return decoded
+
+
+def _json_string_tuple(value: object) -> tuple[str, ...] | None:
+    try:
+        decoded = json.loads(str(value))
+    except json.JSONDecodeError, ValueError:
+        return None
+    if not isinstance(decoded, list) or not all(isinstance(item, str) for item in decoded):
+        return None
+    return tuple(decoded)
+
+
 def resolve_authority(
     db_path: Path | None,
     *,
     issue_id: str,
-    grant_id: str | None,
+    immediate_remediation: bool,
+    reporting_project: str | None = None,
+    reporting_fork: str | None = None,
     caller_actor: str | None = None,
     caller_reference: str | None = None,
 ) -> AuthorityResult:
-    """Resolve policy and task authority without trusting caller audit text."""
+    """Fold explicit policy and the current registrar snapshot into one local route."""
     local_issue = _safe_text(issue_id, "issue_id", limit=200)
-    if caller_actor is not None:
-        _safe_text(caller_actor, "caller_actor", limit=200)
-    if caller_reference is not None:
-        _safe_text(caller_reference, "caller_reference", limit=200)
+    if not isinstance(immediate_remediation, bool):
+        _fail("invalid_value", "immediate_remediation")
+    for field, value in (
+        ("reporting_project", reporting_project),
+        ("reporting_fork", reporting_fork),
+        ("caller_actor", caller_actor),
+        ("caller_reference", caller_reference),
+    ):
+        if value is not None:
+            _safe_text(value, field, limit=200)
     connection = open_intake_db(db_path)
     try:
         destinations = connection.execute(
@@ -453,17 +625,33 @@ def resolve_authority(
             (local_issue,),
         ).fetchall()
         if not destinations:
-            return AuthorityResult("blocked", local_issue, reason_code="destination_required")
+            return AuthorityResult(
+                "blocked",
+                local_issue,
+                reason_code="destination_required",
+                next_action="record_destination",
+            )
         if len(destinations) != 1:
-            return AuthorityResult("blocked", local_issue, reason_code="destination_ambiguous")
+            return AuthorityResult(
+                "blocked",
+                local_issue,
+                reason_code="destination_ambiguous",
+                next_action="resolve_destination",
+            )
         repository, policy_revision = str(destinations[0][0]), destinations[0][1]
         policy = connection.execute(
             """
-            SELECT ownership, filing_permitted, commenting_permitted,
-                   remediation_permitted, template_required, attribution_section,
-                   attribution_fields_json, attribution_exempt
-            FROM repository_policies
-            WHERE repository = ? AND revision = ?
+            SELECT p.ownership, p.filing_permitted, p.commenting_permitted,
+                   p.remediation_permitted, p.template_required,
+                   p.attribution_section, p.attribution_fields_json,
+                   p.attribution_exempt, c.valid_from, c.valid_until,
+                   c.authorized_labels_json, c.verification_sources_json,
+                   c.verification_freshness_seconds, c.template_profile,
+                   c.template_digest, c.template_fields_json, c.no_template_rule
+            FROM repository_policies AS p
+            JOIN repository_policy_constraints AS c
+              ON c.repository = p.repository AND c.revision = p.revision
+            WHERE p.repository = ? AND p.revision = ?
             """,
             (repository, policy_revision),
         ).fetchone()
@@ -471,19 +659,28 @@ def resolve_authority(
         connection.close()
     if policy is None:
         return AuthorityResult(
-            "blocked", local_issue, repository=repository, reason_code="repository_policy_required"
+            "blocked",
+            local_issue,
+            repository=repository,
+            reason_code="repository_policy_required",
+            next_action="record_repository_policy",
         )
-    try:
-        decoded_fields = json.loads(str(policy[6]))
-    except json.JSONDecodeError, ValueError:
-        return AuthorityResult(
-            "blocked", local_issue, repository=repository, reason_code="repository_policy_invalid"
-        )
-    if not isinstance(decoded_fields, dict) or not all(
-        isinstance(key, str) and isinstance(value, str) for key, value in decoded_fields.items()
+    attribution_fields = _json_string_map(policy[6])
+    labels = _json_string_tuple(policy[10])
+    verifier_sources = _json_string_tuple(policy[11])
+    template_fields = _json_string_map(policy[15])
+    if (
+        attribution_fields is None
+        or labels is None
+        or verifier_sources is None
+        or template_fields is None
     ):
         return AuthorityResult(
-            "blocked", local_issue, repository=repository, reason_code="repository_policy_invalid"
+            "blocked",
+            local_issue,
+            repository=repository,
+            reason_code="repository_policy_invalid",
+            next_action="repair_repository_policy",
         )
     base = AuthorityResult(
         "policy",
@@ -496,46 +693,169 @@ def resolve_authority(
         remediation_permitted=bool(policy[3]),
         template_required=bool(policy[4]),
         attribution_section=None if policy[5] is None else str(policy[5]),
-        attribution_fields=decoded_fields,
+        attribution_fields=attribution_fields,
         attribution_exempt=bool(policy[7]),
+        policy_valid_from=str(policy[8]),
+        policy_valid_until=str(policy[9]),
+        authorized_labels=labels,
+        verification_sources=verifier_sources,
+        verification_freshness_seconds=int(policy[12]),
+        template_profile=None if policy[13] is None else str(policy[13]),
+        template_digest=None if policy[14] is None else str(policy[14]),
+        template_fields=template_fields,
+        no_template_rule=bool(policy[16]),
     )
-    if base.ownership != "personal":
-        return replace(base, status="blocked", reason_code="personal_ownership_required")
-    if not base.filing_permitted or not base.remediation_permitted:
-        return replace(base, status="blocked", reason_code="permission_required")
-    if grant_id is None:
-        return replace(base, status="blocked", reason_code="task_grant_required")
-    try:
-        grant = inspect_task_grant(db_path, grant_id=grant_id)
-    except AuthorityError:
-        return replace(base, status="blocked", reason_code="task_grant_invalid")
-    if (
-        grant.issue_id != local_issue
-        or grant.repository != repository
-        or grant.action != _GRANT_ACTION
-    ):
-        return replace(base, status="blocked", reason_code="task_grant_scope_mismatch")
-    if grant.status != "active":
+    _, valid_from = _instant(base.policy_valid_from, "valid_from")
+    _, valid_until = _instant(base.policy_valid_until, "valid_until")
+    now = datetime.now(UTC)
+    if not valid_from <= now < valid_until:
         return replace(
             base,
             status="blocked",
-            grant_id=grant.grant_id,
-            action=grant.action,
-            issuer=grant.issuer,
-            task_ref=grant.task_ref,
-            issued_at=grant.issued_at,
-            expires_at=grant.expires_at,
-            revocation_generation=grant.revocation_generation,
-            reason_code=f"task_grant_{grant.status}",
+            reason_code="repository_policy_stale",
+            next_action="refresh_repository_policy",
         )
+    if base.ownership == "third_party":
+        return replace(
+            base,
+            status="routed",
+            route="overnight",
+            reason_code="third_party_target",
+            next_action="queue_overnight",
+        )
+    if base.ownership == "unknown":
+        return replace(
+            base,
+            status="blocked",
+            reason_code="ownership_unknown",
+            next_action="record_ownership",
+        )
+    if base.ownership != "personal":
+        return replace(
+            base,
+            status="blocked",
+            reason_code="ownership_invalid",
+            next_action="repair_repository_policy",
+        )
+    if not immediate_remediation:
+        return replace(
+            base,
+            status="routed",
+            route="overnight",
+            reason_code="personal_without_immediate_fix",
+            next_action="queue_overnight",
+        )
+    if not base.filing_permitted or not base.remediation_permitted:
+        return replace(
+            base,
+            status="blocked",
+            reason_code="permission_required",
+            next_action="review_permissions",
+        )
+    connection = open_readonly_intake_db(db_path)
+    try:
+        grants = connection.execute(
+            """
+            SELECT grant_id, issuer, task_ref, issued_at, expires_at,
+                   revoked_at, revocation_generation
+            FROM task_grants
+            WHERE issue_id = ? AND repository = ? AND action = ?
+            ORDER BY issued_at DESC, grant_id DESC
+            """,
+            (local_issue, repository, _GRANT_ACTION),
+        ).fetchall()
+    finally:
+        connection.close()
+    active = []
+    for row in grants:
+        _, issued = _instant(row[3], "issued_at")
+        _, expires = _instant(row[4], "expires_at")
+        if row[5] is None and issued <= now < expires:
+            active.append(row)
+    if len(active) > 1:
+        return replace(
+            base,
+            status="blocked",
+            reason_code="task_grant_ambiguous",
+            next_action="revoke_overlapping_grants",
+        )
+    if not active:
+        reason = "task_grant_required"
+        if grants:
+            latest = grants[0]
+            _, latest_issued = _instant(latest[3], "issued_at")
+            _, latest_expires = _instant(latest[4], "expires_at")
+            if latest[5] is not None:
+                reason = "task_grant_revoked"
+            elif now >= latest_expires:
+                reason = "task_grant_expired"
+            elif now < latest_issued:
+                reason = "task_grant_not_current"
+        return replace(
+            base,
+            status="blocked",
+            reason_code=reason,
+            next_action="request_task_grant",
+        )
+    grant = active[0]
     return replace(
         base,
         status="authorized",
-        grant_id=grant.grant_id,
-        action=grant.action,
-        issuer=grant.issuer,
-        task_ref=grant.task_ref,
-        issued_at=grant.issued_at,
-        expires_at=grant.expires_at,
-        revocation_generation=grant.revocation_generation,
+        route="immediate",
+        reason_code="authorized",
+        next_action="continue_duplicate_check",
+        grant_id=str(grant[0]),
+        action=_GRANT_ACTION,
+        issuer=str(grant[1]),
+        task_ref=str(grant[2]),
+        issued_at=str(grant[3]),
+        expires_at=str(grant[4]),
+        revocation_generation=int(grant[6]),
     )
+
+
+def validate_publication_verification(
+    *,
+    policy: AuthorityResult,
+    observations: Sequence[Mapping[str, object]],
+    verification: Mapping[str, object],
+    now: datetime | None = None,
+) -> VerificationResult:
+    """Purely validate trusted reproduction facts without starting or storing work."""
+    current = datetime.now(UTC) if now is None else now.astimezone(UTC)
+    if not observations:
+        return VerificationResult(False, "observation_scope_required")
+    verifier = verification.get("verifier")
+    if not isinstance(verifier, str) or verifier not in policy.verification_sources:
+        return VerificationResult(False, "verification_source_unapproved")
+    try:
+        _safe_text(verification.get("run_reference"), "run_reference", limit=300)
+        _, verified_at = _instant(verification.get("verified_at"), "verified_at")
+    except AuthorityError:
+        return VerificationResult(False, "verification_provenance_invalid")
+    if (
+        verified_at > current
+        or (current - verified_at).total_seconds() > policy.verification_freshness_seconds
+    ):
+        return VerificationResult(False, "verification_stale")
+    expected_ids = tuple(str(item.get("observation_id")) for item in observations)
+    supplied_ids = verification.get("observation_ids")
+    if not isinstance(supplied_ids, list) or tuple(supplied_ids) != expected_ids:
+        return VerificationResult(False, "observation_scope_mismatch")
+    supplied_digests = verification.get("public_text_digests")
+    expected_digests = {
+        str(item.get("observation_id")): item.get("public_text_digest") for item in observations
+    }
+    if supplied_digests != expected_digests:
+        return VerificationResult(False, "public_text_digest_mismatch")
+    for field in ("target_name", "dependency_version", "dependency_revision"):
+        values = {item.get(field) for item in observations}
+        if len(values) != 1 or verification.get(field) not in values:
+            return VerificationResult(False, "verification_scope_mismatch")
+    expected = verification.get("expected")
+    actual = verification.get("actual")
+    if not isinstance(expected, str) or not isinstance(actual, str) or expected == actual:
+        return VerificationResult(False, "reproduction_not_distinct")
+    if verification.get("verdict") not in {"reproduced", "not_reproduced"}:
+        return VerificationResult(False, "verification_verdict_invalid")
+    return VerificationResult(True, "verified")

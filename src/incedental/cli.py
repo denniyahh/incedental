@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import NoReturn, cast
 
-from incedental.authority import AuthorityError, record_repository_policy
+from incedental.authority import AuthorityError, record_repository_policy, resolve_authority
 from incedental.cluster import cluster_output
 from incedental.config import Profile, ProfileError, ProfileReadError, load_profile
 from incedental.decisions import DecisionError, read_decision_file, record_decision
@@ -66,6 +66,7 @@ LOCAL_SUBCOMMANDS: tuple[str, ...] = (
     "record-decision",
     "record-policy",
     "ensure-issue",
+    "route-authority",
     "list",
     "search",
     "show",
@@ -123,10 +124,17 @@ def build_parser() -> argparse.ArgumentParser:
     commands["record-policy"].add_argument("--format", default="json")
     commands["ensure-issue"].add_argument("issue_id", metavar="ISSUE_ID")
     commands["ensure-issue"].add_argument("--db", metavar="PATH", default=None)
-    commands["ensure-issue"].add_argument("--grant-id")
     commands["ensure-issue"].add_argument("--caller-actor")
     commands["ensure-issue"].add_argument("--caller-reference")
     commands["ensure-issue"].add_argument("--format", default="json")
+    commands["route-authority"].add_argument("issue_id", metavar="ISSUE_ID")
+    commands["route-authority"].add_argument("--db", metavar="PATH", default=None)
+    commands["route-authority"].add_argument("--immediate-remediation", action="store_true")
+    commands["route-authority"].add_argument("--reporting-project")
+    commands["route-authority"].add_argument("--reporting-fork")
+    commands["route-authority"].add_argument("--caller-actor")
+    commands["route-authority"].add_argument("--caller-reference")
+    commands["route-authority"].add_argument("--format", default="json")
     commands["list"].add_argument("--db", metavar="PATH", default=None)
     commands["list"].add_argument("--resource", required=True)
     commands["list"].add_argument("--project")
@@ -331,7 +339,7 @@ def _run_record_policy(*, input_path: str | None, db_path: Path | None, output_f
         return ExitCode.VALIDATION
     try:
         document = _strict_json_object(input_path)
-        allowed = {
+        required = {
             "schema_version",
             "issue_id",
             "repository",
@@ -343,7 +351,22 @@ def _run_record_policy(*, input_path: str | None, db_path: Path | None, output_f
             "template_required",
             "attribution",
         }
-        if set(document) != allowed or document.get("schema_version") != 1:
+        optional = {
+            "valid_from",
+            "valid_until",
+            "authorized_labels",
+            "verification_sources",
+            "verification_freshness_seconds",
+            "template_profile",
+            "template_digest",
+            "template_fields",
+            "no_template_rule",
+        }
+        if (
+            not required <= set(document)
+            or not set(document) <= required | optional
+            or document.get("schema_version") != 1
+        ):
             raise AuthorityError("invalid_policy_document", field="input")
         permissions = document["permissions"]
         attribution = document["attribution"]
@@ -379,6 +402,19 @@ def _run_record_policy(*, input_path: str | None, db_path: Path | None, output_f
             attribution_section=cast(str | None, attribution["section"]),
             attribution_fields=cast(dict[str, str], fields),
             attribution_exempt=cast(bool, attribution["exempt"]),
+            valid_from=cast(str | None, document.get("valid_from")),
+            valid_until=cast(str | None, document.get("valid_until")),
+            authorized_labels=cast(list[str], document.get("authorized_labels", [])),
+            verification_sources=cast(
+                list[str], document.get("verification_sources", ["trusted-verifier"])
+            ),
+            verification_freshness_seconds=cast(
+                int, document.get("verification_freshness_seconds", 86400)
+            ),
+            template_profile=cast(str | None, document.get("template_profile")),
+            template_digest=cast(str | None, document.get("template_digest")),
+            template_fields=cast(dict[str, str], document.get("template_fields", {})),
+            no_template_rule=cast(bool | None, document.get("no_template_rule")),
         )
     except AuthorityError as error:
         failure = {"code": error.code, "field": error.field}
@@ -404,7 +440,6 @@ def _run_ensure_issue(args: argparse.Namespace) -> int:
         result = ensure_issue(
             None if args.db is None else Path(args.db),
             issue_id=args.issue_id,
-            grant_id=args.grant_id,
             caller_actor=args.caller_actor,
             caller_reference=args.caller_reference,
         )
@@ -432,6 +467,48 @@ def _run_ensure_issue(args: argparse.Namespace) -> int:
         result_document = result.as_dict()
     sys.stdout.write(json.dumps(result_document, separators=(",", ":"), ensure_ascii=True) + "\n")
     return ExitCode.OK if result_document["disposition"] == "ready" else ExitCode.VALIDATION
+
+
+def _run_route_authority(args: argparse.Namespace) -> int:
+    if args.format != "json":
+        sys.stderr.write('{"code":"invalid_value","field":"format"}\n')
+        return ExitCode.VALIDATION
+    try:
+        result = resolve_authority(
+            None if args.db is None else Path(args.db),
+            issue_id=args.issue_id,
+            immediate_remediation=args.immediate_remediation,
+            reporting_project=args.reporting_project,
+            reporting_fork=args.reporting_fork,
+            caller_actor=args.caller_actor,
+            caller_reference=args.caller_reference,
+        )
+    except (AuthorityError, IntakeDatabaseError, sqlite3.Error) as error:
+        code = error.code if isinstance(error, AuthorityError) else "database_unavailable"
+        document: dict[str, object] = {
+            "schema_version": 1,
+            "issue_id": args.issue_id,
+            "route": "deferred",
+            "reason_code": code,
+            "next_action": "inspect_authority",
+        }
+    else:
+        document = {
+            "schema_version": 1,
+            "issue_id": result.issue_id,
+            "route": result.route,
+            "reason_code": result.reason_code,
+            "next_action": result.next_action,
+            "repository": result.repository,
+            "ownership": result.ownership,
+            "permissions": {
+                "filing": result.filing_permitted,
+                "commenting": result.commenting_permitted,
+                "remediation": result.remediation_permitted,
+            },
+        }
+    sys.stdout.write(json.dumps(document, separators=(",", ":"), ensure_ascii=True) + "\n")
+    return ExitCode.OK
 
 
 def _render_inspection_human(result: InspectionResult) -> str:
@@ -750,6 +827,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     if args.command == "ensure-issue":
         return _run_ensure_issue(args)
+    if args.command == "route-authority":
+        return _run_route_authority(args)
     if args.command in {"list", "search", "show"}:
         if args.format not in {"json", "human"}:
             format_error = LookupError("invalid_value", field="format", rule="json_or_human")

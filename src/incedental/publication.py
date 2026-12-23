@@ -200,7 +200,6 @@ def ensure_issue(
     db_path: Path | None,
     *,
     issue_id: str,
-    grant_id: str | None,
     caller_actor: str | None = None,
     caller_reference: str | None = None,
 ) -> PublicationResult:
@@ -208,7 +207,7 @@ def ensure_issue(
     authority = resolve_authority(
         db_path,
         issue_id=issue_id,
-        grant_id=grant_id,
+        immediate_remediation=True,
         caller_actor=caller_actor,
         caller_reference=caller_reference,
     )
@@ -268,7 +267,7 @@ def ensure_issue(
     refreshed = resolve_authority(
         db_path,
         issue_id=issue_id,
-        grant_id=grant_id,
+        immediate_remediation=True,
         caller_actor=caller_actor,
         caller_reference=caller_reference,
     )
