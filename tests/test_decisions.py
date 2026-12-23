@@ -67,6 +67,15 @@ def _set_legacy_schema(connection: sqlite3.Connection, version: int) -> None:
     ):
         connection.execute(f"DROP TRIGGER IF EXISTS {trigger}")
     for table in (
+        "publication_effects",
+        "publication_actions",
+        "verification_records",
+        "investigation_claims",
+        "task_grant_events",
+        "task_grants",
+        "issue_destinations",
+        "repository_policy_constraints",
+        "repository_policies",
         "upstream_decision_bindings",
         "upstream_decision_changes",
         "upstream_decision_guidance",
@@ -188,7 +197,7 @@ def test_decision_migration_preserves_old_rows_and_receipt_bytes(tmp_path: Path)
     result = _record(db, _payload(applicability_ids=["scope-1"], use_issue_coordinates=False))
 
     with sqlite3.connect(db) as reopened:
-        assert reopened.execute("PRAGMA user_version").fetchone() == (3,)
+        assert reopened.execute("PRAGMA user_version").fetchone() == (4,)
         assert reopened.execute("SELECT receipt_json FROM observations").fetchone() == (receipt,)
         assert reopened.execute("SELECT id, evidence FROM issue_applicability").fetchone() == (
             "scope-1",
@@ -230,7 +239,7 @@ def test_failed_decision_migration_rolls_back_and_retries(
     assert tuple(connection.iterdump()) == before
     with intake_db.write_transaction(connection):
         intake_db.migrate_schema(connection)
-    assert connection.execute("PRAGMA user_version").fetchone() == (3,)
+    assert connection.execute("PRAGMA user_version").fetchone() == (4,)
     connection.close()
 
 
