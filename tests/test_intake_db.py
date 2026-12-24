@@ -270,6 +270,34 @@ def test_optional_journal_uses_one_metadata_snapshot(
     assert journal_lookups == 1
 
 
+def test_readonly_optional_journal_can_disappear_before_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = _private_db(tmp_path)
+    connection = intake_db.open_intake_db(db)
+    with intake_db.write_transaction(connection):
+        intake_db.initialize_schema(connection)
+    connection.close()
+    journal = Path(f"{db}-journal")
+    journal.touch(mode=0o600)
+    original_lstat = Path.lstat
+    journal_lookups = 0
+
+    def disappearing_journal(path: Path) -> os.stat_result:
+        nonlocal journal_lookups
+        if path == journal:
+            journal_lookups += 1
+            raise FileNotFoundError(journal)
+        return original_lstat(path)
+
+    monkeypatch.setattr(Path, "lstat", disappearing_journal)
+
+    readonly = intake_db.open_readonly_intake_db(db)
+    readonly.close()
+
+    assert journal_lookups == 1
+
+
 @pytest.mark.parametrize("unsafe", ["symlink", "hardlink", "parent", "sidecar"])
 def test_unsafe_paths_fail_closed_preserving_bytes(tmp_path: Path, unsafe: str) -> None:
     db = _private_db(tmp_path)

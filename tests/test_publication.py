@@ -529,6 +529,40 @@ def test_novel_requires_verified_evidence_for_every_coordinate(tmp_path: Path) -
         "SELECT status FROM investigation_claims WHERE issue_id='issue-1'"
     ).fetchone() == ("abandoned",)
     connection.close()
+    unchanged = publication.claim_novel_investigation(
+        db, issue_id="issue-1", verifier=_trusted_verifier()
+    )
+    assert (unchanged.status, unchanged.reason_code) == (
+        "held",
+        "investigation_abandoned",
+    )
+    connection = open_intake_db(db)
+    with write_transaction(connection):
+        connection.execute(
+            "UPDATE publishable_texts SET text=text || ' materially changed' "
+            "WHERE observation_id='obs-1'"
+        )
+    connection.close()
+    changed = publication.claim_novel_investigation(
+        db, issue_id="issue-1", verifier=_trusted_verifier()
+    )
+    assert changed.status == "claimed"
+
+
+def test_affected_coordinate_parser_requires_exact_documented_tokens() -> None:
+    assert publication._parse_affected_coordinates("version=1.2.3") == {("1.2.3", None)}
+    assert publication._parse_affected_coordinates("revision=abc123") == {(None, "abc123")}
+    assert publication._parse_affected_coordinates("version=1.2.3, revision=abc123") == {
+        ("1.2.3", "abc123")
+    }
+    assert publication._parse_affected_coordinates("version=11.2.3") != {("1.2.3", None)}
+    for invalid in (
+        "version=1.2.3 unrelated",
+        "version=1.2.3, other=abc123",
+        "version=1.2.3, version=1.2.3",
+    ):
+        with pytest.raises(publication.PublicationError, match="affected_coordinate_invalid"):
+            publication._parse_affected_coordinates(invalid)
 
 
 def test_publishable_selection_respects_observation_identity(tmp_path: Path) -> None:
