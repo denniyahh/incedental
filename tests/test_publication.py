@@ -307,6 +307,16 @@ def test_pull_evidence_requires_issue_or_applicable_released_fix() -> None:
         policies={coordinate: _policy("fixed", applicable=True, fixed_version="2.0.0")},
     )
     assert (fixed.disposition, fixed.reason_code) == ("fixed_coverage", "released_fix_covers")
+    closed = _coverage(publication.DuplicateCandidate("issue", 9, "closed", "fix", "url"))
+    closed_fixed = publication.fold_current_publication(
+        closed,
+        coordinates=(coordinate,),
+        policies={coordinate: _policy("fixed", applicable=True, fixed_version="2.0.0")},
+    )
+    assert (closed_fixed.disposition, closed_fixed.reason_code) == (
+        "fixed_coverage",
+        "released_fix_covers",
+    )
 
 
 def _publication_db(tmp_path: Path, *, public_rows: int = 1) -> Path:
@@ -519,6 +529,11 @@ def test_novel_requires_verified_evidence_for_every_coordinate(tmp_path: Path) -
     )
     assert (missing.status, missing.reason_code) == ("held", "verification_scope_incomplete")
     assert publication.select_publication_evidence(db, issue_id="issue-1").status == "held"
+    connection = open_intake_db(db)
+    assert connection.execute(
+        "SELECT status FROM investigation_claims WHERE issue_id='issue-1'"
+    ).fetchone() == ("abandoned",)
+    connection.close()
 
 
 def test_publishable_selection_respects_observation_identity(tmp_path: Path) -> None:
@@ -758,6 +773,16 @@ body:
 
     connection = open_intake_db(db)
     with write_transaction(connection):
+        connection.execute(
+            "UPDATE verification_records SET expected='different verified expectation'"
+        )
+    connection.close()
+    with pytest.raises(publication.PublicationError, match="verified_public_mismatch"):
+        publication.render_publication_report(db, issue_id="issue-1")
+
+    connection = open_intake_db(db)
+    with write_transaction(connection):
+        connection.execute("UPDATE verification_records SET expected='artifact resolves'")
         connection.execute(
             "UPDATE publishable_texts SET text='Title: incomplete' WHERE observation_id='obs-1'"
         )

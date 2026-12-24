@@ -473,3 +473,102 @@ def test_ensure_issue_novel_uses_production_preflight(
     assert result["remediation_authorized"] is False
     assert result["next_action"] == "run_trusted_verification"
     assert adapter_calls and adapter_calls[0][0] == REPOSITORY
+
+
+def test_attribution_stops_at_equal_or_higher_heading() -> None:
+    _authority, publication = _modules()
+    policy = AuthorityResult(
+        "authorized",
+        ISSUE_ID,
+        attribution_section="### Attribution",
+        attribution_fields={"Introduced by": "example-author", "Commit": "abc123"},
+    )
+    for boundary in ("### Details", "## Details", "# Details"):
+        issue = Issue(
+            REPOSITORY,
+            ISSUE_NUMBER,
+            "open",
+            "Synthetic issue",
+            f"### Attribution\n\nMissing fields\n\n{boundary}\n\n"
+            "Introduced by: example-author\nCommit: abc123\n",
+        )
+        assert publication._attribution_status(issue, policy) == "incomplete"
+    duplicate = Issue(
+        REPOSITORY,
+        ISSUE_NUMBER,
+        "open",
+        "Synthetic issue",
+        "### Attribution\n\nIntroduced by: wrong\nIntroduced by: example-author\nCommit: abc123\n",
+    )
+    assert publication._attribution_status(duplicate, policy) == "incomplete"
+
+
+def test_trusted_verifier_exposes_identity_only() -> None:
+    _authority, publication = _modules()
+    assert tuple(publication.TrustedVerifier.__dataclass_fields__) == ("name",)
+
+
+def test_two_local_issues_reuse_one_remote_with_distinct_audit_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    authority, publication = _modules()
+    db = _private_db(tmp_path)
+    _seed_issue(db)
+    _record_policy(authority, db)
+    _grant(authority, db, task_ref="task-first")
+    connection = intake_db.open_intake_db(db)
+    with intake_db.write_transaction(connection):
+        connection.execute(
+            """
+            INSERT INTO issues
+            SELECT 'issue-2', target_name, target_ecosystem, operation,
+                   diagnostic_component, diagnostic_condition, diagnostic_code,
+                   dependency_version, dependency_revision, created_at
+            FROM issues WHERE issue_id=?
+            """,
+            (ISSUE_ID,),
+        )
+        connection.execute(
+            "INSERT INTO issue_links VALUES ('issue-2', ?, ?)",
+            (REPOSITORY, ISSUE_NUMBER),
+        )
+    connection.close()
+    authority.record_repository_policy(
+        db,
+        issue_id="issue-2",
+        repository=REPOSITORY,
+        ownership="personal",
+        filing_permitted=True,
+        commenting_permitted=False,
+        remediation_permitted=True,
+        destination=REPOSITORY,
+        rule_source="https://example.invalid/contributing",
+        rule_revision="policy-r1",
+        template_required=False,
+        attribution_section=ATTRIBUTION_SECTION,
+        attribution_fields=ATTRIBUTION_FIELDS,
+    )
+    now = datetime.now(UTC)
+    authority.register_task_grant(
+        db,
+        issue_id="issue-2",
+        repository=REPOSITORY,
+        action="immediate_remediation",
+        issuer="operator:pytest",
+        task_ref="task-second",
+        issued_at=(now - timedelta(minutes=1)).isoformat(),
+        expires_at=(now + timedelta(hours=1)).isoformat(),
+    )
+    monkeypatch.setattr(publication, "read_issue", lambda _repo, _number: _attributed_issue())
+
+    assert main(["ensure-issue", ISSUE_ID, "--db", str(db)]) == 0
+    capsys.readouterr()
+    assert main(["ensure-issue", "issue-2", "--db", str(db)]) == 0
+    capsys.readouterr()
+
+    connection = intake_db.open_intake_db(db)
+    assert connection.execute(
+        "SELECT COUNT(*) FROM publication_actions WHERE action_kind='reuse'"
+    ).fetchone() == (2,)
+    assert connection.execute("SELECT COUNT(*) FROM publication_effects").fetchone() == (2,)
+    connection.close()

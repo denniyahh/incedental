@@ -1337,6 +1337,12 @@ def _installed_behavior(
         PATH=str(fake_gh),
         PYTHONPATH=os.pathsep.join((str(harness.guard_dir), str(PROJECT_ROOT / "tests"))),
     )
+    resolved = shutil.which("gh", path=environment["PATH"])
+    assert resolved is not None
+    assert (
+        Path(resolved).resolve()
+        == Path(environment["INCEDENTAL_TEST_ALLOWED_EXECUTABLE"]).resolve()
+    )
     pytest_stub = (
         "import sys,types; "
         "mark=types.SimpleNamespace(parametrize=lambda *a,**k: (lambda fn: fn)); "
