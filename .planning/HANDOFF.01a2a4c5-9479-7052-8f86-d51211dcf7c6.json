@@ -1,0 +1,139 @@
+{
+  "version": "1.0",
+  "timestamp": "2026-12-24T01:45:32.216Z",
+  "session_id": "01a2a4c5-9479-7052-8f86-d51211dcf7c6",
+  "role": null,
+  "role_id": null,
+  "phase": "09",
+  "phase_name": "Ownership Routing and GitHub Publication",
+  "phase_dir": ".planning/phases/09-ownership-routing-and-github-publication",
+  "plan": 6,
+  "task": 1,
+  "total_tasks": 1,
+  "status": "paused",
+  "completed_tasks": [
+    {
+      "id": 1,
+      "name": "Scoped task grants and verified issue reuse",
+      "status": "done",
+      "commit": "2e7f959"
+    },
+    {
+      "id": 2,
+      "name": "Ownership routing and permissions",
+      "status": "done",
+      "commit": "cfddb4e"
+    },
+    {
+      "id": 3,
+      "name": "Typed issue and PR inventory",
+      "status": "done",
+      "commit": "956b598"
+    },
+    {
+      "id": 4,
+      "name": "Publication evidence and investigation preflight",
+      "status": "done",
+      "commit": "6a2401c"
+    },
+    {
+      "id": 5,
+      "name": "Bound dispatch and interrupted-write reconciliation",
+      "status": "done",
+      "commit": "91defcb"
+    },
+    {
+      "id": 6,
+      "name": "Installed workflow handoff and acceptance",
+      "status": "done",
+      "commit": "7913485"
+    },
+    {
+      "id": 7,
+      "name": "Installed CLI creation and recovery wiring",
+      "status": "done",
+      "commit": "c94a413"
+    },
+    {
+      "id": 8,
+      "name": "Investigation and dispatch security fixes",
+      "status": "done",
+      "commit": "21fe114"
+    }
+  ],
+  "remaining_tasks": [
+    {
+      "id": 9,
+      "name": "Record the operator decision on current grants for remote recovery reads.",
+      "status": "not_started"
+    },
+    {
+      "id": 10,
+      "name": "Reproduce and resolve the five other critical review findings and two warnings, and address CR-01 according to the operator decision.",
+      "status": "not_started"
+    },
+    {
+      "id": 11,
+      "name": "Rerun the affected focused and installed-wheel tests, CI-profile properties, full suite, security audit and code review against the updated candidate.",
+      "status": "not_started"
+    },
+    {
+      "id": 12,
+      "name": "Continue monitoring through DevFlow Validate and verify its final result.",
+      "status": "not_started"
+    }
+  ],
+  "blockers": [
+    {
+      "description": "DevFlow Code gate 18ff0d20b59c1e83 awaits a recovery-authority decision.",
+      "type": "human_action",
+      "workaround": null
+    }
+  ],
+  "async_jobs": [],
+  "human_actions_pending": [
+    {
+      "action": "Choose recovery authority policy.",
+      "context": "Recommended retain preserves current grant for remote reads and exposes sealed state locally. readonly would amend policy. stop would end execution.",
+      "blocking": true
+    }
+  ],
+  "decisions": [
+    {
+      "decision": "Fix the installed CLI gap",
+      "rationale": "The operator approved the normal CLI path for creation and reconciliation, verified with simulated GitHub and disposable SQLite stores.",
+      "phase": "09"
+    },
+    {
+      "decision": "Fix both blocking security controls",
+      "rationale": "The operator chose to repair investigation and dispatch safeguards. The rerun closed all 15 planned threats at 21fe114.",
+      "phase": "09"
+    },
+    {
+      "decision": "[auto] Store the pause on workspace/denniyahh",
+      "rationale": "The handoff is in the personal workspace so recording the pause does not modify the active DevFlow worktree.",
+      "phase": "09"
+    }
+  ],
+  "uncommitted_files": [
+    " M .planning/STATE.md",
+    " M .planning/config.json",
+    " M .planning/phases/09-ownership-routing-and-github-publication/09-VALIDATION.md",
+    " M tests/test_intake_acceptance.py",
+    " M tests/test_publication.py",
+    " M tests/test_publication_cli.py",
+    "?? .planning/phases/09-ownership-routing-and-github-publication/09-REVIEW-DISPOSITION.md",
+    "?? .planning/phases/09-ownership-routing-and-github-publication/09-REVIEW.md",
+    "?? .planning/phases/09-ownership-routing-and-github-publication/09-SECURITY.md"
+  ],
+  "next_action": "Run devflow gate show 9 --stage code from the repository root. Confirm gate 18ff0d20b59c1e83 and ask the operator to choose retain, readonly, or stop.",
+  "context_notes": "Changes listed belong to /var/home/denniyahh/Github/incedental/.worktrees/phase-09 on feature/phase-09 at 21fe114d08be903776b4059120a373e56aab2103. DevFlow in auto mode is live and waiting. Phase validation and integration are pending.",
+  "devflow": {
+    "phase": 9,
+    "stage": "code",
+    "gate_id": "18ff0d20b59c1e83",
+    "status": "waiting",
+    "worktree": "/var/home/denniyahh/Github/incedental/.worktrees/phase-09",
+    "head": "21fe114d08be903776b4059120a373e56aab2103"
+  }
+}
