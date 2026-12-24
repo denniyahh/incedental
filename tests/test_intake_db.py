@@ -245,6 +245,31 @@ def test_private_modes_hold_under_permissive_umask_with_live_journal(tmp_path: P
         os.umask(old_umask)
 
 
+def test_optional_journal_uses_one_metadata_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = _private_db(tmp_path)
+    db.touch(mode=0o600)
+    journal = Path(f"{db}-journal")
+    journal.touch(mode=0o600)
+    original_lstat = Path.lstat
+    journal_lookups = 0
+
+    def disappearing_after_snapshot(path: Path) -> os.stat_result:
+        nonlocal journal_lookups
+        if path == journal:
+            journal_lookups += 1
+            if journal_lookups > 1:
+                raise FileNotFoundError(journal)
+        return original_lstat(path)
+
+    monkeypatch.setattr(Path, "lstat", disappearing_after_snapshot)
+
+    intake_db._require_private_sidecars(db)
+
+    assert journal_lookups == 1
+
+
 @pytest.mark.parametrize("unsafe", ["symlink", "hardlink", "parent", "sidecar"])
 def test_unsafe_paths_fail_closed_preserving_bytes(tmp_path: Path, unsafe: str) -> None:
     db = _private_db(tmp_path)
