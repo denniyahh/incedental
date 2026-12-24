@@ -428,18 +428,23 @@ def register_task_grant(
                     expires_at=expires_text,
                     revocation_generation=int(existing[9]),
                 )
-            overlap = connection.execute(
+            # Compare instants: stored text sorts wrongly across fractional precisions.
+            starts, ends = (
+                _instant(issued_text, "issued_at")[1],
+                _instant(expires_text, "expires_at")[1],
+            )
+            for other_start, other_end in connection.execute(
                 """
-                SELECT 1 FROM task_grants
-                WHERE issue_id = ? AND repository = ? AND action = ?
-                  AND revoked_at IS NULL
-                  AND issued_at < ? AND expires_at > ?
-                LIMIT 1
+                SELECT issued_at, expires_at FROM task_grants
+                WHERE issue_id = ? AND repository = ? AND action = ? AND revoked_at IS NULL
                 """,
-                (local_issue, canonical, selected_action, expires_text, issued_text),
-            ).fetchone()
-            if overlap is not None:
-                _fail("overlapping_task_grant", "task_ref")
+                (local_issue, canonical, selected_action),
+            ).fetchall():
+                if (
+                    _instant(other_start, "issued_at")[1] < ends
+                    and _instant(other_end, "expires_at")[1] > starts
+                ):
+                    _fail("overlapping_task_grant", "task_ref")
             grant_id = str(uuid.uuid4())
             connection.execute(
                 """
