@@ -4,6 +4,8 @@
 
 Incedental is a generic, portable incident-log triage, verification, upstream GitHub issue management, and optional personal-fork mirroring tool for any GitHub-hosted software project. It splits the workflow cleanly into a deterministic, zero-dependency Python 3 CLI (`incedental`) for parsing, clustering, PII scanning, fork-mirror deduplication, atomic log updates, and `gh` execution, paired with a portable 5-stage AI agent skill (`skills/incident-triage/SKILL.md`) that orchestrates codebase verification and upstream duplicate search behind a single operator batch-approval gate.
 
+The SQLite intake workflow records observations offline. For an authorized immediate personal fix, `ensure-issue` verifies or obtains the required GitHub issue before remediation. Other observations remain local for later processing or an authority decision.
+
 ## Core Value
 
 Turn noisy, append-only incident logs into verified, deduplicated, PII-free upstream GitHub issues and idempotent fork mirrors with zero accidental mutations or leaks.
@@ -20,6 +22,9 @@ Turn noisy, append-only incident logs into verified, deduplicated, PII-free upst
 - ✓ GitHub CLI mirror discovery, approval previews, and recoverable issue, comment, and fork execution — Phase 05
 - ✓ Portable five-stage `incident-triage` skill with pinned verification, bounded duplicate search, screened payload review, and explicit write authorization — Phase 06
 - ✓ Loadable `gsd-core` example profile and read-only validation against the real incident log and all ten baseline fork mirrors — Phase 06
+- ✓ Explicit ownership, independent filing and remediation permissions, and expiring task grants for immediate issue handoff — Phase 09 (OWN-01–04)
+- ✓ Current decision history, complete duplicate inventory, and one eligible investigation per material generation — Phase 09 (DUP-04)
+- ✓ Screened exact issue content bound to durable authorization, single dispatch, and recovery before any retry write — Phase 09 (BAT-04)
 
 ### Active
 
@@ -66,6 +71,8 @@ Incedental v1.0 is archived with all 19 milestone requirements verified.
 | Verify one immutable commit in a disposable checkout | Keep all workers on the same upstream revision while preserving the operator checkout | Verified in Phase 06 (D-52) |
 | Separate screened payload review, sealed selection, and write authorization | Give the operator the exact outbound content and entries before committing to an action | Verified in Phase 06 (D-53 through D-55) |
 | Use an adapted private profile for the first-target read-only run | Check actual payloads and mirror mappings without changing live issue or log state | Verified in Phase 06 (D-56 and D-57) |
+| Select task authority from operator-owned records | Caller audit text and observation metadata carry no authority to file or remediate | Verified with disposable stores and installed CLI in Phase 09 (D-04–D-07) |
+| Keep a possibly sent operation eligible only for reconciliation | Renewal restores permission for recovery reads against the recorded operation. Local sealed state remains visible when the grant is unavailable | Verified offline in Phase 09 (D-13–D-14 and DevFlow 18fe0d2097a86106) |
 
 ## Current Milestone: v1.1 Dependency Incident Management MVP
 
@@ -98,4 +105,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-12-13 after approval of the v1.1 roadmap*
+*Last updated: 2026-12-24 after Phase 09*

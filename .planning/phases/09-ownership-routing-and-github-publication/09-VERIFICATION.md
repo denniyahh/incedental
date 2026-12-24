@@ -1,7 +1,7 @@
 ---
 phase: 09-ownership-routing-and-github-publication
-verified: 2026-12-24T12:34:45Z
-status: human_needed
+verified: 2026-12-24T18:39:23Z
+status: passed
 score: 6/6 must-haves verified
 covered_files:
   - .planning/phases/09-ownership-routing-and-github-publication/09-01-PLAN.md
@@ -21,6 +21,7 @@ covered_files:
   - .planning/phases/09-ownership-routing-and-github-publication/09-REVIEW-FIX.md
   - .planning/phases/09-ownership-routing-and-github-publication/09-REVIEW.md
   - .planning/phases/09-ownership-routing-and-github-publication/09-SECURITY.md
+  - .planning/phases/09-ownership-routing-and-github-publication/09-UAT.md
   - README.md
   - skills/incident-triage/SKILL.md
   - src/incedental/authority.py
@@ -38,25 +39,28 @@ covered_files:
   - tests/test_publication.py
   - tests/test_publication_cli.py
   - tests/test_publication_properties.py
-covered_digest: "v4:sha256:9ecab5f9e83e46deed528ac930535fb202f8e79778cb2351e27e69703d755847"
+covered_digest: "v4:sha256:1df8aa7669c3d3179fdc2784300fde7ea12bdb7b2898d45ca3548d6ce08ee0fc"
 behavior_unverified: 0
 overrides_applied: 0
 decision_coverage:
   honored: 14
   total: 14
   not_honored: []
-human_verification:
-  - test: "Resolve whether a sealed create action may perform recovery-only GitHub reads after its task grant expires or is revoked."
-    expected: "Choose either the current Plan 09-05 policy (renewed current grant required before recovery reads) or recovery without current send authority, then align the runbook, review disposition, implementation, and tests to that policy."
-    why_human: "The approved plan explicitly requires current authority for reconciliation reads, while CR-01 argues that safe resumption should allow recovery-only reads after grant loss. Code evidence can prove the current behavior but cannot choose the authority policy."
+re_verification:
+  previous_status: human_needed
+  previous_score: 6/6
+  gaps_closed:
+    - "Recovery-read authority policy resolved by denniyahh through DevFlow question 18fe0d2097a86106; retained current-grant remote reads and added local sealed-state behavior."
+  gaps_remaining: []
+  regressions: []
 ---
 
 # Phase 9: Ownership Routing and GitHub Publication Verification Report
 
 **Phase Goal:** An agent doing an authorized personal fix can obtain the required issue immediately, and each remote action can be validated and safely resumed.
-**Verified:** 2026-12-24T12:34:45Z
-**Status:** human_needed
-**Re-verification:** No — initial verification
+**Verified:** 2026-12-24T18:39:23Z
+**Status:** passed
+**Re-verification:** Yes — after the recovery-authority checkpoint was resolved
 
 ## Goal Achievement
 
@@ -68,7 +72,7 @@ human_verification:
 | 2 | Personal observations without an immediate fix and all third-party observations route overnight; unknown or ambiguous authority/destination remains local without inferred ownership. | ✓ VERIFIED | `resolve_authority` derives routes only from the operator-owned destination/policy/grant records. Fresh personal, third-party, project/fork non-inference, permission-matrix, and invalid-grant tests passed with no remote path. |
 | 3 | Shared candidates receive one investigation after current rejection history and complete open/closed issue/PR checks; incomplete coverage and a final duplicate block creation. | ✓ VERIFIED | Typed paginated inventory preserves issues and PRs, `fold_current_publication` evaluates current per-coordinate decisions, the claim table admits one owner per generation, and the final inventory refresh precedes dispatch. Fresh inventory, abandonment, and concurrency controls passed. |
 | 4 | Outbound publication requires a verified destination, scoped evidence, contribution rules, selected public content, a screened exact payload, and separately bound filing/task authority; material drift requires revalidation. | ✓ VERIFIED | `render_publication_report`, `_validate_public_report_facts`, `publication_action_binding`, and `_dispatch_snapshot_valid` trace selected verification records through the pinned/no-template policy into exact marked transport bytes. Fresh binding, report-fact, grant-freshness, and final-claim drift controls passed. |
-| 5 | Interrupted publication is at-most-once: prepared work may resume after revalidation, while a committed dispatch can only reconcile and a confirmed effect is retained. | ✓ VERIFIED | The SQLite state machine distinguishes `prepared`, `dispatching`, `pending_reconciliation`, and `confirmed`; only the committed CAS winner sends. Fresh lost-reply, competing-caller, and local-drift tests passed. Under the currently approved policy, remote recovery reads still require a current grant; whether that policy should change is the human checkpoint below. |
+| 5 | Interrupted publication is at-most-once: prepared work may resume after revalidation, while a committed dispatch can only reconcile and a confirmed effect is retained. | ✓ VERIFIED | Denniyahh retained current-grant authority for remote reads. Without a grant, confirmed state is returned from SQLite with zero network and no remediation authority; pending state directs renewal, then reconciliation of the same sealed action without reopening POST. Four focused offline controls pass at current HEAD. |
 | 6 | The installed agent/operator handoff uses production CLI/package entry points, keeps `log` offline, and does not move Phase 10–12 work into this phase. | ✓ VERIFIED | The CLI exposes local `record-policy`, `route-authority`, and `ensure-issue`; grant mutation remains operator-Python-only. The runbook and skill require verified identity, attribution, and grant-backed `remediation_authorized`; installed-wheel tests cover publication, recovery, invalid grants, deferred routes, and offline logging against simulated GitHub. |
 
 **Score:** 6/6 truths verified (0 present, behavior-unverified)
@@ -80,11 +84,11 @@ human_verification:
 | Artifact | Expected | Status | Details |
 |---|---|---|---|
 | `src/incedental/authority.py` | Policy, independent permissions, scoped grant lifecycle, routing, verification validation | ✓ VERIFIED | 861 substantive lines; production CLI/publication imports its registrar, policy, route, and verification APIs. |
-| `src/incedental/publication.py` | Duplicate/policy fold, investigation ownership, exact report binding, dispatch and recovery | ✓ VERIFIED | 1,895 substantive lines; wired to authority, SQLite, GitHub, decisions, PII screening, profiles, and templates. |
+| `src/incedental/publication.py` | Duplicate/policy fold, investigation ownership, exact report binding, dispatch and recovery | ✓ VERIFIED | 1,961 substantive lines; wired to authority, SQLite, GitHub, decisions, PII screening, profiles, and templates. Local sealed-state projection now precedes remote recovery eligibility. |
 | `src/incedental/github.py` | Typed issue/PR inventory plus create/reconcile adapter | ✓ VERIFIED | Paginated strict parsing, issue-only compatibility, fixed command construction, marker reconciliation, and identity validation are used by publication. |
 | `src/incedental/intake_db.py` | Additive schema-v4 authority/evidence/action/effect state | ✓ VERIFIED | Migration and capability checks create the durable constraints consumed by authority/publication transactions. |
 | `src/incedental/cli.py` | Installed local routing and ensure-issue entry points | ✓ VERIFIED | Parser dispatches `record-policy`, `route-authority`, and `ensure-issue` before profile-required legacy commands and emits bounded JSON. |
-| `README.md` and `skills/incident-triage/SKILL.md` | Operator runbook and ordinary-agent handoff | ✓ VERIFIED | Link to the production registrar, trusted verifier, and installed CLI; retain later-phase boundaries. Recovery-order wording depends on the pending CR-01 policy decision. |
+| `README.md` and `skills/incident-triage/SKILL.md` | Operator runbook and ordinary-agent handoff | ✓ VERIFIED | Link to the production registrar, trusted verifier, and installed CLI; document the retained grant requirement, local confirmed projection, renewal action, no-repost invariant, and later-phase boundaries. |
 | Phase test artifacts | Example, fault, property, and installed-wheel controls | ✓ VERIFIED | Active behavioral tests are wired into pytest and the required property-test workflow. No requirement-linked test is disabled. |
 
 ### Key Link Verification
@@ -116,10 +120,12 @@ All remote behavior below used disposable SQLite databases and simulated GitHub 
 |---|---|---|---|
 | Production preflight, reuse audit, typed inventory, abandonment, lost-reply recovery, local routing | Eight named pytest nodes | 10 passed in 1.02s | ✓ PASS |
 | Concurrent create, material binding, grant freshness, verified-report agreement, authority non-inference | Eight named pytest nodes | 12 passed in 1.02s | ✓ PASS |
+| Resolved recovery-authority behavior | Confirmed-local, pending-renewal, grant-freshness, and installed lost-reply tests | 4 passed in 2.80s at current HEAD | ✓ PASS |
 | Phase Python lint | `.venv/bin/ruff check` on implementation and linked tests | All checks passed | ✓ PASS |
 | Production typing | `.venv/bin/mypy --strict src/incedental` | Success across 21 source files | ✓ PASS |
-| Property suite | Base venv import check; prior pinned run bound to implementation `637f1a0` | Base venv has no Hypothesis; no package/network action taken. Supplied pinned evidence records 8 passing property tests, and `637f1a0..HEAD` changes only phase evidence docs. | ? NOT RERUN |
-| Full regression | Supplied exact implementation-head evidence | 1,125 passed, 2 live-advisory skips, 51 subtests; implementation unchanged afterward | ✓ RECORDED EVIDENCE |
+| Property suite | Pinned property job at implementation `c8100ba` | 8 passed; implementation unchanged through current HEAD | ✓ RECORDED EVIDENCE |
+| Full regression | Exact implementation-head evidence at `c8100ba` | 1,127 passed, 2 live-advisory skips, 51 subtests; implementation unchanged afterward | ✓ RECORDED EVIDENCE |
+| Additional gates | Build compile, Ruff format, Gitleaks | Compile and format passed; no leaks | ✓ RECORDED EVIDENCE |
 
 ### Probe Execution
 
@@ -155,7 +161,7 @@ All 14 trackable CONTEXT.md decisions are honored by shipped artifacts. The dete
 | Test File | Linked Requirements | Active Tests | Disabled | Circular | Assertion Level | Verdict |
 |---|---|---:|---:|---|---|---|
 | `tests/test_authority.py` | OWN-02/03/04, BAT-04 | 12 | 0 | No | Behavioral/causal | ✓ STRONG |
-| `tests/test_publication.py` | OWN-01, DUP-04, BAT-04 | 28 | 0 | No | Behavioral, concurrency, fault transition | ✓ STRONG |
+| `tests/test_publication.py` | OWN-01, DUP-04, BAT-04 | 30 | 0 | No | Behavioral, concurrency, fault transition | ✓ STRONG |
 | `tests/test_publication_cli.py` | OWN-01/04 | 13 | 0 | No | Integration/value | ✓ STRONG |
 | `tests/test_publication_properties.py` | authority, ordering, binding invariants | 6 property functions | 0 | No | Property | ✓ STRONG |
 | `tests/test_intake_acceptance.py` | all six requirements | 14 | 0 | No | Installed-wheel end-to-end | ✓ STRONG |
@@ -166,24 +172,15 @@ Fixture writers create independent disposable inputs and fake transport state; t
 
 No unreferenced `TBD`, `FIXME`, or `XXX` markers, placeholder implementations, hardcoded empty user data, or disabled requirement tests were found in the phase implementation/artifacts. `git diff --check` passes for the implementation range.
 
-### Human Verification Required
+### Resolved Human Checkpoint
 
-#### 1. Recovery-read authority after grant loss
-
-**Test/decision:** Resolve whether a sealed `dispatching`/`pending_reconciliation` action may read GitHub solely to reconcile its immutable marker after the original task grant expires or is revoked.
-
-**Expected:** Choose one policy and align the runbook, CR-01 disposition, implementation, and tests:
-
-- Keep the current approved Plan 09-05 behavior: a current grant is required before recovery reads, so the operator renews authority before reconciliation.
-- Permit recovery-only reads without current send authority, while keeping remediation authorization separately gated and preserving the no-repost invariant.
-
-**Why human:** The implementation is internally consistent with the approved plan: `ensure_issue` resolves current authority before loading an action, and `publish_novel_issue` requires current authority before reconciliation. CR-01 proposes a different authority boundary. Existing requirements require safe reconciliation but do not unambiguously choose between those policies. DevFlow question `18fe0d2097a86106` is the recorded decision checkpoint.
+DevFlow question `18fe0d2097a86106` was answered by operator denniyahh with `retain`: remote recovery reads require a current scoped grant. The implementation still exposes sealed state locally without authority. A confirmed effect returns its stored identity with zero network and no remediation permission; a pending action directs renewal and then reconciles its original marker without another POST. `09-UAT.md` records the checkpoint as passed, the review ledger has zero open findings, and the independent reviewer passed all four offline controls at `c8100ba`.
 
 ### Gaps Summary
 
-No observable implementation gap remains against the currently approved Phase 09 plan and requirements. Automated behavior, wiring, data flow, requirement coverage, and security evidence are green. The phase is not marked passed or complete because the recovery-read authority policy is unresolved; the report therefore routes to `human_needed` rather than inventing an answer.
+No observable implementation gap remains against the Phase 09 goal, approved plan, or requirements. The prior human checkpoint is resolved with an attributed operator decision and passing UAT. Automated behavior, wiring, data flow, requirement coverage, review disposition, and all 15 planned security threats are green.
 
 ---
 
-_Verified: 2026-12-24T12:34:45Z_
+_Verified: 2026-12-24T18:39:23Z_
 _Verifier: Codex (gsd-verifier)_
