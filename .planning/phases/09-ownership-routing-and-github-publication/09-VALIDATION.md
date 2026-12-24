@@ -1,7 +1,7 @@
 ---
 phase: "09"
 slug: ownership-routing-and-github-publication
-status: ready
+status: validated
 nyquist_compliant: true
 wave_0_complete: true
 created: "2026-12-23"
@@ -75,12 +75,12 @@ No live manual step is required. Use disposable ledgers and the installed operat
 
 ## Validation Sign-Off
 
-- [ ] All tasks have runnable automated checks or declare the task that creates them.
-- [ ] Guard tests exercise a failing control and vary only the relevant input.
-- [ ] Full suite and property job pass.
-- [ ] Set Nyquist status after execution evidence.
+- [x] All tasks have runnable automated coverage.
+- [x] Guard tests exercise failing controls.
+- [x] Full suite and property job pass on the reviewed candidate `637f1a0`.
+- [x] Nyquist coverage status reflects execution evidence.
 
-**Approval:** ready for execution; execution evidence still required before checking the sign-off boxes.
+DevFlow question `18f60790c654bebc` recorded denniyahh's choice to fix the installed console gap. The failing preflight control at `706b241` preceded the implementation at `c0da11c`. The installed module passed 14 cases and exercised console creation and lost-reply reconciliation against simulated GitHub. After the security and review corrections, the full suite at `637f1a0` passed 1,125 tests and 51 subtests. Two live advisory tests were skipped. The pinned CI-profile property suite passed eight tests. Strict production mypy, Ruff, and formatting passed. Pinned whole-tree mypy still has the single incumbent diagnostic reproduced at the phase base.
 
 ## Multi-Source Coverage Audit
 
@@ -103,3 +103,11 @@ No live manual step is required. Use disposable ledgers and the installed operat
 | RESEARCH | — | Hypothesis required-job invariants and installed-wheel normal use | 09-02, 09-04, 09-05, 09-06 | COVERED |
 | RESEARCH | — | installed production registrar issuance, inspection and revocation independent of caller audit text. Explicit operator policy writer and disposable acceptance only | 09-01, 09-02, 09-05, 09-06 | COVERED |
 | BOUNDARY | — | Phase 10 scheduling, Phase 11 review/Jev, Phase 12 migration/cutover | none | EXCLUDED — assigned later |
+
+## Validation Audit 2026-12-24
+
+| Metric | Count |
+|---|---|
+| Gaps found | 1 |
+| Resolved | 1 |
+| Escalated | 0 |
