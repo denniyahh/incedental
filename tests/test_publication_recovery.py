@@ -945,8 +945,12 @@ def test_policy_that_expires_before_dispatch_leaves_the_action_unsent(
     )
 
     assert held.remediation_authorized is False
+    assert (held.reason_code, held.next_action) == ("dispatch_state_changed", "retry_publication")
     assert _post_calls(fake_gh) == []
-    assert _rows(db, "SELECT state FROM publication_actions") == [("prepared",)]
+    assert _rows(db, "SELECT 1 FROM publication_actions") == []
+    assert _rows(db, "SELECT reason_code FROM publication_invalidations") == [
+        ("dispatch_state_changed",)
+    ]
 
 
 @pytest.mark.parametrize(
@@ -1022,3 +1026,41 @@ def test_template_never_drops_an_affected_coordinate(tmp_path: Path) -> None:
 
     with pytest.raises(publication.PublicationError, match="template_coordinates_unsupported"):
         publication.render_publication_report(db, issue_id="issue-1")
+
+
+def test_reused_effect_without_a_grant_is_shown_locally(tmp_path: Path, fake_gh: Path) -> None:
+    db = _publication_db(tmp_path)
+    _link(db, fake_gh)
+    assert publication.ensure_issue(db, issue_id="issue-1").outcome == "reused"
+    _revoke(db)
+    before = len(_calls(fake_gh))
+
+    local = publication.ensure_issue(db, issue_id="issue-1")
+
+    assert (local.repository, local.number, local.outcome) == (REPOSITORY, 55, "reused")
+    assert local.remediation_authorized is False
+    assert local.reason_code == "task_grant_revoked"
+    assert len(_calls(fake_gh)) == before
+
+
+@pytest.mark.usefixtures("fake_gh")
+def test_grant_lost_during_reproduction_allows_a_retry_after_renewal(tmp_path: Path) -> None:
+    db = _unverified_db(tmp_path)
+
+    def lose(
+        scope: publication.InvestigationScope,
+    ) -> tuple[publication.ReproductionResult, ...]:
+        _revoke(db)
+        return _reproduction(scope)
+
+    held = publication.investigate_novel_issue(
+        db, issue_id="issue-1", verifier=_trusted_verifier(), reproduce=lose
+    )
+
+    assert held.reason_code == "investigation_preflight_changed"
+    assert _rows(db, "SELECT 1 FROM verification_records") == []
+    _renew_after_loss(db)
+    retried = publication.investigate_novel_issue(
+        db, issue_id="issue-1", verifier=_trusted_verifier(), reproduce=_reproduction
+    )
+    assert retried.status == "verified"
