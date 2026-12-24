@@ -1407,11 +1407,15 @@ def test_installed_immediate_issue_publication_acceptance(
         harness,
         root,
         fake_gh,
-        "from pathlib import Path; from test_publication import _filing_db,_post_calls; "
+        "from pathlib import Path; "
+        "from test_publication import _filing_db,_post_calls,_screening_profile; "
         "from incedental.cli import main; "
         "import incedental.publication as p,sys; case=Path(sys.argv[1])/'immediate'; "
         "case.mkdir(exist_ok=True); db=_filing_db(case); "
-        "assert main(['ensure-issue','issue-1','--db',str(db)])==0; "
+        "assert main(['ensure-issue','issue-1','--db',str(db)])!=0; "
+        "assert _post_calls(Path(sys.argv[2]))==[]; "
+        "assert main(['--config',str(_screening_profile(case)),"
+        "'ensure-issue','issue-1','--db',str(db)])==0; "
         "assert len(_post_calls(Path(sys.argv[2])))==1; print(p.__file__)",
         marker="phase09-publication-origin",
     )
@@ -1428,16 +1432,25 @@ def test_installed_public_evidence_controls(
         harness,
         root,
         fake_gh,
-        "from pathlib import Path; from test_publication import _filing_db,_publish,_post_calls; "
+        "from pathlib import Path; "
+        "from test_publication import _filing_db,_publish,_post_calls,_screening_profile; "
+        "from incedental.cli import main; "
+        "from incedental.intake_db import open_intake_db; "
         "import sys; case=Path(sys.argv[1])/'evidence'; case.mkdir(exist_ok=True); "
         "db=_filing_db(case); "
         "r=_publish(db,Path(sys.argv[2]),patterns=('synthetic resolver',)); "
         "assert r.reason_code=='payload_screening_failed'; "
+        "profile=_screening_profile(case,('synthetic resolver',)); "
+        "assert main(['--config',str(profile),'ensure-issue','issue-1','--db',str(db)])!=0; "
+        "c=open_intake_db(db); "
+        "assert c.execute('SELECT COUNT(*) FROM publication_actions').fetchone()==(0,); "
+        "c.close(); "
         "assert _post_calls(Path(sys.argv[2]))==[]; print('bounded')",
         marker="phase09-public-evidence",
     )
     assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
-    assert result.stdout == b"bounded\n"
+    assert b'"reason_code":"payload_screening_failed"' in result.stdout
+    assert result.stdout.endswith(b"bounded\n")
 
 
 def test_installed_invalid_task_grants_never_call_gh_or_allow_fix(
@@ -1506,13 +1519,17 @@ def test_installed_interruption_retry_posts_once(
         root,
         fake_gh,
         "from pathlib import Path; from test_publication import "
-        "_filing_db,_post_calls,_settings; from incedental.cli import main; import sys; "
+        "_filing_db,_post_calls,_settings,_screening_profile; "
+        "from incedental.cli import main; import sys; "
         "from incedental.authority import revoke_task_grant,register_task_grant; "
         "from incedental.intake_db import open_intake_db; "
         "from datetime import UTC,datetime,timedelta; "
         "root=Path(sys.argv[1]); gh=Path(sys.argv[2]); case=root/'recovery'; "
         "case.mkdir(exist_ok=True); db=_filing_db(case); "
-        "_settings(gh,reply='lost'); assert main(['ensure-issue','issue-1','--db',str(db)])!=0; "
+        "_settings(gh,reply='lost'); "
+        "assert main(['--config',str(_screening_profile(case)),"
+        "'ensure-issue','issue-1','--db',str(db)])!=0; "
+        "assert len(_post_calls(gh))==1; "
         "c=open_intake_db(db); "
         "gid=str(c.execute('SELECT grant_id FROM task_grants').fetchone()[0]); c.close(); "
         "revoke_task_grant(db,grant_id=gid,issuer='operator:installed',reason_code='renew'); "

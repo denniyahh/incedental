@@ -20,9 +20,14 @@ Use `incedental log` only for offline observation capture. When the operator has
 authorized a personal fix being undertaken now, consume the stable local issue ID through:
 
 ```sh
-incedental ensure-issue ISSUE_ID --db "$DB" \
+incedental --config "$PROFILE" ensure-issue ISSUE_ID --db "$DB" \
   --caller-actor "agent:audit-only" --caller-reference "task:audit-only"
 ```
+
+Always pass the operator-chosen profile: its `pii_patterns` screen a new issue before anything is
+recorded or sent, and a new issue without it stops at `screening_profile_required`. A result of
+`action_binding_changed` with `retry_publication` means a stale unsent action was retired; run the
+same command once more.
 
 Do not edit until the result includes a verified issue number and URL, accepted attribution, and
 `remediation_authorized: true` backed by a fresh operator-issued grant for that exact local issue,

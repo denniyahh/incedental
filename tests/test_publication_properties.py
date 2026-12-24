@@ -1,8 +1,14 @@
 """Property controls for publication authority invariants."""
 
+import dataclasses
+import json
+import os
+import re
 import shutil
+import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,13 +16,25 @@ from unittest.mock import patch
 
 import pytest
 from conftest import _GH_SCRIPT
-from hypothesis import given, settings
+from hypothesis import assume, given, settings
 from hypothesis import strategies as st
-from test_publication import _filing_db, _publish
+from test_publication import (
+    STRUCTURED_PUBLIC,
+    _calls,
+    _filing_db,
+    _issue,
+    _post_calls,
+    _publication_db,
+    _publish,
+    _reproduction,
+    _seed,
+    _trusted_verifier,
+)
 
 from incedental import publication as publication_module
 from incedental.authority import (
     record_repository_policy,
+    register_task_grant,
     resolve_authority,
     revoke_task_grant,
 )
@@ -294,7 +312,7 @@ def sealed_stores(tmp_path_factory: pytest.TempPathFactory) -> Mapping[str, Path
         "dispatching": "after_dispatch_claim",
         "pending_reconciliation": "after_dispatch_claim",
     }
-    for state in SEALED_STATES:
+    for state in (*SEALED_STATES, "unverified"):
         root = tmp_path_factory.mktemp(f"sealed-{state}")
         fake_gh = root / "fake-gh"
         fake_gh.mkdir()
@@ -319,6 +337,14 @@ def sealed_stores(tmp_path_factory: pytest.TempPathFactory) -> Mapping[str, Path
                 "GITHUB_ENTERPRISE_TOKEN",
             ):
                 patcher.delenv(token, raising=False)
+            if state == "unverified":
+                db = _publication_db(root)
+                connection = open_intake_db(db)
+                with write_transaction(connection):
+                    connection.execute("UPDATE publishable_texts SET text=?", (STRUCTURED_PUBLIC,))
+                connection.close()
+                stores[state] = db
+                continue
             db = _filing_db(root)
             if state != "none":
                 _publish(db, fake_gh, fault=faults.get(state))
@@ -390,3 +416,266 @@ def test_no_current_grant_means_no_github_contact(
             assert (result.number, result.url) == (None, None)
         if state in {"dispatching", "pending_reconciliation"}:
             assert result.next_action == "renew_task_grant_to_reconcile_no_repost"
+
+
+_TOKENS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
+
+
+@contextmanager
+def _private_case(stores: Mapping[str, Path], state: str) -> Iterator[tuple[Path, Path]]:
+    """Copy one sealed store with its own offline gh, and point this process at the copy."""
+    source = stores[state].parent.parent
+    with TemporaryDirectory() as directory:
+        root = Path(directory) / "case"
+        shutil.copytree(source, root)
+        fake_gh = root / "fake-gh"
+        environment = {key: value for key, value in os.environ.items() if key not in _TOKENS}
+        environment.update(PATH=str(fake_gh), INCEDENTAL_FAKE_GH=str(fake_gh))
+        with patch.dict(os.environ, environment, clear=True):
+            yield root / "private" / stores[state].name, fake_gh
+
+
+def _query(db: Path, statement: str) -> list[tuple[object, ...]]:
+    connection = open_intake_db(db)
+    try:
+        return [tuple(row) for row in connection.execute(statement).fetchall()]
+    finally:
+        connection.close()
+
+
+def _lose_grant(db: Path, loss: str) -> None:
+    connection = open_intake_db(db)
+    try:
+        with write_transaction(connection):
+            grant_id = str(
+                connection.execute(
+                    "SELECT grant_id FROM task_grants WHERE revoked_at IS NULL"
+                ).fetchone()[0]
+            )
+            if loss == "expired":
+                now = datetime.now(UTC)
+                connection.execute(
+                    "UPDATE task_grants SET issued_at=?, expires_at=? WHERE grant_id=?",
+                    (
+                        (now - timedelta(hours=2)).isoformat(),
+                        (now - timedelta(hours=1)).isoformat(),
+                        grant_id,
+                    ),
+                )
+    finally:
+        connection.close()
+    if loss == "revoked":
+        revoke_task_grant(db, grant_id=grant_id, issuer="operator:test", reason_code="lost")
+
+
+def _renew_grant(db: Path, reference: str) -> None:
+    _lose_grant(db, "revoked")
+    now = datetime.now(UTC)
+    register_task_grant(
+        db,
+        issue_id="issue-1",
+        repository="example-org/example-repo",
+        action="immediate_remediation",
+        issuer="operator:test",
+        task_ref=reference,
+        issued_at=(now - timedelta(minutes=1)).isoformat(),
+        expires_at=(now + timedelta(hours=1)).isoformat(),
+    )
+
+
+@settings(max_examples=40, deadline=None)
+@given(
+    state=st.sampled_from(("none", "prepared", "dispatching", "pending_reconciliation")),
+    at=st.integers(min_value=0, max_value=7),
+    loss=st.sampled_from(("revoked", "expired")),
+    entry=st.sampled_from(("ensure", "publish")),
+)
+def test_grant_lost_during_a_github_call_ends_writes_and_contact(
+    sealed_stores: Mapping[str, Path], state: str, at: int, loss: str, entry: str
+) -> None:
+    """A grant lost mid-call permits no later create, no contact once a create or
+    reconciliation has returned, and no permission to remediate."""
+    with _private_case(sealed_stores, state) as (db, fake_gh):
+        real_run = subprocess.run
+        started: list[int] = []
+        lost_after: list[int] = []
+
+        def run(*arguments: object, **keywords: object) -> object:
+            completed = real_run(*arguments, **keywords)  # type: ignore[call-overload]
+            started.append(1)
+            if len(started) == at + 1:
+                _lose_grant(db, loss)
+                lost_after.append(len(_calls(fake_gh)))
+            return completed
+
+        finished: list[int] = []
+
+        def transport(name: str) -> object:
+            real = getattr(publication_module, name)
+
+            def call(*arguments: object, **keywords: object) -> object:
+                try:
+                    return real(*arguments, **keywords)
+                finally:
+                    finished.append(len(_calls(fake_gh)))
+
+            return call
+
+        with (
+            patch("incedental.github.subprocess.run", side_effect=run),
+            patch.object(publication_module, "create_issue", transport("create_issue")),
+            patch.object(publication_module, "reconcile_create", transport("reconcile_create")),
+        ):
+            if entry == "ensure":
+                result = publication_module.ensure_issue(
+                    db,
+                    issue_id="issue-1",
+                    profile_patterns=(),
+                    caller_actor="agent:test",
+                    caller_reference="request:test",
+                )
+            else:
+                result = _publish(db, fake_gh)
+
+        assert len(_post_calls(fake_gh)) <= 1
+        if not lost_after:
+            return
+        calls = _calls(fake_gh)
+        later = calls[lost_after[0] :]
+        assert [call for call in later if call[0][:2] == ["issue", "create"]] == []
+        if finished:
+            # Sending and its receipt read are one transport step; nothing may follow it.
+            assert calls[max(finished[-1], lost_after[0]) :] == []
+        assert result.remediation_authorized is False
+
+
+@settings(max_examples=40, deadline=None)
+@given(
+    limit=st.integers(min_value=1, max_value=604800),
+    age=st.integers(min_value=0, max_value=700000),
+    approved=st.booleans(),
+)
+def test_verification_obeys_policy_sources_and_freshness(
+    sealed_stores: Mapping[str, Path], limit: int, age: int, approved: bool
+) -> None:
+    """Proof is recorded only from an approved verifier inside the policy's freshness limit."""
+    assume(abs(age - limit) > 30)
+    with _private_case(sealed_stores, "unverified") as (db, _fake_gh):
+        connection = open_intake_db(db)
+        with write_transaction(connection):
+            connection.execute(
+                "UPDATE repository_policy_constraints SET verification_sources_json=?, "
+                "verification_freshness_seconds=?",
+                (json.dumps(["trusted-verifier" if approved else "another-verifier"]), limit),
+            )
+        connection.close()
+        stamp = (datetime.now(UTC) - timedelta(seconds=age)).isoformat()
+        started: list[str] = []
+
+        def reproduce(
+            scope: publication_module.InvestigationScope,
+        ) -> tuple[publication_module.ReproductionResult, ...]:
+            started.append(scope.issue_id)
+            return tuple(
+                dataclasses.replace(item, verified_at=stamp) for item in _reproduction(scope)
+            )
+
+        result = publication_module.investigate_novel_issue(
+            db, issue_id="issue-1", verifier=_trusted_verifier(), reproduce=reproduce
+        )
+
+        recorded = _query(db, "SELECT 1 FROM verification_records")
+        if not approved:
+            assert (result.status, result.reason_code) == ("held", "verification_source_unapproved")
+            assert started == []
+            assert recorded == []
+        elif age > limit:
+            assert (result.status, result.reason_code) == ("held", "verification_stale")
+            assert recorded == []
+            assert _query(db, "SELECT status FROM investigation_claims") == [("abandoned",)]
+        else:
+            assert result.status == "verified"
+            assert len(recorded) == 1
+
+
+@settings(max_examples=30, deadline=None)
+@given(
+    state=st.sampled_from(("none", "prepared")),
+    start=st.integers(min_value=0, max_value=400),
+    length=st.integers(min_value=3, max_value=24),
+    supplied=st.booleans(),
+)
+def test_ensure_issue_never_posts_what_the_profile_forbids(
+    sealed_stores: Mapping[str, Path], state: str, start: int, length: int, supplied: bool
+) -> None:
+    """Any profile pattern matching the public report blocks it, and so does a missing profile."""
+    with _private_case(sealed_stores, state) as (db, fake_gh):
+        body = publication_module.render_publication_report(db, issue_id="issue-1").body
+        fragment = body[start % len(body) :][:length]
+        assume(len(fragment) >= 3 and "\n" not in fragment and fragment.strip() == fragment)
+
+        result = publication_module.ensure_issue(
+            db,
+            issue_id="issue-1",
+            profile_patterns=(re.escape(fragment),) if supplied else None,
+            caller_actor="agent:test",
+            caller_reference="request:test",
+        )
+
+        assert result.reason_code == (
+            "payload_screening_failed" if supplied else "screening_profile_required"
+        )
+        assert result.remediation_authorized is False
+        assert _post_calls(fake_gh) == []
+        assert _query(db, "SELECT 1 FROM publication_actions WHERE state != 'prepared'") == []
+
+
+@settings(max_examples=30, deadline=None)
+@given(steps=st.lists(st.sampled_from(("renew", "retry", "interrupt")), max_size=5))
+def test_grant_renewal_never_strands_or_repeats_a_create(
+    sealed_stores: Mapping[str, Path], steps: list[str]
+) -> None:
+    """Whatever mix of renewals, retries and interruptions came first, two retries file once."""
+    with _private_case(sealed_stores, "none") as (db, fake_gh):
+        for index, step in enumerate(steps):
+            if step == "renew":
+                _renew_grant(db, f"renewal-{index}")
+            else:
+                _publish(db, fake_gh, fault="after_prepare" if step == "interrupt" else None)
+            assert len(_post_calls(fake_gh)) <= 1
+        _publish(db, fake_gh)
+        final = _publish(db, fake_gh)
+
+        assert (final.disposition, final.number) == ("ready", 101)
+        assert final.remediation_authorized is True
+        assert len(_post_calls(fake_gh)) == 1
+        assert _query(db, "SELECT state FROM publication_actions") == [("confirmed",)]
+        assert len(_query(db, "SELECT 1 FROM publication_effects")) == 1
+
+
+@settings(max_examples=10, deadline=None)
+@given(renewals=st.integers(min_value=1, max_value=4))
+def test_linked_issue_stays_reusable_across_grant_renewals(
+    sealed_stores: Mapping[str, Path], renewals: int
+) -> None:
+    """Each renewed grant re-authorizes the same linked issue and adds no second effect."""
+    with _private_case(sealed_stores, "unverified") as (db, fake_gh):
+        connection = open_intake_db(db)
+        with write_transaction(connection):
+            connection.execute(
+                "INSERT INTO issue_links VALUES ('issue-1', 'example-org/example-repo', 55)"
+            )
+        connection.close()
+        linked = _issue(55)
+        linked["body"] = "Attribution:\nIntroduced by: example-author\n"
+        _seed(fake_gh, [linked])
+        for index in range(renewals + 1):
+            if index:
+                _renew_grant(db, f"renewal-{index}")
+            result = publication_module.ensure_issue(db, issue_id="issue-1")
+            assert (result.disposition, result.outcome, result.number) == ("ready", "reused", 55)
+            assert result.remediation_authorized is True
+
+        assert len(_query(db, "SELECT 1 FROM publication_actions")) == renewals + 1
+        assert len(_query(db, "SELECT 1 FROM publication_effects")) == 1
+        assert _post_calls(fake_gh) == []

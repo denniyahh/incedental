@@ -91,6 +91,8 @@ def _repository(value: object, field: str = "repository") -> str:
     repository = _safe_text(value, field, limit=200)
     if _REPOSITORY.fullmatch(repository) is None:
         _fail("invalid_value", field)
+    if any(part in {".", ".."} or part.startswith("-") for part in repository.split("/")):
+        _fail("invalid_value", field)
     return repository.casefold()
 
 
@@ -488,9 +490,17 @@ def inspect_task_grant(db_path: Path | None, *, grant_id: str) -> AuthorityResul
         connection.close()
     if row is None:
         _fail("task_grant_not_found", "grant_id")
+    _issued_text, issued = _instant(row[5], "issued_at")
     _expires_text, expires = _instant(row[6], "expires_at")
+    now = datetime.now(UTC)
     status = (
-        "revoked" if row[7] is not None else "expired" if datetime.now(UTC) >= expires else "active"
+        "revoked"
+        if row[7] is not None
+        else "expired"
+        if now >= expires
+        else "not_current"
+        if now < issued
+        else "active"
     )
     return AuthorityResult(
         status,

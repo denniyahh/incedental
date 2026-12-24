@@ -52,7 +52,7 @@ _V4_CORE_TABLES = {
     "publication_actions",
     "publication_effects",
 }
-_V4_TABLES = {*_V4_CORE_TABLES, "repository_policy_constraints"}
+_V4_TABLES = {*_V4_CORE_TABLES, "repository_policy_constraints", "publication_invalidations"}
 
 
 class IntakeDatabaseError(OSError):
@@ -811,7 +811,31 @@ _V4_STATEMENTS = (
         UNIQUE (issue_id, repository, issue_number)
     )
     """,
+    """
+    CREATE TABLE publication_invalidations (
+        action_id TEXT PRIMARY KEY,
+        issue_id TEXT NOT NULL REFERENCES issues(issue_id) ON DELETE CASCADE,
+        repository TEXT NOT NULL,
+        operation_id TEXT NOT NULL UNIQUE,
+        policy_revision TEXT NOT NULL,
+        grant_id TEXT NOT NULL,
+        grant_generation INTEGER NOT NULL CHECK (grant_generation >= 0),
+        binding_digest TEXT NOT NULL,
+        match_evidence_json TEXT NOT NULL,
+        caller_actor TEXT,
+        caller_reference TEXT,
+        version INTEGER NOT NULL CHECK (version > 0),
+        prepared_at TEXT NOT NULL,
+        reason_code TEXT NOT NULL,
+        invalidated_at TEXT NOT NULL
+    )
+    """,
 )
+# Tables added to schema 4 after its first stores existed; an open store gains them in place.
+_V4_LATE_TABLES = {
+    "repository_policy_constraints": _V4_STATEMENTS[1],
+    "publication_invalidations": _V4_STATEMENTS[-1],
+}
 
 
 def migrate_schema(
@@ -863,12 +887,15 @@ def migrate_schema(
                     after_statement(statement_number)
             connection.execute("PRAGMA user_version = 4")
             version = 4
-            tables.add("repository_policy_constraints")
-        if version == 4 and "repository_policy_constraints" not in tables:
-            statement_number += 1
-            connection.execute(_V4_STATEMENTS[1])
-            if after_statement is not None:
-                after_statement(statement_number)
+            tables.update(_V4_LATE_TABLES)
+        if version == 4:
+            for table, statement in _V4_LATE_TABLES.items():
+                if table in tables:
+                    continue
+                statement_number += 1
+                connection.execute(statement)
+                if after_statement is not None:
+                    after_statement(statement_number)
     except sqlite3.Error as error:
         raise IntakeDatabaseError("schema_upgrade_failed") from error
 

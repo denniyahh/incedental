@@ -420,6 +420,9 @@ def _run_record_policy(*, input_path: str | None, db_path: Path | None, output_f
         failure = {"code": error.code, "field": error.field}
         sys.stderr.write(json.dumps(failure, separators=(",", ":"), ensure_ascii=True) + "\n")
         return ExitCode.VALIDATION
+    except IntakeDatabaseError, sqlite3.Error:
+        sys.stderr.write('{"code":"database_unavailable","field":"db"}\n')
+        return ExitCode.RUNTIME
     output = {
         "schema_version": 1,
         "status": result.status,
@@ -440,13 +443,22 @@ def _run_ensure_issue(args: argparse.Namespace) -> int:
         result = ensure_issue(
             None if args.db is None else Path(args.db),
             issue_id=args.issue_id,
+            profile_patterns=(
+                None if args.config is None else _optional_profile_patterns(args.config)
+            ),
             caller_actor=args.caller_actor,
             caller_reference=args.caller_reference,
         )
-    except (AuthorityError, PublicationError, IntakeDatabaseError, sqlite3.Error) as error:
+    except (
+        AuthorityError,
+        PublicationError,
+        LookupError,
+        IntakeDatabaseError,
+        sqlite3.Error,
+    ) as error:
         code = (
             error.code
-            if isinstance(error, (AuthorityError, PublicationError))
+            if isinstance(error, (AuthorityError, PublicationError, LookupError))
             else "database_unavailable"
         )
         result_document = {

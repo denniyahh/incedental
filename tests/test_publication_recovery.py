@@ -1,0 +1,533 @@
+"""Regression controls for the Phase 09 external-review defects (#50-#55)."""
+
+import dataclasses
+import json
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from test_publication import (
+    REPOSITORY,
+    STRUCTURED_PUBLIC,
+    _calls,
+    _filing_db,
+    _issue,
+    _post_calls,
+    _publication_db,
+    _publish,
+    _reproduction,
+    _seed,
+    _settings,
+    _trusted_verifier,
+)
+
+from incedental import authority, github, publication
+from incedental.cli import main
+from incedental.intake_db import open_intake_db, write_transaction
+
+Reproduce = Callable[[publication.InvestigationScope], tuple[publication.ReproductionResult, ...]]
+
+
+def _rows(db: Path, query: str) -> list[tuple[object, ...]]:
+    connection = open_intake_db(db)
+    try:
+        return [tuple(row) for row in connection.execute(query).fetchall()]
+    finally:
+        connection.close()
+
+
+def _execute(db: Path, statement: str, parameters: tuple[object, ...] = ()) -> None:
+    connection = open_intake_db(db)
+    try:
+        with write_transaction(connection):
+            connection.execute(statement, parameters)
+    finally:
+        connection.close()
+
+
+def _unverified_db(tmp_path: Path) -> Path:
+    db = _publication_db(tmp_path)
+    _execute(db, "UPDATE publishable_texts SET text=?", (STRUCTURED_PUBLIC,))
+    return db
+
+
+def _revoke(db: Path) -> None:
+    grant_id = str(_rows(db, "SELECT grant_id FROM task_grants WHERE revoked_at IS NULL")[0][0])
+    authority.revoke_task_grant(
+        db, grant_id=grant_id, issuer="operator:pytest", reason_code="review-control"
+    )
+
+
+def _renew(db: Path) -> None:
+    _revoke(db)
+    issued = len(_rows(db, "SELECT 1 FROM task_grants"))
+    now = datetime.now(UTC)
+    authority.register_task_grant(
+        db,
+        issue_id="issue-1",
+        repository=REPOSITORY,
+        action="immediate_remediation",
+        issuer="operator:pytest",
+        task_ref=f"renewal-{issued}",
+        issued_at=(now - timedelta(minutes=1)).isoformat(),
+        expires_at=(now + timedelta(hours=1)).isoformat(),
+    )
+
+
+def _aged(seconds: int) -> Reproduce:
+    stamp = (datetime.now(UTC) - timedelta(seconds=seconds)).isoformat()
+
+    def reproduce(
+        scope: publication.InvestigationScope,
+    ) -> tuple[publication.ReproductionResult, ...]:
+        return tuple(dataclasses.replace(item, verified_at=stamp) for item in _reproduction(scope))
+
+    return reproduce
+
+
+def _all_reproductions(
+    scope: publication.InvestigationScope,
+) -> tuple[publication.ReproductionResult, ...]:
+    return tuple(
+        dataclasses.replace(
+            item,
+            observation_ids=tuple(source.observation_id for source in sources),
+            text_digests=tuple(source.text_digest for source in sources),
+        )
+        for item in _reproduction(scope)
+        for sources in (scope.sources_by_coordinate[item.coordinate],)
+    )
+
+
+@pytest.mark.usefixtures("fake_gh")
+def test_unapproved_verifier_is_refused_before_reproduction(tmp_path: Path) -> None:
+    db = _unverified_db(tmp_path)
+    _execute(
+        db,
+        "UPDATE repository_policy_constraints SET verification_sources_json=?",
+        (json.dumps(["approved-only"]),),
+    )
+    started: list[str] = []
+
+    def reproduce(
+        scope: publication.InvestigationScope,
+    ) -> tuple[publication.ReproductionResult, ...]:
+        started.append(scope.issue_id)
+        return _reproduction(scope)
+
+    refused = publication.investigate_novel_issue(
+        db,
+        issue_id="issue-1",
+        verifier=publication.TrustedVerifier("unapproved"),
+        reproduce=reproduce,
+    )
+
+    assert (refused.status, refused.reason_code) == ("held", "verification_source_unapproved")
+    assert started == []
+    assert _rows(db, "SELECT 1 FROM investigation_claims") == []
+    assert _rows(db, "SELECT 1 FROM verification_records") == []
+
+    approved = publication.investigate_novel_issue(
+        db,
+        issue_id="issue-1",
+        verifier=publication.TrustedVerifier("approved-only"),
+        reproduce=reproduce,
+    )
+    assert approved.status == "verified"
+    assert started == ["issue-1"]
+
+
+@pytest.mark.usefixtures("fake_gh")
+def test_verifier_approval_is_rechecked_when_the_result_is_recorded(tmp_path: Path) -> None:
+    db = _unverified_db(tmp_path)
+
+    def reproduce(
+        scope: publication.InvestigationScope,
+    ) -> tuple[publication.ReproductionResult, ...]:
+        _execute(
+            db,
+            "UPDATE repository_policy_constraints SET verification_sources_json=?",
+            (json.dumps(["approved-only"]),),
+        )
+        return _reproduction(scope)
+
+    refused = publication.investigate_novel_issue(
+        db, issue_id="issue-1", verifier=_trusted_verifier(), reproduce=reproduce
+    )
+
+    assert (refused.status, refused.reason_code) == ("held", "verification_source_unapproved")
+    assert _rows(db, "SELECT status FROM investigation_claims") == [("abandoned",)]
+    assert _rows(db, "SELECT 1 FROM verification_records") == []
+
+
+def test_policy_freshness_limit_bounds_recorded_verification(tmp_path: Path, fake_gh: Path) -> None:
+    db = _unverified_db(tmp_path)
+    _execute(db, "UPDATE repository_policy_constraints SET verification_freshness_seconds=60")
+
+    stale = publication.investigate_novel_issue(
+        db, issue_id="issue-1", verifier=_trusted_verifier(), reproduce=_aged(1800)
+    )
+
+    assert (stale.status, stale.reason_code) == ("held", "verification_stale")
+    assert _rows(db, "SELECT status FROM investigation_claims") == [("abandoned",)]
+    assert _rows(db, "SELECT 1 FROM verification_records") == []
+    blocked = publication.ensure_issue(db, issue_id="issue-1", profile_patterns=())
+    assert blocked.remediation_authorized is False
+    assert _post_calls(fake_gh) == []
+
+    control_root = tmp_path / "control"
+    control_root.mkdir()
+    control = _unverified_db(control_root)
+    _execute(control, "UPDATE repository_policy_constraints SET verification_freshness_seconds=60")
+    fresh = publication.investigate_novel_issue(
+        control, issue_id="issue-1", verifier=_trusted_verifier(), reproduce=_aged(5)
+    )
+    assert fresh.status == "verified"
+
+
+@pytest.mark.usefixtures("fake_gh")
+def test_failed_reproduction_abandons_the_claim(tmp_path: Path) -> None:
+    db = _unverified_db(tmp_path)
+
+    def not_reproduced(
+        scope: publication.InvestigationScope,
+    ) -> tuple[publication.ReproductionResult, ...]:
+        return tuple(
+            dataclasses.replace(item, verdict="not_reproduced") for item in _reproduction(scope)
+        )
+
+    held = publication.investigate_novel_issue(
+        db, issue_id="issue-1", verifier=_trusted_verifier(), reproduce=not_reproduced
+    )
+
+    assert (held.status, held.reason_code) == ("held", "verification_not_reproduced")
+    assert _rows(db, "SELECT status FROM investigation_claims") == [("abandoned",)]
+    assert _rows(db, "SELECT 1 FROM verification_records") == []
+
+    started: list[str] = []
+
+    def reproduce(
+        scope: publication.InvestigationScope,
+    ) -> tuple[publication.ReproductionResult, ...]:
+        started.append(scope.issue_id)
+        return _reproduction(scope)
+
+    retried = publication.investigate_novel_issue(
+        db, issue_id="issue-1", verifier=_trusted_verifier(), reproduce=reproduce
+    )
+    assert (retried.status, retried.reason_code) == ("held", "investigation_abandoned")
+    assert started == []
+
+
+def test_linked_issue_reuse_survives_grant_renewal(tmp_path: Path, fake_gh: Path) -> None:
+    db = _publication_db(tmp_path)
+    _execute(db, "INSERT INTO issue_links VALUES ('issue-1', ?, 55)", (REPOSITORY,))
+    linked = _issue(55)
+    linked["body"] = "Attribution:\nIntroduced by: example-author\n"
+    _seed(fake_gh, [linked])
+
+    first = publication.ensure_issue(db, issue_id="issue-1")
+    assert (first.disposition, first.outcome) == ("ready", "reused")
+    _renew(db)
+
+    renewed = publication.ensure_issue(db, issue_id="issue-1")
+
+    assert (renewed.disposition, renewed.outcome, renewed.number) == ("ready", "reused", 55)
+    assert renewed.remediation_authorized is True
+    actions = _rows(db, "SELECT grant_id FROM publication_actions WHERE action_kind='reuse'")
+    assert len(actions) == len(set(actions)) == 2
+    assert _rows(db, "SELECT issue_number, effect_kind FROM publication_effects") == [
+        (55, "reused")
+    ]
+    again = publication.ensure_issue(db, issue_id="issue-1")
+    assert again.remediation_authorized is True
+    assert len(_rows(db, "SELECT 1 FROM publication_actions")) == 2
+    assert _post_calls(fake_gh) == []
+
+
+@pytest.mark.parametrize("entry", ["publish", "ensure"])
+def test_stale_prepared_create_is_invalidated_then_prepared_again(
+    tmp_path: Path, fake_gh: Path, entry: str
+) -> None:
+    db = _filing_db(tmp_path)
+    assert _publish(db, fake_gh, fault="after_prepare").reason_code == "prepared_for_resume"
+    stale = _rows(db, "SELECT action_id, operation_id, binding_digest FROM publication_actions")
+    _renew(db)
+
+    def retry() -> publication.PublicationResult:
+        if entry == "publish":
+            return _publish(db, fake_gh)
+        return publication.ensure_issue(
+            db,
+            issue_id="issue-1",
+            profile_patterns=(),
+            caller_actor="agent:test",
+            caller_reference="request:test",
+        )
+
+    changed = retry()
+
+    assert changed.reason_code == "action_binding_changed"
+    assert changed.next_action == "retry_publication"
+    assert changed.remediation_authorized is False
+    assert _post_calls(fake_gh) == []
+    assert _rows(db, "SELECT 1 FROM publication_actions") == []
+    assert _rows(
+        db,
+        "SELECT action_id, operation_id, binding_digest, reason_code "
+        "FROM publication_invalidations",
+    ) == [(*stale[0], "action_binding_changed")]
+
+    created = retry()
+
+    assert created.outcome == "created"
+    assert created.remediation_authorized is True
+    assert len(_post_calls(fake_gh)) == 1
+    fresh = _rows(db, "SELECT operation_id, state FROM publication_actions")
+    assert [row[1] for row in fresh] == ["confirmed"]
+    assert fresh[0][0] != stale[0][1]
+    assert retry().number == created.number
+    assert len(_post_calls(fake_gh)) == 1
+    assert len(_rows(db, "SELECT 1 FROM publication_invalidations")) == 1
+
+
+def test_prepared_create_with_superseded_proof_is_retired(tmp_path: Path, fake_gh: Path) -> None:
+    db = _filing_db(tmp_path)
+    assert _publish(db, fake_gh, fault="after_prepare").reason_code == "prepared_for_resume"
+    _execute(
+        db,
+        """
+        INSERT INTO observations (
+            observation_id, submission_key, caller_hash, caller_json, receipt_json,
+            issue_id, accepted_at, title, observed_behavior, external_links_json,
+            dependency_version, target_name, target_ecosystem
+        ) VALUES ('obs-2', 'key-2', 'hash', '{}', X'7B7D', 'issue-1', 'now', 'Private', 'Private',
+                  '[]', '1.0.0', 'example-lib', 'python')
+        """,
+    )
+    _execute(db, "INSERT INTO publishable_texts VALUES ('obs-2', ?)", (STRUCTURED_PUBLIC,))
+
+    held = _publish(db, fake_gh)
+
+    assert held.reason_code == "verification_required"
+    assert held.next_action == "retry_publication"
+    assert _post_calls(fake_gh) == []
+    assert _rows(db, "SELECT 1 FROM publication_actions") == []
+    assert _rows(db, "SELECT reason_code FROM publication_invalidations") == [
+        ("verification_required",)
+    ]
+    again = publication.investigate_novel_issue(
+        db, issue_id="issue-1", verifier=_trusted_verifier(), reproduce=_all_reproductions
+    )
+    assert again.status == "verified"
+    assert _publish(db, fake_gh).outcome == "created"
+    assert len(_post_calls(fake_gh)) == 1
+
+
+def test_policy_recording_reports_an_unusable_store_without_a_traceback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    document = tmp_path / "policy.json"
+    document.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "issue_id": "issue-1",
+                "repository": REPOSITORY,
+                "ownership": "personal",
+                "permissions": {"filing": True, "commenting": False, "remediation": True},
+                "destination": REPOSITORY,
+                "rule_source": "https://example.invalid/contributing",
+                "rule_revision": "policy-r1",
+                "template_required": False,
+                "attribution": {
+                    "section": "Attribution:",
+                    "fields": {"Introduced by": "example-author"},
+                    "exempt": False,
+                },
+                "no_template_rule": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+    foreign = tmp_path / "private" / "foreign.sqlite3"
+    foreign.parent.mkdir(mode=0o700)
+    foreign.write_bytes(b"not a database")
+    foreign.chmod(0o600)
+
+    code = main(["record-policy", "--input", str(document), "--db", str(foreign)])
+
+    output = capsys.readouterr()
+    assert code != 0
+    assert output.out == ""
+    assert json.loads(output.err) == {"code": "database_unavailable", "field": "db"}
+
+
+def test_grant_lost_during_create_stops_remote_reads(
+    tmp_path: Path, fake_gh: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = _filing_db(tmp_path)
+    seen: list[int] = []
+
+    def create_then_revoke(post: github.Post, repo: str, operation_id: str) -> github.Issue:
+        created = github.create_issue(post, repo, operation_id)
+        _revoke(db)
+        seen.append(len(_calls(fake_gh)))
+        return created
+
+    monkeypatch.setattr(publication, "create_issue", create_then_revoke)
+
+    result = _publish(db, fake_gh)
+
+    assert len(_calls(fake_gh)) == seen[0]
+    assert (result.disposition, result.number, result.outcome) == ("ready", 101, "created")
+    assert result.remediation_authorized is False
+    assert result.reason_code == "task_grant_revoked"
+    assert result.attribution_status == "not_checked"
+
+
+def test_grant_lost_during_reconciliation_stops_remote_reads(
+    tmp_path: Path, fake_gh: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = _filing_db(tmp_path)
+    _settings(fake_gh, reply="lost")
+    assert _publish(db, fake_gh).reason_code == "pending_reconciliation"
+    _settings(fake_gh)
+    seen: list[int] = []
+
+    def reconcile_then_revoke(repo: str, operation_id: str, url: str | None) -> github.Issue:
+        recovered = github.reconcile_create(repo, operation_id, url)
+        _revoke(db)
+        seen.append(len(_calls(fake_gh)))
+        return recovered
+
+    monkeypatch.setattr(publication, "reconcile_create", reconcile_then_revoke)
+
+    result = _publish(db, fake_gh)
+
+    assert len(_calls(fake_gh)) == seen[0]
+    assert (result.disposition, result.outcome) == ("ready", "reconciled")
+    assert result.remediation_authorized is False
+    assert result.reason_code == "task_grant_revoked"
+    assert len(_post_calls(fake_gh)) == 1
+
+
+def test_ensure_issue_applies_profile_patterns_before_any_intent(
+    tmp_path: Path, fake_gh: Path
+) -> None:
+    db = _filing_db(tmp_path)
+
+    denied = publication.ensure_issue(
+        db, issue_id="issue-1", profile_patterns=("synthetic resolver",)
+    )
+
+    assert denied.reason_code == "payload_screening_failed"
+    assert denied.remediation_authorized is False
+    assert _rows(db, "SELECT 1 FROM publication_actions") == []
+    assert _post_calls(fake_gh) == []
+
+
+def test_ensure_issue_refuses_a_new_post_without_a_profile(tmp_path: Path, fake_gh: Path) -> None:
+    db = _filing_db(tmp_path)
+
+    refused = publication.ensure_issue(db, issue_id="issue-1")
+
+    assert refused.disposition == "blocked"
+    assert refused.reason_code == "screening_profile_required"
+    assert refused.next_action == "provide_profile_config"
+    assert _rows(db, "SELECT 1 FROM publication_actions") == []
+    assert _post_calls(fake_gh) == []
+
+    assert _publish(db, fake_gh, fault="after_prepare").reason_code == "prepared_for_resume"
+    resumed = publication.ensure_issue(
+        db, issue_id="issue-1", caller_actor="agent:test", caller_reference="request:test"
+    )
+    assert resumed.reason_code == "screening_profile_required"
+    assert _post_calls(fake_gh) == []
+    assert _rows(db, "SELECT state FROM publication_actions") == [("prepared",)]
+
+
+def test_ensure_issue_command_screens_with_the_profile(
+    tmp_path: Path,
+    fake_gh: Path,
+    valid_profile_dict: dict[str, object],
+    write_profile: Callable[[object], Path],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    db = _filing_db(tmp_path)
+    command = ["ensure-issue", "issue-1", "--db", str(db)]
+
+    def with_profile(profile: Path) -> list[str]:
+        return ["--config", str(profile), *command]
+
+    assert main(command) != 0
+    assert json.loads(capsys.readouterr().out)["reason_code"] == "screening_profile_required"
+
+    valid_profile_dict["pii_patterns"] = ["synthetic resolver"]
+    assert main(with_profile(write_profile(valid_profile_dict))) != 0
+    assert json.loads(capsys.readouterr().out)["reason_code"] == "payload_screening_failed"
+    assert _post_calls(fake_gh) == []
+    assert _rows(db, "SELECT 1 FROM publication_actions") == []
+
+    assert main(with_profile(tmp_path / "missing-profile.json")) != 0
+    assert json.loads(capsys.readouterr().out)["reason_code"] == "profile_unavailable"
+    assert _post_calls(fake_gh) == []
+
+    valid_profile_dict["pii_patterns"] = ["never-present-canary"]
+    assert main(with_profile(write_profile(valid_profile_dict))) == 0
+    document = json.loads(capsys.readouterr().out)
+    assert (document["outcome"], document["remediation_authorized"]) == ("created", True)
+    assert len(_post_calls(fake_gh)) == 1
+
+    assert main(command) == 0
+    assert json.loads(capsys.readouterr().out)["number"] == document["number"]
+    assert len(_post_calls(fake_gh)) == 1
+
+
+def test_inspection_reports_a_future_grant_as_not_current(tmp_path: Path) -> None:
+    db = _publication_db(tmp_path)
+    _revoke(db)
+    now = datetime.now(UTC)
+    future = authority.register_task_grant(
+        db,
+        issue_id="issue-1",
+        repository=REPOSITORY,
+        action="immediate_remediation",
+        issuer="operator:pytest",
+        task_ref="future-task",
+        issued_at=(now + timedelta(hours=1)).isoformat(),
+        expires_at=(now + timedelta(hours=2)).isoformat(),
+    )
+
+    assert future.grant_id is not None
+    assert authority.inspect_task_grant(db, grant_id=future.grant_id).status == "not_current"
+    resolved = authority.resolve_authority(db, issue_id="issue-1", immediate_remediation=True)
+    assert resolved.reason_code == "task_grant_not_current"
+
+
+@pytest.mark.parametrize(
+    "repository", ["owner/..", "owner/.", "../repo", "-owner/repo", "owner/-repo"]
+)
+def test_policy_rejects_path_like_repository_names(tmp_path: Path, repository: str) -> None:
+    db = _publication_db(tmp_path)
+
+    with pytest.raises(authority.AuthorityError) as raised:
+        authority.record_repository_policy(
+            db,
+            issue_id="issue-1",
+            repository=repository,
+            ownership="personal",
+            filing_permitted=True,
+            commenting_permitted=False,
+            remediation_permitted=True,
+            destination=repository,
+            rule_source="https://example.invalid/contributing",
+            rule_revision="policy-path-like",
+            template_required=False,
+            attribution_section="Attribution:",
+            attribution_fields={"Introduced by": "example-author"},
+            no_template_rule=True,
+        )
+
+    assert raised.value.code == "invalid_value"
