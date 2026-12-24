@@ -546,11 +546,13 @@ def claim_novel_investigation(
                 (issue_id, scope.generation),
             ).fetchone()
             if existing is not None:
-                status = "shared" if existing[2] == "completed" else "in_progress"
-                reason = (
-                    "verified_finding_reused"
-                    if existing[2] == "completed"
-                    else "investigation_in_progress"
+                status_by_state = {
+                    "completed": ("shared", "verified_finding_reused"),
+                    "abandoned": ("held", "investigation_abandoned"),
+                    "claimed": ("in_progress", "investigation_in_progress"),
+                }
+                status, reason = status_by_state.get(
+                    str(existing[2]), ("held", "investigation_state_invalid")
                 )
                 return InvestigationResult(
                     status,
@@ -1215,6 +1217,19 @@ def _parse_public_report(text: str) -> tuple[str, dict[str, str]]:
     return title, fields
 
 
+def _parse_affected_coordinates(value: str) -> set[tuple[str | None, str | None]]:
+    parts = [part.strip() for part in value.split(",")]
+    parsed: dict[str, str] = {}
+    for part in parts:
+        match = re.fullmatch(r"(version|revision)=([A-Za-z0-9._:+/-]+)", part)
+        if match is None or match[1] in parsed:
+            raise PublicationError("affected_coordinate_invalid")
+        parsed[match[1]] = match[2]
+    if not parsed:
+        raise PublicationError("affected_coordinate_invalid")
+    return {(parsed.get("version"), parsed.get("revision"))}
+
+
 def _validate_public_report_facts(
     db_path: Path,
     issue_id: str,
@@ -1247,12 +1262,16 @@ def _validate_public_report_facts(
             fields.get("Actual", "").strip()
         }:
             raise PublicationError("verified_public_mismatch")
-        affected = fields.get("Affected", "")
-        for _public, version, revision, _expected, _actual in represented:
-            if version is not None and str(version) not in affected:
-                raise PublicationError("verified_public_mismatch")
-            if revision is not None and str(revision) not in affected:
-                raise PublicationError("verified_public_mismatch")
+        affected = _parse_affected_coordinates(fields.get("Affected", ""))
+        verified_coordinates = {
+            (
+                None if version is None else str(version),
+                None if revision is None else str(revision),
+            )
+            for _public, version, revision, _expected, _actual in represented
+        }
+        if affected != verified_coordinates:
+            raise PublicationError("verified_public_mismatch")
 
 
 def render_publication_report(db_path: Path, *, issue_id: str) -> PublicReport:

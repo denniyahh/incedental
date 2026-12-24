@@ -268,8 +268,12 @@ def open_readonly_intake_db(path: Path | None) -> ReadonlyIntakeConnection:
                 continue
             raise IntakeDatabaseError("unsupported_journal_format")
         journal = Path(f"{selected}-journal")
-        if journal.exists():
-            _require_private_file(journal)
+        try:
+            journal_info = journal.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            _require_private_file(journal, info=journal_info)
 
         descriptor = os.open(
             selected,

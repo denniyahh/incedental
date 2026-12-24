@@ -272,6 +272,11 @@ finding = investigate_novel_issue(
 print(finding)
 ```
 
+If validation fails, the material generation is durably `abandoned` and unchanged retries return
+the safe `investigation_abandoned` hold; they never restart automatically. After the operator adds
+materially changed explicit public evidence or coordinates, the new material generation may claim
+one fresh investigation through the same production preflight.
+
 The retry uses the production inventory adapter again immediately before dispatch. Existing
 prepared/dispatching actions are loaded first; uncertain actions reconcile their original marker
 and can never reopen POST.
