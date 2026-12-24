@@ -396,8 +396,8 @@ def _publication_db(tmp_path: Path, *, public_rows: int = 1) -> Path:
 def _trusted_verifier(
     coverage: publication.DuplicateCoverage | None = None,
 ) -> publication.TrustedVerifier:
-    selected = coverage or _coverage()
-    return publication.TrustedVerifier("trusted-verifier", lambda _scope: selected)
+    del coverage
+    return publication.TrustedVerifier("trusted-verifier")
 
 
 def _reproduction(
@@ -487,12 +487,7 @@ def test_preflight_gates_verifier_start(
 
 def test_stale_investigation_cannot_complete(tmp_path: Path, fake_gh: Path) -> None:
     db = _publication_db(tmp_path)
-    coverage = [_coverage()]
-
-    def preflight(scope: publication.InvestigationScope) -> publication.DuplicateCoverage:
-        return coverage[0]
-
-    verifier = publication.TrustedVerifier("trusted-verifier", preflight)
+    verifier = publication.TrustedVerifier("trusted-verifier")
     claimed = publication.claim_novel_investigation(db, issue_id="issue-1", verifier=verifier)
     assert claimed.owner_token is not None
     assert claimed.claim_id is not None
