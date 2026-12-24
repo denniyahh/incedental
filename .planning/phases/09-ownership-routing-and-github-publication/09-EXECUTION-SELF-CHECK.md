@@ -30,3 +30,12 @@
 - The summary identifies the bound payload, dispatch claim, and recovery paths. It distinguishes the earlier 90-second pass from the final 123-test run that needed a 180-second bound.
 - Gitleaks reported no findings in four plan commits. Seven CI-profile properties and the local static gates passed as recorded. Hosted CI remains unverified.
 - The dispatch, lost-reply, and recovery claims are scoped to fake GitHub and disposable databases.
+
+## Wave 5 — 09-06
+
+- The final summary and installed test harness cover the publication, zero-write screening, and lost-reply cases inside the wheel environment. The first version of those tests checked import provenance and contracts only. Commit `087ad66` added the behavioral runs.
+- The complete installed module passed 14 cases. Its JUnit controls reject a missing or skipped required test. Gitleaks reported no findings in the four plan commits.
+- The base comparison found 5 full-tree mypy diagnostics at the phase base and 143 after the plan. Strict production mypy passed. Signed commit `f0a4665` removed the introduced diagnostics. With pinned Hypothesis available, whole-tree mypy still reports one incumbent test annotation error.
+- The full pre-cleanup suite passed 1,112 tests and 51 subtests. Two live advisory queries were skipped.
+- The coverage audit found the installed wheel create and recovery tests call the Python service directly. The console only reuses an existing local link. The planned novel and interrupted console paths still need an authoritative validation disposition.
+- Installed testing used a disposable wheel environment and fake GitHub. Hosted CI and live publication remain unverified.
