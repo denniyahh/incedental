@@ -640,12 +640,12 @@ def _abandon_claim(connection: sqlite3.Connection, claim_id: str) -> None:
     )
 
 
-def _close_unfinished_claim(db_path: Path, claim: InvestigationResult, *, started: bool) -> None:
-    """Abandon an owner's failed claim, or release it when reproduction never started."""
+def _close_unfinished_claim(db_path: Path, claim: InvestigationResult, *, abandon: bool) -> None:
+    """Abandon an owner's failed claim, or release it when nothing was learned."""
     connection = open_intake_db(db_path)
     try:
         with write_transaction(connection):
-            if started:
+            if abandon:
                 _abandon_claim(connection, str(claim.claim_id))
             else:
                 connection.execute(
@@ -877,10 +877,10 @@ def investigate_novel_issue(
     try:
         _authority, scope, _coverage = _trusted_investigation_preflight(db_path, issue_id)
     except PublicationError as error:
-        _close_unfinished_claim(db_path, claim, started=False)
+        _close_unfinished_claim(db_path, claim, abandon=False)
         return InvestigationResult("held", error.code, claim.claim_id, claim.generation)
     if scope.generation != claim.generation:
-        _close_unfinished_claim(db_path, claim, started=False)
+        _close_unfinished_claim(db_path, claim, abandon=False)
         return InvestigationResult(
             "held", "investigation_generation_changed", claim.claim_id, claim.generation
         )
@@ -895,10 +895,14 @@ def investigate_novel_issue(
             verifier=verifier,
         )
     except PublicationError as error:
-        _close_unfinished_claim(db_path, claim, started=True)
+        # A changed preflight says nothing about the proof, so it must not become a
+        # lasting negative finding; every other failure here is one.
+        _close_unfinished_claim(
+            db_path, claim, abandon=error.code != "investigation_preflight_changed"
+        )
         return InvestigationResult("held", error.code, claim.claim_id, claim.generation)
     except Exception:
-        _close_unfinished_claim(db_path, claim, started=True)
+        _close_unfinished_claim(db_path, claim, abandon=True)
         return InvestigationResult(
             "held", "verification_callback_failed", claim.claim_id, claim.generation
         )
@@ -1178,6 +1182,10 @@ def ensure_issue(
             """,
             (issue_id,),
         ).fetchone()
+        reused = connection.execute(
+            "SELECT 1 FROM publication_effects WHERE issue_id=? AND effect_kind='reused' LIMIT 1",
+            (issue_id,),
+        ).fetchone()
         links = connection.execute(
             """
             SELECT repository, issue_number FROM issue_links
@@ -1188,7 +1196,9 @@ def ensure_issue(
     finally:
         connection.close()
     if authority.status != "authorized":
-        if create_action is not None and str(create_action[1]) == "confirmed":
+        if (create_action is None and reused is not None) or (
+            create_action is not None and str(create_action[1]) == "confirmed"
+        ):
             return _local_confirmed_result(selected_db, issue_id, authority)
         if create_action is not None and str(create_action[1]) in {
             "dispatching",
@@ -2192,6 +2202,20 @@ def publish_novel_issue(
     finally:
         connection.close()
     if changed != 1:
+        connection = open_intake_db(db_path)
+        try:
+            current_action = _load_create_action(connection, issue_id)
+        finally:
+            connection.close()
+        if current_action == action:
+            # Still prepared, so nothing was sent: retire it rather than claim a send.
+            return _invalidate_prepared_action(
+                db_path,
+                issue_id=issue_id,
+                action=action,
+                authority=authority,
+                reason="dispatch_state_changed",
+            )
         return _result_pending(issue_id, authority, "pending_reconciliation")
     if fault == "after_dispatch_claim":
         return _result_pending(issue_id, authority, "pending_reconciliation")

@@ -291,8 +291,8 @@ material generation is durably `abandoned` and unchanged retries return
 the safe `investigation_abandoned` hold; they never restart automatically. After the operator adds
 materially changed explicit public evidence or coordinates, the new material generation may claim
 one fresh investigation through the same production preflight, and so may a new policy revision or
-destination. A claim whose preflight fails before
-the callable starts is released, so it can be retried.
+destination. A claim whose preflight fails, before
+or after the callable runs, is released without recording proof, so it can be retried.
 
 The retry uses the production inventory adapter again immediately before dispatch. Existing
 prepared/dispatching actions are loaded first; uncertain actions reconcile their original marker
