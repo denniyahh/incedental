@@ -188,6 +188,8 @@ class EvidenceSelection:
     content: tuple[str, ...] = ()
     observation_ids: tuple[str, ...] = ()
     text_digests: tuple[str, ...] = ()
+    claim_id: str | None = None
+    generation: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -794,7 +796,7 @@ def select_publication_evidence(db_path: Path, *, issue_id: str) -> EvidenceSele
     try:
         claim = connection.execute(
             """
-            SELECT claim_id, preflight_reference FROM investigation_claims
+            SELECT claim_id, preflight_reference, material_generation FROM investigation_claims
             WHERE issue_id=? AND status='completed'
             ORDER BY completed_at DESC LIMIT 1
             """,
@@ -848,11 +850,13 @@ def select_publication_evidence(db_path: Path, *, issue_id: str) -> EvidenceSele
         )
         ordered = sorted(zip(observation_ids, digests, strict=True))
         return EvidenceSelection(
-            "ready",
-            "verified_publication_evidence",
-            content,
-            tuple(item[0] for item in ordered),
-            tuple(item[1] for item in ordered),
+            status="ready",
+            reason_code="verified_publication_evidence",
+            content=content,
+            observation_ids=tuple(item[0] for item in ordered),
+            text_digests=tuple(item[1] for item in ordered),
+            claim_id=str(claim[0]),
+            generation=str(claim[2]),
         )
     finally:
         connection.close()
@@ -1233,6 +1237,7 @@ def _parse_affected_coordinates(value: str) -> set[tuple[str | None, str | None]
 def _validate_public_report_facts(
     db_path: Path,
     issue_id: str,
+    claim_id: str,
     content: Sequence[str],
     parsed: Sequence[tuple[str, dict[str, str]]],
 ) -> None:
@@ -1246,9 +1251,9 @@ def _validate_public_report_facts(
             JOIN investigation_claims AS c ON c.claim_id=v.claim_id
             JOIN publishable_texts AS p ON p.observation_id=v.observation_id
             JOIN observations AS o ON o.observation_id=v.observation_id
-            WHERE c.issue_id=? AND c.status='completed' AND o.issue_id=?
+            WHERE c.issue_id=? AND c.claim_id=? AND c.status='completed' AND o.issue_id=?
             """,
-            (issue_id, issue_id),
+            (issue_id, claim_id, issue_id),
         ).fetchall()
     finally:
         connection.close()
@@ -1282,8 +1287,10 @@ def render_publication_report(db_path: Path, *, issue_id: str) -> PublicReport:
     selection = select_publication_evidence(db_path, issue_id=issue_id)
     if selection.status != "ready" or not selection.content:
         raise PublicationError(selection.reason_code)
+    if selection.claim_id is None or selection.generation is None:
+        raise PublicationError("verification_required")
     parsed = [_parse_public_report(text) for text in selection.content]
-    _validate_public_report_facts(db_path, issue_id, selection.content, parsed)
+    _validate_public_report_facts(db_path, issue_id, selection.claim_id, selection.content, parsed)
     titles = {title for title, _fields in parsed}
     if len(titles) != 1:
         raise PublicationError("public_report_conflict")
@@ -1684,14 +1691,13 @@ def publish_novel_issue(
     connection = open_intake_db(db_path)
     try:
         scope, _ = _load_investigation_scope(connection, issue_id)
-        claim = connection.execute(
-            "SELECT claim_id FROM investigation_claims WHERE issue_id=? AND status='completed' "
-            "ORDER BY completed_at DESC LIMIT 1",
-            (issue_id,),
-        ).fetchone()
     finally:
         connection.close()
-    if claim is None:
+    if (
+        selection.claim_id is None
+        or selection.generation is None
+        or scope.generation != selection.generation
+    ):
         return _result_pending(issue_id, authority, "verification_required")
     if action is None:
         operation_id = uuid.uuid4().hex
@@ -1722,8 +1728,8 @@ def publish_novel_issue(
             "grant_scope": [issue_id, authority.repository, authority.action],
             "grant_expiry": authority.expires_at,
             "grant_generation": authority.revocation_generation,
-            "investigation_id": str(claim[0]),
-            "investigation_generation": scope.generation,
+            "investigation_id": selection.claim_id,
+            "investigation_generation": selection.generation,
             "observation_ids": list(selection.observation_ids),
             "text_digests": list(selection.text_digests),
             "caller_actor": caller_actor,
@@ -1796,8 +1802,8 @@ def publish_novel_issue(
         "grant_scope": [issue_id, authority.repository, authority.action],
         "grant_expiry": authority.expires_at,
         "grant_generation": authority.revocation_generation,
-        "investigation_id": str(claim[0]),
-        "investigation_generation": scope.generation,
+        "investigation_id": selection.claim_id,
+        "investigation_generation": selection.generation,
         "observation_ids": list(selection.observation_ids),
         "text_digests": list(selection.text_digests),
         "caller_actor": caller_actor,
