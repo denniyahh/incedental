@@ -245,3 +245,15 @@ def test_binding_retry_inventory_properties(field: str, suffix: str) -> None:
     assert publication_module.publication_action_binding(changed) != (
         publication_module.publication_action_binding(baseline)
     )
+
+
+@settings(max_examples=40, deadline=None)
+@given(
+    version=st.from_regex(r"[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}", fullmatch=True),
+    affix=st.from_regex(r"[A-Za-z]{1,6}", fullmatch=True),
+)
+def test_affected_coordinate_near_misses_never_match(version: str, affix: str) -> None:
+    expected = {(version, None)}
+    assert publication_module._parse_affected_coordinates(f"version={version}") == expected
+    assert publication_module._parse_affected_coordinates(f"version={affix}{version}") != expected
+    assert publication_module._parse_affected_coordinates(f"version={version}{affix}") != expected
