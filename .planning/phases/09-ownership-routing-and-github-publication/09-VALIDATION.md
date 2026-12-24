@@ -17,7 +17,7 @@ created: "2026-12-23"
 | Config file | `pyproject.toml` and `.github/workflows/property-tests.yml` |
 | Quick run command | `timeout 90s .venv/bin/python -m pytest -q tests/test_authority.py tests/test_publication.py tests/test_publication_cli.py` |
 | Full suite command | `timeout 300s .venv/bin/python -m pytest -q` |
-| Feedback budget | 90 seconds targeted, 300 seconds full suite. Runtime pending execution. |
+| Feedback budget | 90 seconds targeted, 300 seconds full suite. See the current audit results below. |
 
 ## Sampling Rate
 
@@ -27,14 +27,14 @@ created: "2026-12-23"
 
 ## Per-Task Verification Map
 
-| Plan / Task | Requirements and decisions | Test target created in task | Automated gate |
-|---|---|---|---|
-| 09-01 Task 1 | OWN-01, OWN-04, D-01–D-06 | `tests/test_publication_cli.py` covers schema rollback, target attribution, scoped issuance, read-only inspection, revocation and immutable replay. Run incumbent database tests too. | `timeout 120s .venv/bin/python -m pytest -q tests/test_publication_cli.py tests/test_intake_db.py tests/test_intake_cli.py` |
-| 09-02 Task 1 | OWN-02, OWN-03, OWN-04, BAT-04; D-04–D-07 | `tests/test_authority.py`, `tests/test_publication_properties.py`; valid versus forged/self-asserted, missing, expired, mismatched, revoked/freshness grant controls and pure validation of scoped verification inputs | Example gate plus exact required property-job command from the plan |
-| 09-03 Task 1 | DUP-04; D-08, D-10, D-11 | `tests/test_publication.py`; extend existing `tests/test_execute_remote.py`/`tests/conftest.py` before production edits | `timeout 90s .venv/bin/python -m pytest -q tests/test_publication.py tests/test_execute_remote.py` |
-| 09-04 Task 1 | DUP-04, OWN-01, BAT-04, D-07–D-12 | `tests/test_publication.py` and `tests/test_publication_properties.py` cover preflight-before-start ordering, concurrent claims, stale ownership, per-coordinate verification, selected observation IDs, ordering, conflicts and private-only controls | Publication/decision/matching examples plus property job |
-| 09-05 Task 1 | OWN-01, DUP-04, BAT-04, D-03, D-05, D-07, D-11–D-14 | `tests/test_publication.py` and `tests/test_publication_properties.py` cover template, attribution, provenance binding, grant freshness, final duplicate check, crash boundaries and competing SQLite connections | Publication/remote/database examples plus property job |
-| 09-06 Task 1 | all six requirements, D-01–D-14 | `tests/test_intake_acceptance.py` executes installed README operator, verifier and agent workflows. `tests/test_publication_cli.py` checks skill instructions. | Full 09-06 gate below, then `graphify . --update` from the recorded execution worktree with root, resulting commit and ignored-output checks |
+| Plan / Task | Requirements and decisions | Test target created in task | Automated gate | Wave | Status |
+|---|---|---|---|---|---|
+| 09-01 Task 1 | OWN-01, OWN-04, D-01–D-06 | `tests/test_publication_cli.py` covers schema rollback, target attribution, scoped issuance, read-only inspection, revocation and immutable replay. Run incumbent database tests too. | `timeout 120s .venv/bin/python -m pytest -q tests/test_publication_cli.py tests/test_intake_db.py tests/test_intake_cli.py` | 1 | COVERED |
+| 09-02 Task 1 | OWN-02, OWN-03, OWN-04, BAT-04; D-04–D-07 | `tests/test_authority.py`, `tests/test_publication_properties.py`; valid versus forged/self-asserted, missing, expired, mismatched, revoked/freshness grant controls and pure validation of scoped verification inputs | Example gate plus exact required property-job command from the plan | 2 | COVERED |
+| 09-03 Task 1 | DUP-04; D-08, D-10, D-11 | `tests/test_publication.py`; extend existing `tests/test_execute_remote.py`/`tests/conftest.py` before production edits | `timeout 90s .venv/bin/python -m pytest -q tests/test_publication.py tests/test_execute_remote.py` | 2 | COVERED |
+| 09-04 Task 1 | DUP-04, OWN-01, BAT-04, D-07–D-12 | `tests/test_publication.py` and `tests/test_publication_properties.py` cover preflight-before-start ordering, concurrent claims, stale ownership, per-coordinate verification, selected observation IDs, ordering, conflicts and private-only controls | Publication/decision/matching examples plus property job | 3 | COVERED |
+| 09-05 Task 1 | OWN-01, DUP-04, BAT-04, D-03, D-05, D-07, D-11–D-14 | `tests/test_publication.py` and `tests/test_publication_properties.py` cover template, attribution, provenance binding, grant freshness, final duplicate check, crash boundaries and competing SQLite connections | Publication/remote/database examples plus property job | 4 | COVERED |
+| 09-06 Task 1 | all six requirements, D-01–D-14 | `tests/test_intake_acceptance.py` executes installed README operator, verifier and agent workflows. `tests/test_publication_cli.py` checks skill instructions. | Full 09-06 gate below, then `graphify . --update` from the recorded execution worktree with root, resulting commit and ignored-output checks | 5 | COVERED |
 
 ### Installed acceptance gate
 
@@ -111,3 +111,19 @@ DevFlow question `18f60790c654bebc` recorded denniyahh's choice to fix the insta
 | Gaps found | 1 |
 | Resolved | 1 |
 | Escalated | 0 |
+
+## Validation Audit 2026-12-24
+
+| Metric | Count |
+|---|---|
+| Gaps found | 0 |
+| Resolved | 0 |
+| Escalated | 0 |
+
+Revalidated `7c2afb7` across all six Phase 09 requirements. The combined
+authority, publication, CLI, decision, matching and database gate passed
+161 tests in 11.87 seconds. The pinned CI-profile property gate passed
+8 tests in 7.72 seconds. The installed wheel passed all 14 acceptance
+cases in 28.80 seconds, and the required-case report check rejected a
+missing case and a skipped case. Ruff lint and format checks and strict
+production mypy passed.
