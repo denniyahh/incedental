@@ -99,11 +99,12 @@ def _require_private_directory(path: Path) -> None:
         raise IntakeDatabaseError("database_parent_unsafe")
 
 
-def _require_private_file(path: Path) -> None:
-    try:
-        info = path.lstat()
-    except OSError as error:
-        raise IntakeDatabaseError("database_unavailable") from error
+def _require_private_file(path: Path, *, info: os.stat_result | None = None) -> None:
+    if info is None:
+        try:
+            info = path.lstat()
+        except OSError as error:
+            raise IntakeDatabaseError("database_unavailable") from error
     if (
         not stat.S_ISREG(info.st_mode)
         or stat.S_IMODE(info.st_mode) != PRIVATE_FILE_MODE
@@ -117,10 +118,10 @@ def _require_private_sidecars(path: Path) -> None:
     for suffix in _SIDECAR_SUFFIXES:
         sidecar = Path(f"{path}{suffix}")
         try:
-            sidecar.lstat()
+            info = sidecar.lstat()
         except FileNotFoundError:
             continue
-        _require_private_file(sidecar)
+        _require_private_file(sidecar, info=info)
 
 
 def _prepare_path(path: Path | None) -> Path:
