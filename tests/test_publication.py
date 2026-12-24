@@ -22,6 +22,11 @@ from incedental.template import render_template, template_output
 REPOSITORY = "example-org/example-repo"
 
 
+@pytest.fixture(autouse=True)
+def _production_inventory_uses_fake_gh(fake_gh: Path) -> None:
+    """Every investigation path uses the real typed adapter against fake GitHub."""
+
+
 def _issue(
     number: int, *, state: str = "open", title: str = "Parser missing field"
 ) -> dict[str, object]:
@@ -348,6 +353,33 @@ def _publication_db(tmp_path: Path, *, public_rows: int = 1) -> Path:
                 (observation_id, "Public benign reproduction"),
             )
     connection.close()
+    authority.record_repository_policy(
+        db,
+        issue_id="issue-1",
+        repository=REPOSITORY,
+        ownership="personal",
+        filing_permitted=True,
+        commenting_permitted=False,
+        remediation_permitted=True,
+        destination=REPOSITORY,
+        rule_source="https://example.invalid/contributing",
+        rule_revision="policy-filing-r1",
+        template_required=False,
+        attribution_section="Attribution:",
+        attribution_fields={"Introduced by": "example-author"},
+        no_template_rule=True,
+    )
+    now = datetime.now(UTC)
+    authority.register_task_grant(
+        db,
+        issue_id="issue-1",
+        repository=REPOSITORY,
+        action="immediate_remediation",
+        issuer="operator:pytest",
+        task_ref="filing-task",
+        issued_at=(now - timedelta(minutes=1)).isoformat(),
+        expires_at=(now + timedelta(hours=1)).isoformat(),
+    )
     return db
 
 
@@ -436,7 +468,7 @@ def test_preflight_gates_verifier_start(
     assert starts == 0
 
 
-def test_stale_investigation_cannot_complete(tmp_path: Path) -> None:
+def test_stale_investigation_cannot_complete(tmp_path: Path, fake_gh: Path) -> None:
     db = _publication_db(tmp_path)
     coverage = [_coverage()]
     scopes: list[publication.InvestigationScope] = []
@@ -458,7 +490,7 @@ def test_stale_investigation_cannot_complete(tmp_path: Path) -> None:
             generation=claimed.generation,
             results=(),
         )
-    coverage[0] = _coverage(publication.DuplicateCandidate("issue", 99, "open", "new match", "url"))
+    _seed(fake_gh, [_issue(99)])
     with pytest.raises(publication.PublicationError, match="investigation_preflight_changed"):
         publication.record_publication_verification(
             db,
@@ -542,34 +574,6 @@ def _filing_db(tmp_path: Path) -> Path:
             (STRUCTURED_PUBLIC,),
         )
     connection.close()
-    policy = authority.record_repository_policy(
-        db,
-        issue_id="issue-1",
-        repository=REPOSITORY,
-        ownership="personal",
-        filing_permitted=True,
-        commenting_permitted=False,
-        remediation_permitted=True,
-        destination=REPOSITORY,
-        rule_source="https://example.invalid/contributing",
-        rule_revision="policy-filing-r1",
-        template_required=False,
-        attribution_section="Attribution:",
-        attribution_fields={"Introduced by": "example-author"},
-        no_template_rule=True,
-    )
-    assert policy.status == "policy_recorded"
-    now = datetime.now(UTC)
-    authority.register_task_grant(
-        db,
-        issue_id="issue-1",
-        repository=REPOSITORY,
-        action="immediate_remediation",
-        issuer="operator:pytest",
-        task_ref="filing-task",
-        issued_at=(now - timedelta(minutes=1)).isoformat(),
-        expires_at=(now + timedelta(hours=1)).isoformat(),
-    )
     verified = publication.investigate_novel_issue(
         db, issue_id="issue-1", verifier=_trusted_verifier(), reproduce=_reproduction
     )
@@ -842,3 +846,87 @@ def test_concurrent_ensure_calls_converge(tmp_path: Path, fake_gh: Path) -> None
     assert connection.execute("SELECT COUNT(*) FROM publication_effects").fetchone() == (1,)
     assert connection.execute("SELECT COUNT(*) FROM issue_links").fetchone() == (1,)
     connection.close()
+
+
+@pytest.mark.parametrize("blocker", ["authority", "action", "link"])
+def test_trusted_investigation_preflight_blocks_ineligible_state(
+    tmp_path: Path, blocker: str
+) -> None:
+    case = tmp_path / blocker
+    case.mkdir()
+    db = _publication_db(case)
+    connection = open_intake_db(db)
+    with write_transaction(connection):
+        if blocker == "authority":
+            connection.execute(
+                "UPDATE task_grants SET revoked_at='now', revoked_by='operator', "
+                "revocation_reason='blocked', revocation_generation=1"
+            )
+        elif blocker == "link":
+            connection.execute("INSERT INTO issue_links VALUES ('issue-1', ?, 77)", (REPOSITORY,))
+        else:
+            grant = connection.execute("SELECT grant_id FROM task_grants LIMIT 1").fetchone()[0]
+            connection.execute(
+                """
+                INSERT INTO publication_actions (
+                    action_id, issue_id, repository, operation_id, action_kind, state,
+                    policy_revision, grant_id, grant_generation, binding_digest,
+                    match_evidence_json, prepared_at
+                ) VALUES ('active-action','issue-1',?,'operation','create','prepared',
+                          'policy-filing-r1',?,0,'binding','{}','now')
+                """,
+                (REPOSITORY, grant),
+            )
+    connection.close()
+    starts = 0
+
+    def reproduce(
+        _scope: publication.InvestigationScope,
+    ) -> tuple[publication.ReproductionResult, ...]:
+        nonlocal starts
+        starts += 1
+        return ()
+
+    result = publication.investigate_novel_issue(
+        db, issue_id="issue-1", verifier=_trusted_verifier(), reproduce=reproduce
+    )
+    assert result.status == "held"
+    assert starts == 0
+
+
+@pytest.mark.parametrize("drift", ["authority", "evidence", "link"])
+def test_final_claim_transaction_rejects_local_drift(
+    tmp_path: Path, fake_gh: Path, drift: str
+) -> None:
+    case = tmp_path / drift
+    case.mkdir()
+    db = _filing_db(case)
+
+    def mutate(_scope: publication.InvestigationScope) -> publication.DuplicateCoverage:
+        connection = open_intake_db(db)
+        with write_transaction(connection):
+            if drift == "authority":
+                connection.execute(
+                    "UPDATE task_grants SET revoked_at='now', revoked_by='operator', "
+                    "revocation_reason='changed', revocation_generation=1"
+                )
+            elif drift == "evidence":
+                connection.execute(
+                    "UPDATE publishable_texts SET text=text || ' changed' "
+                    "WHERE observation_id='obs-1'"
+                )
+            else:
+                connection.execute(
+                    "INSERT INTO issue_links VALUES ('issue-1', ?, 88)", (REPOSITORY,)
+                )
+        connection.close()
+        return publication.DuplicateCoverage(True, "novel")
+
+    result = publication.publish_novel_issue(
+        db,
+        issue_id="issue-1",
+        initial_coverage=publication.DuplicateCoverage(True, "novel"),
+        final_search=mutate,
+    )
+    assert result.remediation_authorized is False
+    assert _post_calls(fake_gh) == []
