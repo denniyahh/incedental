@@ -52,7 +52,7 @@ def _policy(
     commenting: bool = False,
     remediation: bool = True,
     revision: str | None = None,
-) -> object:
+) -> authority.AuthorityResult:
     now = datetime.now(UTC)
     return authority.record_repository_policy(
         db,
@@ -85,7 +85,7 @@ def _grant(
     task_ref: str = "task-1",
     issued_at: datetime | None = None,
     expires_at: datetime | None = None,
-) -> object:
+) -> authority.AuthorityResult:
     now = datetime.now(UTC)
     return authority.register_task_grant(
         db,
@@ -108,7 +108,7 @@ def _route(
     fork: str = "operator/fork",
     actor: str = "caller-agent",
     reference: str = "caller-claim",
-) -> object:
+) -> authority.AuthorityResult:
     return authority.resolve_authority(
         db,
         issue_id=issue_id,
@@ -188,7 +188,7 @@ def test_task_grant_valid_vs_self_asserted_missing_expired_and_mismatched(
     tmp_path: Path,
 ) -> None:
     now = datetime.now(UTC)
-    cases: list[tuple[str, str]] = []
+    cases: list[tuple[str, str | None]] = []
     for name in ("missing", "expired", "mismatched", "valid"):
         db = _db(tmp_path, f"{name}.sqlite3")
         _seed_issue(db)
@@ -220,6 +220,7 @@ def test_task_grant_revocation_and_freshness_are_rechecked(tmp_path: Path) -> No
     _seed_issue(db)
     _policy(db)
     grant = _grant(db)
+    assert grant.grant_id is not None
     inspected = authority.inspect_task_grant(db, grant_id=grant.grant_id)
     assert inspected.status == "active"
 
@@ -263,6 +264,7 @@ def test_registrar_rejects_invalid_scope_and_preserves_revocations(tmp_path: Pat
     with pytest.raises(authority.AuthorityError, match="invalid_interval"):
         _grant(db, issued_at=now, expires_at=now)
     first = _grant(db, task_ref="task-first")
+    assert first.grant_id is not None
     with pytest.raises(authority.AuthorityError, match="overlapping_task_grant"):
         _grant(db, task_ref="task-overlap")
     with pytest.raises(authority.AuthorityError, match="task_reference_conflict"):
