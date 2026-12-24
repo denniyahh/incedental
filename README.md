@@ -290,7 +290,8 @@ If validation fails, the callable raises (`verification_callback_failed`), or th
 material generation is durably `abandoned` and unchanged retries return
 the safe `investigation_abandoned` hold; they never restart automatically. After the operator adds
 materially changed explicit public evidence or coordinates, the new material generation may claim
-one fresh investigation through the same production preflight. A claim whose preflight fails before
+one fresh investigation through the same production preflight, and so may a new policy revision or
+destination. A claim whose preflight fails before
 the callable starts is released, so it can be retried.
 
 The retry uses the production inventory adapter again immediately before dispatch. Existing
@@ -315,8 +316,9 @@ if remediation is still intended. A dispatching or pending-reconciliation action
 `renew_task_grant_to_reconcile_no_repost`: renewing the scoped grant permits reconciliation of the
 recorded repository/operation marker and can never reopen POST. Prepared or new sends remain fully
 authority-gated. A grant that is revoked or expires while a call is running ends GitHub contact as
-soon as the send or reconciliation in progress returns; the stored effect is reported without a
-further read and without permission to remediate. Duplicate discovery also rechecks the grant before
+soon as the request in progress returns. A create whose receipt was not read stays pending until a
+renewed grant reconciles it; a stored effect is reported without a further read and without
+permission to remediate. Duplicate discovery also rechecks the grant before
 each read. `inspect_task_grant` reports a grant whose
 `issued_at` is still in the future as `not_current`.
 

@@ -9,7 +9,7 @@ import shutil
 import struct
 import subprocess
 import sys
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 
 from incedental.config import REPO_PATTERN
@@ -468,9 +468,17 @@ def reconcile_create(repo: str, operation_id: str, url: str | None) -> Issue:
     return matches[0]
 
 
-def create_issue(post: Post, repo: str, operation_id: str) -> Issue:
-    """Run a prepared issue create and verify its returned identity and marker."""
+def create_issue(
+    post: Post, repo: str, operation_id: str, *, hold: Callable[[], str | None] = lambda: None
+) -> Issue:
+    """Run a prepared issue create and verify its returned identity and marker.
+
+    ``hold`` runs between the create and its receipt read; a reason leaves the create
+    unverified for later reconciliation instead of contacting GitHub again.
+    """
     url = _run(post.argv, post.body).rstrip("\r\n")
+    if hold() is not None:
+        raise GitHubError("receipt_read_held")
     return reconcile_create(repo, operation_id, url)
 
 

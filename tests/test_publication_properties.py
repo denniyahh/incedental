@@ -494,8 +494,10 @@ def _renew_grant(db: Path, reference: str) -> None:
 def test_grant_lost_during_a_github_call_ends_writes_and_contact(
     sealed_stores: Mapping[str, Path], state: str, at: int, loss: str, entry: str
 ) -> None:
-    """A grant lost mid-call permits no later create, no contact once a create or
-    reconciliation has returned, and no permission to remediate."""
+    """A grant lost during any GitHub call ends all contact and permits no remediation."""
+    # Calls each entry point makes when nothing is lost, so every example loses the grant.
+    contacts = {"none": (5, 3), "prepared": (4, 3)}.get(state, (1, 1))
+    at %= contacts[entry == "publish"]
     with _private_case(sealed_stores, state) as (db, fake_gh):
         real_run = subprocess.run
         started: list[int] = []
@@ -509,24 +511,7 @@ def test_grant_lost_during_a_github_call_ends_writes_and_contact(
                 lost_after.append(len(_calls(fake_gh)))
             return completed
 
-        finished: list[int] = []
-
-        def transport(name: str) -> object:
-            real = getattr(publication_module, name)
-
-            def call(*arguments: object, **keywords: object) -> object:
-                try:
-                    return real(*arguments, **keywords)
-                finally:
-                    finished.append(len(_calls(fake_gh)))
-
-            return call
-
-        with (
-            patch("incedental.github.subprocess.run", side_effect=run),
-            patch.object(publication_module, "create_issue", transport("create_issue")),
-            patch.object(publication_module, "reconcile_create", transport("reconcile_create")),
-        ):
+        with patch("incedental.github.subprocess.run", side_effect=run):
             if entry == "ensure":
                 result = publication_module.ensure_issue(
                     db,
@@ -539,16 +524,8 @@ def test_grant_lost_during_a_github_call_ends_writes_and_contact(
                 result = _publish(db, fake_gh)
 
         assert len(_post_calls(fake_gh)) <= 1
-        if not lost_after:
-            return
-        calls = _calls(fake_gh)
-        later = calls[lost_after[0] :]
-        assert [call for call in later if call[0][:2] == ["issue", "create"]] == []
-        if not finished:
-            assert later == []
-        else:
-            # Sending and its receipt read are one transport step; nothing may follow it.
-            assert calls[max(finished[-1], lost_after[0]) :] == []
+        assert lost_after, "every example must lose the grant during a call"
+        assert _calls(fake_gh)[lost_after[0] :] == []
         assert result.remediation_authorized is False
 
 
