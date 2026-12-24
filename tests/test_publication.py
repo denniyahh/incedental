@@ -630,6 +630,43 @@ def _filing_db(tmp_path: Path) -> Path:
     return db
 
 
+def _screening_profile(root: Path, patterns: tuple[str, ...] = ("never-present-canary",)) -> Path:
+    """Write an operator profile whose only role here is to supply screening patterns."""
+    path = root / "screening-profile.json"
+    path.write_text(
+        json.dumps(
+            {
+                "name": "example-project",
+                "log_path": str(root / "incidents.md"),
+                "upstream_repo": REPOSITORY,
+                "fork_repo": "example-user/example-repo",
+                "local_checkout": str(root / "checkout"),
+                "base_ref": "upstream/next",
+                "issue_template": ".github/ISSUE_TEMPLATE/bug_report.yml",
+                "fork_labels": {
+                    "default": ["dogfooding"],
+                    "bug": ["bug", "ready-to-fix"],
+                    "enhancement": ["enhancement", "ready-to-fix"],
+                    "needs_repro": ["bug", "needs-repro"],
+                },
+                "pii_patterns": list(patterns),
+                "min_version_for_active": "1.22.0",
+                "fields": {
+                    "status": "Status",
+                    "version": "Version",
+                    "component": "Produced by",
+                    "artifact": "Artifact",
+                    "summary": "What was wrong",
+                    "evidence": "Evidence",
+                    "recurrence": "Recurrence",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
 def _post_calls(root: Path) -> list[tuple[list[str], str]]:
     return [call for call in _calls(root) if call[0][:2] == ["issue", "create"]]
 

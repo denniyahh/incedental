@@ -357,6 +357,7 @@ def test_schema_four_migration_is_atomic_and_preserves_history(tmp_path: Path) -
         "verification_records",
         "publication_actions",
         "publication_effects",
+        "publication_invalidations",
     }
     tables = {
         str(row[0])
@@ -374,6 +375,7 @@ def test_schema_four_migration_is_atomic_and_preserves_history(tmp_path: Path) -
     base.execute("PRAGMA foreign_keys = OFF")
     base.execute("PRAGMA user_version = 3")
     for table in (
+        "publication_invalidations",
         "publication_effects",
         "publication_actions",
         "verification_records",
@@ -445,7 +447,8 @@ def test_skill_requires_verified_issue_before_editing() -> None:
     text = (Path(__file__).parents[1] / "skills/incident-triage/SKILL.md").read_text(
         encoding="utf-8"
     )
-    assert "incedental ensure-issue ISSUE_ID" in text
+    assert 'incedental --config "$PROFILE" ensure-issue ISSUE_ID' in text
+    assert "screening_profile_required" in text
     assert "remediation_authorized" in text
     assert "Caller actor/reference text" in text
     assert "Phase 10" in text and "Phase 11" in text and "Phase 12" in text

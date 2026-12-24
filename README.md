@@ -248,9 +248,15 @@ Exact issuance replay returns the original grant and never revives a revoked gra
 needs a new operator-confirmed task reference. The normal agent entry point is consumption-only:
 
 ```sh
-incedental ensure-issue "$ISSUE_ID" --db "$DB" \
+incedental --config "$PROFILE" ensure-issue "$ISSUE_ID" --db "$DB" \
   --caller-actor "agent:audit-only" --caller-reference "task:audit-only"
 ```
+
+The global `--config` supplies the operator profile whose `pii_patterns` screen every subject of
+a new issue alongside the built-in rules. Preparing or sending a new issue without it returns
+`screening_profile_required` and `provide_profile_config`, and nothing is recorded or posted.
+Reusing a linked issue, reconciling an uncertain send, and reading a confirmed effect send nothing
+new and work without a profile.
 
 For an unlinked issue this command performs the current authority, decision-history, and complete
 typed issue/PR inventory preflight. A complete novel result without trusted proof returns
@@ -272,7 +278,12 @@ finding = investigate_novel_issue(
 print(finding)
 ```
 
-If validation fails, the material generation is durably `abandoned` and unchanged retries return
+The verifier must be named in the current repository policy's `verification_sources`, and each
+result must be no older than that policy's `verification_freshness_seconds`. An unapproved verifier
+returns `verification_source_unapproved` before the callable runs.
+
+If validation fails, or the verifier reports `not_reproduced` (`verification_not_reproduced`), the
+material generation is durably `abandoned` and unchanged retries return
 the safe `investigation_abandoned` hold; they never restart automatically. After the operator adds
 materially changed explicit public evidence or coordinates, the new material generation may claim
 one fresh investigation through the same production preflight.
@@ -280,6 +291,13 @@ one fresh investigation through the same production preflight.
 The retry uses the production inventory adapter again immediately before dispatch. Existing
 prepared/dispatching actions are loaded first; uncertain actions reconcile their original marker
 and can never reopen POST.
+
+A prepared action is the only state that proves nothing was sent. When its bound grant, policy,
+proof or payload no longer matches current state, for example after a grant renewal, that call
+creates nothing: it moves the action to `publication_invalidations`, and returns its reason (such
+as `action_binding_changed`) with `retry_publication`. The next call validates from the start and
+may prepare a new action. A linked issue stays reusable under a renewed grant; each grant adds its
+own confirmed reuse record and the issue keeps a single effect.
 
 Proceed only when the result contains a verified issue number and URL, accepted attribution, and
 `"remediation_authorized": true`. Every invalid grant, queued/deferred route, verification hold,
@@ -290,7 +308,10 @@ effect returns its stored issue identity with `remediation_authorized: false`; r
 if remediation is still intended. A dispatching or pending-reconciliation action returns
 `renew_task_grant_to_reconcile_no_repost`: renewing the scoped grant permits reconciliation of the
 recorded repository/operation marker and can never reopen POST. Prepared or new sends remain fully
-authority-gated.
+authority-gated. A grant that is revoked or expires while a call is running ends GitHub contact as
+soon as the send or reconciliation in progress returns; the stored effect is reported without a
+further read and without permission to remediate. `inspect_task_grant` reports a grant whose
+`issued_at` is still in the future as `not_current`.
 
 For novel work, the installed trusted producer passes its callable to
 `investigate_novel_issue`; it never supplies a precomputed assertion. Only the committed winner

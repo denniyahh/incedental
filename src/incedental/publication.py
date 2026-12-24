@@ -520,9 +520,13 @@ def claim_novel_investigation(
 ) -> InvestigationResult:
     """Commit one durable owner only after a typed complete novel preflight."""
     try:
-        _authority, scope, coverage = _trusted_investigation_preflight(db_path, issue_id)
+        authority, scope, coverage = _trusted_investigation_preflight(db_path, issue_id)
     except PublicationError as error:
         return InvestigationResult("held", error.code)
+    if verifier.name not in authority.verification_sources:
+        return InvestigationResult(
+            "held", "verification_source_unapproved", generation=scope.generation
+        )
     if any(not coordinate.version and not coordinate.revision for coordinate in scope.coordinates):
         return InvestigationResult("held", "coordinate_required", generation=scope.generation)
     if any(not scope.sources_by_coordinate.get(coordinate) for coordinate in scope.coordinates):
@@ -593,6 +597,34 @@ def _abandon_claim(connection: sqlite3.Connection, claim_id: str) -> None:
     )
 
 
+def _verification_policy(connection: sqlite3.Connection, issue_id: str) -> AuthorityResult:
+    """Load the verifier rules of the issue's current repository policy."""
+    rows = connection.execute(
+        """
+        SELECT c.verification_sources_json, c.verification_freshness_seconds
+        FROM issue_destinations AS d
+        JOIN repository_policy_constraints AS c
+          ON c.repository = d.repository AND c.revision = d.policy_revision
+        WHERE d.issue_id = ?
+        """,
+        (issue_id,),
+    ).fetchall()
+    if len(rows) != 1:
+        raise PublicationError("repository_policy_required")
+    try:
+        sources = json.loads(str(rows[0][0]))
+    except ValueError as error:
+        raise PublicationError("repository_policy_invalid") from error
+    if not isinstance(sources, list) or not all(isinstance(item, str) for item in sources):
+        raise PublicationError("repository_policy_invalid")
+    return AuthorityResult(
+        "policy",
+        issue_id,
+        verification_sources=tuple(sources),
+        verification_freshness_seconds=int(rows[0][1]),
+    )
+
+
 def record_publication_verification(
     db_path: Path,
     *,
@@ -647,6 +679,7 @@ def record_publication_verification(
                 _abandon_claim(connection, claim_id)
                 raise PublicationError("verification_scope_incomplete")
             verifier_name = str(preflight["verifier"])
+            policy = _verification_policy(connection, scope.issue_id)
             for coordinate in scope.coordinates:
                 result = by_coordinate[coordinate]
                 sources = scope.sources_by_coordinate.get(coordinate, ())
@@ -658,12 +691,6 @@ def record_publication_verification(
                 ):
                     _abandon_claim(connection, claim_id)
                     raise PublicationError("verification_sources_changed")
-                policy = AuthorityResult(
-                    "policy",
-                    scope.issue_id,
-                    verification_sources=(verifier_name,),
-                    verification_freshness_seconds=3600,
-                )
                 observations = tuple(
                     {
                         "observation_id": source.observation_id,
@@ -694,9 +721,10 @@ def record_publication_verification(
                     observations=observations,
                     verification=verification,
                 )
-                if not validation.valid or result.verdict != "reproduced":
-                    _abandon_claim(connection, claim_id)
+                if not validation.valid:
                     raise PublicationError(validation.reason_code)
+                if result.verdict != "reproduced":
+                    raise PublicationError("verification_not_reproduced")
                 for source in sources:
                     connection.execute(
                         """
@@ -740,6 +768,9 @@ def record_publication_verification(
             "verification_scope_mismatch",
             "reproduction_not_distinct",
             "verification_verdict_invalid",
+            "verification_not_reproduced",
+            "repository_policy_required",
+            "repository_policy_invalid",
         }:
             with write_transaction(connection):
                 _abandon_claim(connection, claim_id)
@@ -946,7 +977,10 @@ def _record_reuse(
     binding = hashlib.sha256(
         json.dumps(binding_document, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-    action_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"incedental:{authority.issue_id}:{issue.url}"))
+    # One confirmed reuse record per authority binding, so a renewed grant adds its own row.
+    action_id = str(
+        uuid.uuid5(uuid.NAMESPACE_URL, f"incedental:{authority.issue_id}:{issue.url}:{binding}")
+    )
     operation_id = f"reuse-{binding[:32]}"
     effect_id = str(
         uuid.uuid5(
@@ -1027,10 +1061,15 @@ def ensure_issue(
     db_path: Path | None,
     *,
     issue_id: str,
+    profile_patterns: Sequence[str] | None = None,
     caller_actor: str | None = None,
     caller_reference: str | None = None,
 ) -> PublicationResult:
-    """Return a verified qualifying link only while explicit authority is current."""
+    """Return a verified qualifying link only while explicit authority is current.
+
+    A new post is screened with the operator profile's patterns, so preparing or sending
+    one without ``profile_patterns`` is refused. Reuse and recovery send nothing.
+    """
     selected_db = default_db_path() if db_path is None else db_path
     authority = resolve_authority(
         db_path,
@@ -1075,12 +1114,22 @@ def ensure_issue(
         )
     if authority.repository is None:
         return _blocked(issue_id, "destination_required", authority=authority)
+    unscreened = _blocked(
+        issue_id,
+        "screening_profile_required",
+        authority=authority,
+        repository=authority.repository,
+        next_action="provide_profile_config",
+    )
     if create_action is not None:
+        if profile_patterns is None and str(create_action[1]) == "prepared":
+            return unscreened
         return publish_novel_issue(
             selected_db,
             issue_id=issue_id,
             initial_coverage=DuplicateCoverage(True, "novel"),
             final_search=_current_final_search(selected_db, issue_id, authority.repository),
+            profile_patterns=profile_patterns or (),
             caller_actor=caller_actor,
             caller_reference=caller_reference,
         )
@@ -1108,11 +1157,14 @@ def ensure_issue(
                     repository=authority.repository,
                     next_action="run_trusted_verification",
                 )
+            if profile_patterns is None:
+                return unscreened
             return publish_novel_issue(
                 selected_db,
                 issue_id=issue_id,
                 initial_coverage=coverage,
                 final_search=_current_final_search(selected_db, issue_id, authority.repository),
+                profile_patterns=profile_patterns,
                 caller_actor=caller_actor,
                 caller_reference=caller_reference,
             )
@@ -1454,6 +1506,55 @@ def _local_confirmed_result(
     )
 
 
+def _invalidate_prepared_action(
+    db_path: Path,
+    *,
+    issue_id: str,
+    action: tuple[object, ...],
+    authority: AuthorityResult,
+    reason: str,
+) -> PublicationResult:
+    """Retire a stale unsent create, keep its record, and require fresh validation.
+
+    Only ``prepared`` proves nothing was sent, so the move is conditional on that exact
+    state, version and binding. This call still creates nothing; a later one may prepare.
+    """
+    condition = "action_id=? AND action_kind='create' AND state='prepared' AND version=?"
+    identity = (str(action[0]), int(str(action[11])))
+    connection = open_intake_db(db_path)
+    try:
+        with write_transaction(connection):
+            connection.execute(
+                f"""
+                INSERT INTO publication_invalidations (
+                    action_id, issue_id, repository, operation_id, policy_revision,
+                    grant_id, grant_generation, binding_digest, match_evidence_json,
+                    caller_actor, caller_reference, version, prepared_at,
+                    reason_code, invalidated_at
+                )
+                SELECT action_id, issue_id, repository, operation_id, policy_revision,
+                       grant_id, grant_generation, binding_digest, match_evidence_json,
+                       caller_actor, caller_reference, version, prepared_at, ?, ?
+                FROM publication_actions WHERE {condition}
+                """,  # noqa: S608
+                (reason, datetime.now(UTC).isoformat().replace("+00:00", "Z"), *identity),
+            )
+            connection.execute(
+                f"DELETE FROM publication_actions WHERE {condition}",  # noqa: S608
+                identity,
+            )
+    finally:
+        connection.close()
+    return PublicationResult(
+        issue_id,
+        "blocked",
+        repository=authority.repository,
+        authority=authority,
+        reason_code=reason,
+        next_action="retry_publication",
+    )
+
+
 def _adopt_created_issue(
     db_path: Path,
     *,
@@ -1531,6 +1632,9 @@ def _confirmed_result(
     if row is None:
         return _result_pending(issue_id, authority, "pending_reconciliation")
     refreshed = resolve_authority(db_path, issue_id=issue_id, immediate_remediation=True)
+    if refreshed.status != "authorized":
+        # A grant lost during the call ends GitHub contact; report the stored effect only.
+        return _local_confirmed_result(db_path, issue_id, refreshed)
     attribution_status = "not_checked"
     attribution_reason = refreshed.reason_code
     if refreshed.repository is not None:
@@ -1542,10 +1646,14 @@ def _confirmed_result(
         else:
             if attribution_status not in {"verified", "exempt"}:
                 attribution_reason = "required_attribution_missing"
-    authorized = refreshed.status == "authorized" and attribution_status in {
-        "verified",
-        "exempt",
-    }
+    # The read above takes time: permission to remediate needs authority that is still
+    # current, and still the same, at the moment the result is returned.
+    final = resolve_authority(db_path, issue_id=issue_id, immediate_remediation=True)
+    if final.status != "authorized":
+        return _local_confirmed_result(db_path, issue_id, final)
+    if _authority_dispatch_identity(final) != _authority_dispatch_identity(refreshed):
+        attribution_status, attribution_reason = "not_checked", "authority_changed"
+    authorized = attribution_status in {"verified", "exempt"}
     return PublicationResult(
         issue_id,
         "ready",
@@ -1553,7 +1661,7 @@ def _confirmed_result(
         number=int(row[0]),
         url=str(row[1]),
         attribution_status=attribution_status,
-        authority=refreshed,
+        authority=final,
         outcome=str(row[2]),
         remediation_authorized=authorized,
         reason_code=None if authorized else attribution_reason,
@@ -1747,13 +1855,23 @@ def publish_novel_issue(
         return _confirmed_result(db_path, issue_id, authority)
     if not initial_coverage.complete or initial_coverage.disposition != "novel":
         return _result_pending(issue_id, authority, "duplicate_or_incomplete_preflight")
+
+    def unprovable(reason: str) -> PublicationResult:
+        # A prepared create whose proof is no longer current is stale: retire it so a
+        # fresh investigation is not held behind an action that can never be sent.
+        if action is None:
+            return _result_pending(issue_id, authority, reason)
+        return _invalidate_prepared_action(
+            db_path, issue_id=issue_id, action=action, authority=authority, reason=reason
+        )
+
     try:
         report = render_publication_report(db_path, issue_id=issue_id)
     except PublicationError as error:
-        return _result_pending(issue_id, authority, error.code)
+        return unprovable(error.code)
     selection = select_publication_evidence(db_path, issue_id=issue_id)
     if selection.status != "ready":
-        return _result_pending(issue_id, authority, selection.reason_code)
+        return unprovable(selection.reason_code)
     connection = open_intake_db(db_path)
     try:
         scope, _ = _load_investigation_scope(connection, issue_id)
@@ -1764,7 +1882,7 @@ def publish_novel_issue(
         or selection.generation is None
         or scope.generation != selection.generation
     ):
-        return _result_pending(issue_id, authority, "verification_required")
+        return unprovable("verification_required")
     if action is None:
         operation_id = uuid.uuid4().hex
         marker = f"<!-- incedental-op:{operation_id} -->"
@@ -1886,7 +2004,13 @@ def publish_novel_issue(
     if publication_action_binding(material) != str(action[7]) or publication_action_binding(
         current_material
     ) != str(action[7]):
-        return _result_pending(issue_id, authority, "action_binding_changed")
+        return _invalidate_prepared_action(
+            db_path,
+            issue_id=issue_id,
+            action=action,
+            authority=authority,
+            reason="action_binding_changed",
+        )
     final_coverage = final_search(scope)
     if not final_coverage.complete or final_coverage.disposition != "novel":
         return _result_pending(issue_id, authority, "final_duplicate_found")
