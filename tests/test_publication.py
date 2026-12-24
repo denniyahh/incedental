@@ -449,9 +449,16 @@ def test_canonical_issue_shares_findings_without_merging_evidence(tmp_path: Path
     ],
 )
 def test_preflight_gates_verifier_start(
-    tmp_path: Path, coverage: publication.DuplicateCoverage
+    tmp_path: Path, fake_gh: Path, coverage: publication.DuplicateCoverage
 ) -> None:
     db = _publication_db(tmp_path)
+    if not coverage.complete:
+        _settings(fake_gh, incomplete=True)
+    elif coverage.candidates and coverage.candidates[0].kind == "issue":
+        _seed(fake_gh, [_issue(1)])
+    elif coverage.candidates:
+        _seed(fake_gh, [_pull(2, title="Missing resolver fix")])
+        _seed_pulls(fake_gh, _pull_detail(2))
     starts = 0
 
     def reproduce(
@@ -471,10 +478,8 @@ def test_preflight_gates_verifier_start(
 def test_stale_investigation_cannot_complete(tmp_path: Path, fake_gh: Path) -> None:
     db = _publication_db(tmp_path)
     coverage = [_coverage()]
-    scopes: list[publication.InvestigationScope] = []
 
     def preflight(scope: publication.InvestigationScope) -> publication.DuplicateCoverage:
-        scopes.append(scope)
         return coverage[0]
 
     verifier = publication.TrustedVerifier("trusted-verifier", preflight)
@@ -497,7 +502,7 @@ def test_stale_investigation_cannot_complete(tmp_path: Path, fake_gh: Path) -> N
             claim_id=claimed.claim_id,
             owner_token=claimed.owner_token,
             generation=claimed.generation,
-            results=_reproduction(scopes[-1]),
+            results=(),
             verifier=verifier,
         )
     connection = open_intake_db(db)

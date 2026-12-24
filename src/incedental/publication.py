@@ -1,5 +1,6 @@
 """Immediate-fix handoff for a verified existing GitHub issue."""
 
+import base64
 import hashlib
 import json
 import re
@@ -21,6 +22,7 @@ from incedental.decisions import PolicyResult, evaluate_decision_policy, iter_de
 from incedental.github import (
     GitHubError,
     Issue,
+    Post,
     RepositoryItem,
     create_issue,
     list_repository_items,
@@ -147,10 +149,10 @@ class InvestigationScope:
 
 @dataclass(frozen=True, slots=True)
 class TrustedVerifier:
-    """Operator-approved typed preflight callback and stable verifier identity."""
+    """Operator-approved stable verifier identity; inventory remains production-owned."""
 
     name: str
-    preflight: Callable[[InvestigationScope], DuplicateCoverage]
+    preflight: Callable[[InvestigationScope], DuplicateCoverage] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -326,15 +328,19 @@ def _production_duplicate_preflight(
         scope, policies = _load_investigation_scope(connection, issue_id)
     finally:
         connection.close()
-    terms = tuple(
-        dict.fromkeys(
-            token
-            for value in row
-            if value is not None
-            for token in re.findall(r"[a-z0-9]+", str(value).casefold())
-            if len(token) >= 2
+    terms: tuple[str, ...] = ()
+    for value in (row[2], row[1], row[0]):
+        if value is None:
+            continue
+        terms = tuple(
+            dict.fromkeys(
+                token
+                for token in re.findall(r"[a-z0-9]+", str(value).casefold())
+                if len(token) >= 2
+            )
         )
-    )
+        if terms:
+            break
     if not terms:
         raise PublicationError("duplicate_identifier_required")
     coverage = discover_duplicate_candidates(repository, terms=terms)
@@ -471,6 +477,38 @@ def _preflight_reference(
     return json.dumps(document, sort_keys=True, separators=(",", ":"))
 
 
+def _trusted_investigation_preflight(
+    db_path: Path, issue_id: str
+) -> tuple[AuthorityResult, InvestigationScope, DuplicateCoverage]:
+    authority = resolve_authority(db_path, issue_id=issue_id, immediate_remediation=True)
+    if authority.status != "authorized" or authority.repository is None:
+        raise PublicationError(authority.reason_code or "authority_required")
+    connection = open_intake_db(db_path)
+    try:
+        if (
+            connection.execute(
+                "SELECT 1 FROM issue_links WHERE issue_id=? LIMIT 1", (issue_id,)
+            ).fetchone()
+            is not None
+        ):
+            raise PublicationError("qualifying_issue_already_linked")
+        if (
+            connection.execute(
+                "SELECT 1 FROM publication_actions WHERE issue_id=? LIMIT 1", (issue_id,)
+            ).fetchone()
+            is not None
+        ):
+            raise PublicationError("publication_action_exists")
+    finally:
+        connection.close()
+    coverage, disposition, scope = _production_duplicate_preflight(
+        db_path, issue_id, authority.repository
+    )
+    if disposition.disposition != "novel":
+        raise PublicationError(disposition.reason_code)
+    return authority, scope, coverage
+
+
 def claim_novel_investigation(
     db_path: Path,
     *,
@@ -478,26 +516,16 @@ def claim_novel_investigation(
     verifier: TrustedVerifier,
 ) -> InvestigationResult:
     """Commit one durable owner only after a typed complete novel preflight."""
-    connection = open_intake_db(db_path)
     try:
-        scope, policies = _load_investigation_scope(connection, issue_id)
-    finally:
-        connection.close()
+        _authority, scope, coverage = _trusted_investigation_preflight(db_path, issue_id)
+    except PublicationError as error:
+        return InvestigationResult("held", error.code)
     if any(not coordinate.version and not coordinate.revision for coordinate in scope.coordinates):
         return InvestigationResult("held", "coordinate_required", generation=scope.generation)
     if any(not scope.sources_by_coordinate.get(coordinate) for coordinate in scope.coordinates):
         return InvestigationResult(
             "held", "publishable_source_required", generation=scope.generation
         )
-    try:
-        coverage = verifier.preflight(scope)
-    except Exception:
-        return InvestigationResult("held", "preflight_unavailable", generation=scope.generation)
-    disposition = fold_current_publication(
-        coverage, coordinates=scope.coordinates, policies=policies
-    )
-    if disposition.disposition != "novel":
-        return InvestigationResult("held", disposition.reason_code, generation=scope.generation)
     claim_id = str(uuid.uuid4())
     owner_token = str(uuid.uuid4())
     claimed_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
@@ -570,6 +598,25 @@ def record_publication_verification(
     verifier: TrustedVerifier | None = None,
 ) -> None:
     """Conditionally complete only the matching owner and frozen material generation."""
+    if verifier is not None:
+        precheck = open_intake_db(db_path)
+        try:
+            issue_row = precheck.execute(
+                "SELECT issue_id FROM investigation_claims WHERE claim_id=?",
+                (claim_id,),
+            ).fetchone()
+        finally:
+            precheck.close()
+        if issue_row is None:
+            raise PublicationError("investigation_stale")
+        try:
+            _authority, refreshed_scope, _coverage = _trusted_investigation_preflight(
+                db_path, str(issue_row[0])
+            )
+        except PublicationError as error:
+            raise PublicationError("investigation_preflight_changed") from error
+        if refreshed_scope.generation != generation:
+            raise PublicationError("investigation_generation_changed")
     connection = open_intake_db(db_path)
     try:
         with write_transaction(connection):
@@ -584,21 +631,12 @@ def record_publication_verification(
                 raise PublicationError("investigation_owner_mismatch")
             if claim[1] != generation or claim[4] != "claimed":
                 raise PublicationError("investigation_stale")
-            scope, policies = _load_investigation_scope(connection, str(claim[0]))
+            scope, _policies = _load_investigation_scope(connection, str(claim[0]))
             if scope.generation != generation:
                 raise PublicationError("investigation_generation_changed")
             preflight = json.loads(str(claim[2]))
-            if verifier is not None:
-                if verifier.name != preflight.get("verifier"):
-                    raise PublicationError("investigation_verifier_changed")
-                refreshed_coverage = verifier.preflight(scope)
-                refreshed_disposition = fold_current_publication(
-                    refreshed_coverage,
-                    coordinates=scope.coordinates,
-                    policies=policies,
-                )
-                if refreshed_disposition.disposition != "novel":
-                    raise PublicationError("investigation_preflight_changed")
+            if verifier is not None and verifier.name != preflight.get("verifier"):
+                raise PublicationError("investigation_verifier_changed")
             by_coordinate = {result.coordinate: result for result in results}
             if set(by_coordinate) != set(scope.coordinates):
                 _abandon_claim(connection, claim_id)
@@ -702,11 +740,14 @@ def investigate_novel_issue(
         return claim
     if claim.owner_token is None or claim.claim_id is None or claim.generation is None:
         return InvestigationResult("held", "investigation_claim_invalid")
-    connection = open_intake_db(db_path)
     try:
-        scope, _ = _load_investigation_scope(connection, issue_id)
-    finally:
-        connection.close()
+        _authority, scope, _coverage = _trusted_investigation_preflight(db_path, issue_id)
+    except PublicationError as error:
+        return InvestigationResult("held", error.code, claim.claim_id, claim.generation)
+    if scope.generation != claim.generation:
+        return InvestigationResult(
+            "held", "investigation_generation_changed", claim.claim_id, claim.generation
+        )
     try:
         results = tuple(reproduce(scope))
         record_publication_verification(
@@ -1095,6 +1136,13 @@ def publication_action_binding(value: Mapping[str, object]) -> str:
     ).hexdigest()
 
 
+def _transport_material(post: Post) -> dict[str, object]:
+    return {
+        "argv_b64": [base64.b64encode(argument).decode("ascii") for argument in post.argv],
+        "stdin_b64": base64.b64encode(post.body).decode("ascii"),
+    }
+
+
 def _parse_public_report(text: str) -> tuple[str, dict[str, str]]:
     fields: dict[str, str] = {}
     attribution: list[str] = []
@@ -1361,6 +1409,114 @@ def _authority_dispatch_identity(authority: AuthorityResult) -> tuple[object, ..
     )
 
 
+def _dispatch_snapshot_valid(
+    connection: sqlite3.Connection,
+    *,
+    issue_id: str,
+    action: tuple[object, ...],
+    material: Mapping[str, object],
+    expected_binding: str,
+) -> bool:
+    current = connection.execute(
+        """
+        SELECT state, version, binding_digest FROM publication_actions
+        WHERE action_id=? AND issue_id=?
+        """,
+        (str(action[0]), issue_id),
+    ).fetchone()
+    if current != ("prepared", int(str(action[11])), expected_binding):
+        return False
+    if (
+        connection.execute(
+            "SELECT 1 FROM issue_links WHERE issue_id=? LIMIT 1", (issue_id,)
+        ).fetchone()
+        is not None
+    ):
+        return False
+    if (
+        connection.execute(
+            "SELECT 1 FROM publication_effects WHERE issue_id=? LIMIT 1", (issue_id,)
+        ).fetchone()
+        is not None
+    ):
+        return False
+    grant = connection.execute(
+        """
+        SELECT repository, action, issuer, issued_at, expires_at,
+               revoked_at, revocation_generation
+        FROM task_grants WHERE grant_id=? AND issue_id=?
+        """,
+        (material.get("grant_id"), issue_id),
+    ).fetchone()
+    if grant is None or grant[5] is not None:
+        return False
+    now = datetime.now(UTC)
+    issued = datetime.fromisoformat(str(grant[3]).replace("Z", "+00:00"))
+    expires = datetime.fromisoformat(str(grant[4]).replace("Z", "+00:00"))
+    if not issued <= now < expires:
+        return False
+    if [issue_id, str(grant[0]), str(grant[1])] != material.get("grant_scope"):
+        return False
+    if str(grant[2]) != material.get("grant_issuer") or int(grant[6]) != material.get(
+        "grant_generation"
+    ):
+        return False
+    destination = connection.execute(
+        "SELECT repository, policy_revision FROM issue_destinations WHERE issue_id=?",
+        (issue_id,),
+    ).fetchall()
+    if destination != [(material.get("destination"), material.get("policy_revision"))]:
+        return False
+    policy = connection.execute(
+        """
+        SELECT p.ownership, p.filing_permitted, p.remediation_permitted,
+               p.attribution_section, p.attribution_fields_json,
+               c.valid_from, c.valid_until, c.template_profile, c.template_digest,
+               c.template_fields_json, c.no_template_rule
+        FROM repository_policies AS p
+        JOIN repository_policy_constraints AS c
+          ON c.repository=p.repository AND c.revision=p.revision
+        WHERE p.repository=? AND p.revision=?
+        """,
+        (material.get("destination"), material.get("policy_revision")),
+    ).fetchone()
+    if policy is None or policy[0] != "personal" or not bool(policy[1]) or not bool(policy[2]):
+        return False
+    if [str(policy[5]), str(policy[6])] != material.get("policy_validity"):
+        return False
+    if (
+        policy[3] != material.get("attribution_section")
+        or json.loads(str(policy[4])) != material.get("attribution_fields")
+        or policy[7] != material.get("template_profile")
+        or policy[8] != material.get("template_digest")
+        or json.loads(str(policy[9])) != material.get("template_fields")
+        or bool(policy[10]) != material.get("no_template_rule")
+    ):
+        return False
+    claim = connection.execute(
+        "SELECT status, material_generation FROM investigation_claims WHERE claim_id=?",
+        (material.get("investigation_id"),),
+    ).fetchone()
+    if claim != ("completed", material.get("investigation_generation")):
+        return False
+    scope, _policies = _load_investigation_scope(connection, issue_id)
+    if scope.generation != material.get("investigation_generation"):
+        return False
+    source_ids = [
+        source.observation_id
+        for coordinate in scope.coordinates
+        for source in scope.sources_by_coordinate.get(coordinate, ())
+    ]
+    source_digests = [
+        source.text_digest
+        for coordinate in scope.coordinates
+        for source in scope.sources_by_coordinate.get(coordinate, ())
+    ]
+    return source_ids == material.get("observation_ids") and source_digests == material.get(
+        "text_digests"
+    )
+
+
 def publish_novel_issue(
     db_path: Path,
     *,
@@ -1469,6 +1625,7 @@ def publish_novel_issue(
             "caller_actor": caller_actor,
             "caller_reference": caller_reference,
             "search_generation": _coverage_generation(initial_coverage),
+            "transport": _transport_material(post),
         }
         binding = publication_action_binding(material)
         evidence = json.dumps(material, sort_keys=True, separators=(",", ":"))
@@ -1515,6 +1672,7 @@ def publish_novel_issue(
     material = json.loads(str(action[8]))
     operation_id = str(material["operation_id"])
     current_body = f"{report.body.rstrip()}\n\n<!-- incedental-op:{operation_id} -->\n"
+    post = prepare_create(str(action[1]), report.title, current_body, report.labels)
     current_material: dict[str, object] = {
         "destination": authority.repository,
         "title": report.title,
@@ -1541,8 +1699,8 @@ def publish_novel_issue(
         "caller_actor": caller_actor,
         "caller_reference": caller_reference,
         "search_generation": _coverage_generation(initial_coverage),
+        "transport": _transport_material(post),
     }
-    post = prepare_create(str(action[1]), report.title, current_body, report.labels)
     try:
         screened = scan_strings(post.subjects, profile_patterns)
     except ScanError:
@@ -1564,22 +1722,31 @@ def publish_novel_issue(
     connection = open_intake_db(db_path)
     try:
         with write_transaction(connection):
-            changed = connection.execute(
-                """
-                UPDATE publication_actions
-                SET state='dispatching', dispatch_claimed_at=?, binding_digest=?,
-                    match_evidence_json=?, version=version+1
-                WHERE action_id=? AND state='prepared' AND binding_digest=? AND version=?
-                """,
-                (
-                    claimed_at,
-                    final_binding,
-                    final_evidence,
-                    str(action[0]),
-                    str(action[7]),
-                    int(str(action[11])),
-                ),
-            ).rowcount
+            if not _dispatch_snapshot_valid(
+                connection,
+                issue_id=issue_id,
+                action=action,
+                material=current_material,
+                expected_binding=str(action[7]),
+            ):
+                changed = 0
+            else:
+                changed = connection.execute(
+                    """
+                    UPDATE publication_actions
+                    SET state='dispatching', dispatch_claimed_at=?, binding_digest=?,
+                        match_evidence_json=?, version=version+1
+                    WHERE action_id=? AND state='prepared' AND binding_digest=? AND version=?
+                    """,
+                    (
+                        claimed_at,
+                        final_binding,
+                        final_evidence,
+                        str(action[0]),
+                        str(action[7]),
+                        int(str(action[11])),
+                    ),
+                ).rowcount
     finally:
         connection.close()
     if changed != 1:

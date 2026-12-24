@@ -261,11 +261,12 @@ novelty assertion. The operator-controlled producer then passes the approved cal
 ```python
 from incedental.publication import TrustedVerifier, investigate_novel_issue
 
-# complete_inventory and reproduce_benign_failure are operator-controlled callables.
+# reproduce_benign_failure is an operator-controlled callable. Duplicate inventory
+# and current policy are rechecked independently by the production adapter.
 finding = investigate_novel_issue(
     DB,
     issue_id=ISSUE_ID,
-    verifier=TrustedVerifier("operator-verifier", complete_inventory),
+    verifier=TrustedVerifier("operator-verifier"),
     reproduce=reproduce_benign_failure,
 )
 print(finding)
