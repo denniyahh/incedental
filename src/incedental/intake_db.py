@@ -52,7 +52,8 @@ _V4_CORE_TABLES = {
     "publication_actions",
     "publication_effects",
 }
-_V4_TABLES = {*_V4_CORE_TABLES, "repository_policy_constraints", "publication_invalidations"}
+# Readers accept a schema 4 store without ``publication_invalidations``; a writer adds it.
+_V4_TABLES = {*_V4_CORE_TABLES, "repository_policy_constraints"}
 
 
 class IntakeDatabaseError(OSError):
@@ -227,7 +228,7 @@ def open_intake_db(path: Path | None) -> sqlite3.Connection:
             return connection
         if application_id != APPLICATION_ID or version < 1 or version > DATABASE_SCHEMA_VERSION:
             raise IntakeDatabaseError("unsupported_schema")
-        if version == 4 and tables >= _V4_CORE_TABLES and not tables >= _V4_TABLES:
+        if version == 4 and tables >= _V4_CORE_TABLES and not tables >= set(_V4_LATE_TABLES):
             with write_transaction(connection):
                 migrate_schema(connection)
         else:

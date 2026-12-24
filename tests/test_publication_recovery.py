@@ -16,15 +16,24 @@ from test_publication import (
     _post_calls,
     _publication_db,
     _publish,
+    _pull,
+    _pull_detail,
     _reproduction,
     _seed,
+    _seed_pulls,
     _settings,
     _trusted_verifier,
 )
 
 from incedental import authority, github, publication
 from incedental.cli import main
-from incedental.intake_db import open_intake_db, write_transaction
+from incedental.intake_db import (
+    open_existing_intake_db,
+    open_intake_db,
+    open_readonly_intake_db,
+    write_transaction,
+)
+from incedental.models import ExitCode
 
 Reproduce = Callable[[publication.InvestigationScope], tuple[publication.ReproductionResult, ...]]
 
@@ -531,3 +540,235 @@ def test_policy_rejects_path_like_repository_names(tmp_path: Path, repository: s
         )
 
     assert raised.value.code == "invalid_value"
+
+
+def _link(db: Path, fake_gh: Path, **changes: object) -> None:
+    _execute(db, "INSERT INTO issue_links VALUES ('issue-1', ?, 55)", (REPOSITORY,))
+    linked = _issue(55)
+    linked.update(body="Attribution:\nIntroduced by: example-author\n", **changes)
+    _seed(fake_gh, [linked])
+
+
+@pytest.mark.parametrize("change", ["stale", "unapproved"])
+@pytest.mark.parametrize("prepared", [False, True])
+def test_outdated_proof_is_not_published_and_can_be_renewed(
+    tmp_path: Path, fake_gh: Path, change: str, prepared: bool
+) -> None:
+    db = _filing_db(tmp_path)
+    if prepared:
+        assert _publish(db, fake_gh, fault="after_prepare").reason_code == "prepared_for_resume"
+    verifier = _trusted_verifier()
+    if change == "stale":
+        old = (datetime.now(UTC) - timedelta(days=5)).isoformat()
+        _execute(db, "UPDATE verification_records SET verified_at=?", (old,))
+        reason = "verification_stale"
+    else:
+        verifier = publication.TrustedVerifier("replacement")
+        _execute(
+            db,
+            "UPDATE repository_policy_constraints SET verification_sources_json=?",
+            (json.dumps(["replacement"]),),
+        )
+        reason = "verification_source_unapproved"
+
+    assert publication.select_publication_evidence(db, issue_id="issue-1").reason_code == reason
+    assert _publish(db, fake_gh).reason_code == reason
+    held = publication.ensure_issue(db, issue_id="issue-1", profile_patterns=())
+    assert (held.reason_code, held.next_action) == (
+        "verification_required",
+        "run_trusted_verification",
+    )
+    assert _post_calls(fake_gh) == []
+
+    renewed = publication.investigate_novel_issue(
+        db, issue_id="issue-1", verifier=verifier, reproduce=_reproduction
+    )
+    assert renewed.status == "verified"
+    assert len(_rows(db, "SELECT 1 FROM verification_records")) == 2
+    assert sorted(_rows(db, "SELECT status FROM investigation_claims")) == [
+        ("abandoned",),
+        ("completed",),
+    ]
+    assert _publish(db, fake_gh).outcome == "created"
+    assert len(_post_calls(fake_gh)) == 1
+
+
+def test_proof_that_expires_before_dispatch_blocks_the_create(
+    tmp_path: Path, fake_gh: Path
+) -> None:
+    db = _filing_db(tmp_path)
+
+    def expire(_scope: publication.InvestigationScope) -> publication.DuplicateCoverage:
+        old = (datetime.now(UTC) - timedelta(days=5)).isoformat()
+        _execute(db, "UPDATE verification_records SET verified_at=?", (old,))
+        return publication.fold_duplicate_coverage(())
+
+    held = publication.publish_novel_issue(
+        db,
+        issue_id="issue-1",
+        initial_coverage=publication.fold_duplicate_coverage(()),
+        final_search=expire,
+        profile_patterns=(),
+    )
+
+    assert held.remediation_authorized is False
+    assert _post_calls(fake_gh) == []
+
+
+def test_closed_linked_issue_never_authorizes_remediation(tmp_path: Path, fake_gh: Path) -> None:
+    db = _publication_db(tmp_path)
+    _link(db, fake_gh, state="closed")
+
+    held = publication.ensure_issue(db, issue_id="issue-1")
+
+    assert (held.disposition, held.number) == ("blocked", 55)
+    assert held.reason_code == "closed_issue_requires_policy"
+    assert held.next_action == "review_duplicate_evidence"
+    assert held.remediation_authorized is False
+    assert _rows(db, "SELECT 1 FROM publication_actions") == []
+
+
+def test_created_issue_closed_later_stops_authorizing_remediation(
+    tmp_path: Path, fake_gh: Path
+) -> None:
+    db = _filing_db(tmp_path)
+    created = _publish(db, fake_gh)
+    assert created.remediation_authorized is True
+    remote = json.loads((fake_gh / "remote.json").read_text(encoding="utf-8"))
+    for row in remote:
+        row["state"] = "closed"
+    _seed(fake_gh, remote)
+
+    retained = _publish(db, fake_gh)
+
+    assert (retained.disposition, retained.number) == ("ready", created.number)
+    assert retained.remediation_authorized is False
+    assert retained.reason_code == "closed_issue_requires_policy"
+
+
+@pytest.mark.usefixtures("fake_gh")
+def test_raising_reproduction_abandons_the_claim(tmp_path: Path) -> None:
+    db = _unverified_db(tmp_path)
+
+    def broken(
+        _scope: publication.InvestigationScope,
+    ) -> tuple[publication.ReproductionResult, ...]:
+        raise RuntimeError("synthetic failure")
+
+    failed = publication.investigate_novel_issue(
+        db, issue_id="issue-1", verifier=_trusted_verifier(), reproduce=broken
+    )
+
+    assert (failed.status, failed.reason_code) == ("held", "verification_callback_failed")
+    assert _rows(db, "SELECT status FROM investigation_claims") == [("abandoned",)]
+    retried = publication.investigate_novel_issue(
+        db, issue_id="issue-1", verifier=_trusted_verifier(), reproduce=_reproduction
+    )
+    assert retried.reason_code == "investigation_abandoned"
+
+
+@pytest.mark.usefixtures("fake_gh")
+def test_claim_is_released_when_reproduction_never_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = _unverified_db(tmp_path)
+    real = publication.claim_novel_investigation
+
+    def claim_then_lose(*arguments: object, **keywords: object) -> publication.InvestigationResult:
+        claimed = real(*arguments, **keywords)  # type: ignore[arg-type]
+        _revoke(db)
+        return claimed
+
+    monkeypatch.setattr(publication, "claim_novel_investigation", claim_then_lose)
+    started: list[str] = []
+
+    def reproduce(
+        scope: publication.InvestigationScope,
+    ) -> tuple[publication.ReproductionResult, ...]:
+        started.append(scope.issue_id)
+        return _reproduction(scope)
+
+    held = publication.investigate_novel_issue(
+        db, issue_id="issue-1", verifier=_trusted_verifier(), reproduce=reproduce
+    )
+    assert (held.status, held.reason_code) == ("held", "task_grant_revoked")
+    assert started == []
+    assert _rows(db, "SELECT 1 FROM investigation_claims") == []
+
+
+def test_reuse_is_not_authorized_when_the_grant_is_lost_while_recording(
+    tmp_path: Path, fake_gh: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = _publication_db(tmp_path)
+    _link(db, fake_gh)
+    real = publication._record_reuse
+
+    def record_then_lose(*arguments: object, **keywords: object) -> None:
+        real(*arguments, **keywords)  # type: ignore[arg-type]
+        _revoke(db)
+
+    monkeypatch.setattr(publication, "_record_reuse", record_then_lose)
+
+    result = publication.ensure_issue(db, issue_id="issue-1")
+
+    assert result.remediation_authorized is False
+    assert result.reason_code == "task_grant_revoked"
+
+
+def test_grant_lost_during_discovery_stops_pull_request_reads(
+    tmp_path: Path, fake_gh: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = _filing_db(tmp_path)
+    pulls = [_pull(7), _pull(8)]
+    for row in pulls:
+        row["title"] = "e missing example lib resolver"
+    _seed(fake_gh, pulls)
+    _seed_pulls(fake_gh, _pull_detail(7), _pull_detail(8))
+    lose = [False]
+    seen: list[int] = []
+
+    def inventory_then_lose(repo: str) -> object:
+        items = github.list_repository_items(repo)
+        if lose[0]:
+            _revoke(db)
+            seen.append(len(_calls(fake_gh)))
+        return items
+
+    monkeypatch.setattr(publication, "list_repository_items", inventory_then_lose)
+    before = len(_calls(fake_gh))
+    publication.ensure_issue(db, issue_id="issue-1", profile_patterns=())
+    assert len(_calls(fake_gh)) - before == 3, "control: a current grant reads both pull requests"
+    lose[0] = True
+
+    result = publication.ensure_issue(db, issue_id="issue-1", profile_patterns=())
+
+    assert len(_calls(fake_gh)) == seen[0]
+    assert result.remediation_authorized is False
+    assert result.reason_code == "task_grant_revoked"
+
+
+def test_schema_4_store_without_the_history_table_stays_readable(tmp_path: Path) -> None:
+    db = _publication_db(tmp_path)
+    _execute(db, "DROP TABLE publication_invalidations")
+
+    existing = open_existing_intake_db(db)
+    assert existing is not None
+    existing.close()
+    open_readonly_intake_db(db).close()
+
+    assert _rows(db, "SELECT 1 FROM publication_invalidations") == []
+
+
+def test_unreadable_profile_is_a_runtime_error_with_its_own_next_action(
+    tmp_path: Path, fake_gh: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = _filing_db(tmp_path)
+    missing = str(tmp_path / "missing-profile.json")
+
+    code = main(["--config", missing, "ensure-issue", "issue-1", "--db", str(db)])
+
+    document = json.loads(capsys.readouterr().out)
+    assert code == ExitCode.RUNTIME
+    assert document["reason_code"] == "profile_unavailable"
+    assert document["next_action"] == "provide_profile_config"
+    assert _post_calls(fake_gh) == []

@@ -292,7 +292,7 @@ def test_ensure_issue_blocks_without_qualifying_link(
     monkeypatch.setattr(
         publication,
         "discover_duplicate_candidates",
-        lambda _repository, *, terms: publication.DuplicateCoverage(
+        lambda _repository, *, terms, hold: publication.DuplicateCoverage(
             False, "deferred", reason_code="gh_incomplete_listing"
         ),
     )
@@ -465,7 +465,8 @@ def test_ensure_issue_novel_uses_production_preflight(
     grant = _grant(authority, db)
     adapter_calls: list[tuple[str, tuple[str, ...]]] = []
 
-    def complete_inventory(repository: str, *, terms: tuple[str, ...]) -> object:
+    def complete_inventory(repository: str, *, terms: tuple[str, ...], hold: object) -> object:
+        assert callable(hold)
         adapter_calls.append((repository, terms))
         return publication.DuplicateCoverage(True, "novel")
 

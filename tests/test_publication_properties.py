@@ -404,6 +404,7 @@ def test_no_current_grant_means_no_github_contact(
                     issue_id="issue-1",
                     initial_coverage=fold_duplicate_coverage(()),
                     final_search=lambda _scope: fold_duplicate_coverage(()),
+                    profile_patterns=(),
                 )
 
         assert remote.call_count == 0
@@ -543,7 +544,9 @@ def test_grant_lost_during_a_github_call_ends_writes_and_contact(
         calls = _calls(fake_gh)
         later = calls[lost_after[0] :]
         assert [call for call in later if call[0][:2] == ["issue", "create"]] == []
-        if finished:
+        if not finished:
+            assert later == []
+        else:
             # Sending and its receipt read are one transport step; nothing may follow it.
             assert calls[max(finished[-1], lost_after[0]) :] == []
         assert result.remediation_authorized is False
@@ -596,6 +599,43 @@ def test_verification_obeys_policy_sources_and_freshness(
         else:
             assert result.status == "verified"
             assert len(recorded) == 1
+
+
+@settings(max_examples=30, deadline=None)
+@given(
+    state=st.sampled_from(("none", "prepared")),
+    limit=st.integers(min_value=60, max_value=604800),
+    age=st.integers(min_value=0, max_value=700000),
+    approved=st.booleans(),
+)
+def test_only_proof_current_at_publication_is_posted(
+    sealed_stores: Mapping[str, Path], state: str, limit: int, age: int, approved: bool
+) -> None:
+    """Recorded proof is posted only while its verifier is approved and its age is in bounds."""
+    assume(abs(age - limit) > 50)
+    with _private_case(sealed_stores, state) as (db, fake_gh):
+        connection = open_intake_db(db)
+        with write_transaction(connection):
+            connection.execute(
+                "UPDATE repository_policy_constraints SET verification_sources_json=?, "
+                "verification_freshness_seconds=?",
+                (json.dumps(["trusted-verifier" if approved else "another-verifier"]), limit),
+            )
+            connection.execute(
+                "UPDATE verification_records SET verified_at=?",
+                ((datetime.now(UTC) - timedelta(seconds=age)).isoformat(),),
+            )
+        connection.close()
+
+        result = _publish(db, fake_gh)
+
+        current = approved and age <= limit
+        assert len(_post_calls(fake_gh)) == int(current)
+        assert result.remediation_authorized is current
+        if not current:
+            assert result.reason_code == (
+                "verification_stale" if approved else "verification_source_unapproved"
+            )
 
 
 @settings(max_examples=30, deadline=None)

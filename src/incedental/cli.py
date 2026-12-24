@@ -473,10 +473,16 @@ def _run_ensure_issue(args: argparse.Namespace) -> int:
             "outcome": None,
             "remediation_authorized": False,
             "reason_code": code,
-            "next_action": "inspect_authority",
+            "next_action": (
+                "provide_profile_config" if isinstance(error, LookupError) else "inspect_authority"
+            ),
         }
-    else:
-        result_document = result.as_dict()
+        exit_code = error.exit_code if isinstance(error, LookupError) else ExitCode.VALIDATION
+        sys.stdout.write(
+            json.dumps(result_document, separators=(",", ":"), ensure_ascii=True) + "\n"
+        )
+        return exit_code
+    result_document = result.as_dict()
     sys.stdout.write(json.dumps(result_document, separators=(",", ":"), ensure_ascii=True) + "\n")
     return ExitCode.OK if result_document["disposition"] == "ready" else ExitCode.VALIDATION
 

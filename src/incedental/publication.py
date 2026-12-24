@@ -292,8 +292,15 @@ def fold_current_publication(
     return CurrentPublication("pending", "policy_requires_review")
 
 
-def discover_duplicate_candidates(repo: str, *, terms: Sequence[str]) -> DuplicateCoverage:
-    """Fold complete typed inventory into deterministic duplicate evidence."""
+def discover_duplicate_candidates(
+    repo: str, *, terms: Sequence[str], hold: Callable[[], str | None] = lambda: None
+) -> DuplicateCoverage:
+    """Fold complete typed inventory into deterministic duplicate evidence.
+
+    ``hold`` runs before each remote read and stops discovery by returning a reason.
+    """
+    if (reason := hold()) is not None:
+        return DuplicateCoverage(False, "deferred", reason_code=reason)
     try:
         inventory = list_repository_items(repo)
         plausible = [item for item in inventory if _candidate_matches(item, terms)]
@@ -304,6 +311,8 @@ def discover_duplicate_candidates(repo: str, *, terms: Sequence[str]) -> Duplica
                     DuplicateCandidate(item.kind, item.number, item.state, item.title, item.url)
                 )
                 continue
+            if (reason := hold()) is not None:
+                return DuplicateCoverage(False, "deferred", reason_code=reason)
             pull = read_pull_request(repo, item.number)
             candidates.append(
                 DuplicateCandidate(pull.kind, pull.number, pull.state, pull.title, pull.url)
@@ -311,6 +320,14 @@ def discover_duplicate_candidates(repo: str, *, terms: Sequence[str]) -> Duplica
     except GitHubError as error:
         return DuplicateCoverage(False, "deferred", reason_code=error.reason)
     return fold_duplicate_coverage(candidates)
+
+
+def _lost_authority(db_path: Path, issue_id: str) -> str | None:
+    """Return why remote reads must stop, or None while the task grant is current."""
+    authority = resolve_authority(db_path, issue_id=issue_id, immediate_remediation=True)
+    if authority.status == "authorized":
+        return None
+    return authority.reason_code or "authority_required"
 
 
 def _production_duplicate_preflight(
@@ -346,7 +363,9 @@ def _production_duplicate_preflight(
             break
     if not terms:
         raise PublicationError("duplicate_identifier_required")
-    coverage = discover_duplicate_candidates(repository, terms=terms)
+    coverage = discover_duplicate_candidates(
+        repository, terms=terms, hold=lambda: _lost_authority(db_path, issue_id)
+    )
     disposition = fold_current_publication(
         coverage, coordinates=scope.coordinates, policies=policies
     )
@@ -551,6 +570,20 @@ def claim_novel_investigation(
                 """,
                 (issue_id, scope.generation),
             ).fetchone()
+            if (
+                existing is not None
+                and str(existing[2]) == "completed"
+                and _proof_problem(connection, issue_id, str(existing[0])) is not None
+            ):
+                # Outdated proof cannot be published. Keep it as history under its own
+                # generation so exactly one new claim can verify the same material again.
+                connection.execute(
+                    "UPDATE investigation_claims SET status='abandoned', "
+                    "material_generation=material_generation || ':superseded:' || claim_id "
+                    "WHERE claim_id=? AND status='completed'",
+                    (str(existing[0]),),
+                )
+                existing = None
             if existing is not None:
                 status_by_state = {
                     "completed": ("shared", "verified_finding_reused"),
@@ -597,6 +630,23 @@ def _abandon_claim(connection: sqlite3.Connection, claim_id: str) -> None:
     )
 
 
+def _close_unfinished_claim(db_path: Path, claim: InvestigationResult, *, started: bool) -> None:
+    """Abandon an owner's failed claim, or release it when reproduction never started."""
+    connection = open_intake_db(db_path)
+    try:
+        with write_transaction(connection):
+            if started:
+                _abandon_claim(connection, str(claim.claim_id))
+            else:
+                connection.execute(
+                    "DELETE FROM investigation_claims "
+                    "WHERE claim_id=? AND owner_token=? AND status='claimed'",
+                    (claim.claim_id, claim.owner_token),
+                )
+    finally:
+        connection.close()
+
+
 def _verification_policy(connection: sqlite3.Connection, issue_id: str) -> AuthorityResult:
     """Load the verifier rules of the issue's current repository policy."""
     rows = connection.execute(
@@ -623,6 +673,29 @@ def _verification_policy(connection: sqlite3.Connection, issue_id: str) -> Autho
         verification_sources=tuple(sources),
         verification_freshness_seconds=int(rows[0][1]),
     )
+
+
+def _proof_problem(connection: sqlite3.Connection, issue_id: str, claim_id: str) -> str | None:
+    """Return why a claim's recorded proof fails the current policy, or None if it holds."""
+    try:
+        policy = _verification_policy(connection, issue_id)
+    except PublicationError as error:
+        return error.code
+    now = datetime.now(UTC)
+    for verifier, verified_at in connection.execute(
+        "SELECT verifier, verified_at FROM verification_records WHERE claim_id=?", (claim_id,)
+    ):
+        if str(verifier) not in policy.verification_sources:
+            return "verification_source_unapproved"
+        try:
+            instant = datetime.fromisoformat(str(verified_at).replace("Z", "+00:00"))
+        except ValueError:
+            return "verification_provenance_invalid"
+        if instant.tzinfo is None:
+            return "verification_provenance_invalid"
+        if not 0 <= (now - instant).total_seconds() <= policy.verification_freshness_seconds:
+            return "verification_stale"
+    return None
 
 
 def record_publication_verification(
@@ -795,8 +868,10 @@ def investigate_novel_issue(
     try:
         _authority, scope, _coverage = _trusted_investigation_preflight(db_path, issue_id)
     except PublicationError as error:
+        _close_unfinished_claim(db_path, claim, started=False)
         return InvestigationResult("held", error.code, claim.claim_id, claim.generation)
     if scope.generation != claim.generation:
+        _close_unfinished_claim(db_path, claim, started=False)
         return InvestigationResult(
             "held", "investigation_generation_changed", claim.claim_id, claim.generation
         )
@@ -811,8 +886,10 @@ def investigate_novel_issue(
             verifier=verifier,
         )
     except PublicationError as error:
+        _close_unfinished_claim(db_path, claim, started=True)
         return InvestigationResult("held", error.code, claim.claim_id, claim.generation)
     except Exception:
+        _close_unfinished_claim(db_path, claim, started=True)
         return InvestigationResult(
             "held", "verification_callback_failed", claim.claim_id, claim.generation
         )
@@ -846,6 +923,9 @@ def select_publication_evidence(db_path: Path, *, issue_id: str) -> EvidenceSele
                 (claim[0],),
             )
         }
+        problem = _proof_problem(connection, issue_id, str(claim[0]))
+        if problem is not None:
+            return EvidenceSelection("held", problem)
         contents_by_coordinate: dict[tuple[str, str], set[str]] = {}
         observation_ids: list[str] = []
         digests: list[str] = []
@@ -1188,6 +1268,16 @@ def ensure_issue(
             number=number,
             next_action="retry_verification",
         )
+    if issue.state != "open":
+        return _blocked(
+            issue_id,
+            "closed_issue_requires_policy",
+            authority=authority,
+            repository=issue.repo,
+            number=issue.number,
+            url=issue.url,
+            next_action="review_duplicate_evidence",
+        )
     status = _attribution_status(issue, authority)
     if status not in {"verified", "exempt"}:
         return _blocked(
@@ -1224,6 +1314,21 @@ def ensure_issue(
         caller_actor=caller_actor,
         caller_reference=caller_reference,
     )
+    final = resolve_authority(db_path, issue_id=issue_id, immediate_remediation=True)
+    if final.status != "authorized" or _authority_dispatch_identity(
+        final
+    ) != _authority_dispatch_identity(refreshed):
+        return _blocked(
+            issue_id,
+            "authority_changed"
+            if final.status == "authorized"
+            else final.reason_code or "authority_required",
+            authority=final,
+            repository=issue.repo,
+            number=issue.number,
+            url=issue.url,
+            attribution_status=status,
+        )
     return PublicationResult(
         issue_id,
         "ready",
@@ -1637,6 +1742,7 @@ def _confirmed_result(
         return _local_confirmed_result(db_path, issue_id, refreshed)
     attribution_status = "not_checked"
     attribution_reason = refreshed.reason_code
+    closed = False
     if refreshed.repository is not None:
         try:
             linked = read_issue(refreshed.repository, int(row[0]))
@@ -1644,7 +1750,10 @@ def _confirmed_result(
         except GitHubError:
             attribution_reason = "remote_issue_unavailable"
         else:
-            if attribution_status not in {"verified", "exempt"}:
+            closed = linked.state != "open"
+            if closed:
+                attribution_reason = "closed_issue_requires_policy"
+            elif attribution_status not in {"verified", "exempt"}:
                 attribution_reason = "required_attribution_missing"
     # The read above takes time: permission to remediate needs authority that is still
     # current, and still the same, at the moment the result is returned.
@@ -1653,7 +1762,7 @@ def _confirmed_result(
         return _local_confirmed_result(db_path, issue_id, final)
     if _authority_dispatch_identity(final) != _authority_dispatch_identity(refreshed):
         attribution_status, attribution_reason = "not_checked", "authority_changed"
-    authorized = attribution_status in {"verified", "exempt"}
+    authorized = attribution_status in {"verified", "exempt"} and not closed
     return PublicationResult(
         issue_id,
         "ready",
@@ -1776,6 +1885,8 @@ def _dispatch_snapshot_valid(
     ).fetchone()
     if claim != ("completed", material.get("investigation_generation")):
         return False
+    if _proof_problem(connection, issue_id, str(material.get("investigation_id"))) is not None:
+        return False
     scope, _policies = _load_investigation_scope(connection, issue_id)
     if scope.generation != material.get("investigation_generation"):
         return False
@@ -1800,7 +1911,7 @@ def publish_novel_issue(
     issue_id: str,
     initial_coverage: DuplicateCoverage,
     final_search: Callable[[InvestigationScope], DuplicateCoverage],
-    profile_patterns: Sequence[str] = (),
+    profile_patterns: Sequence[str],
     caller_actor: str | None = None,
     caller_reference: str | None = None,
     fault: str | None = None,
@@ -2012,6 +2123,8 @@ def publish_novel_issue(
             reason="action_binding_changed",
         )
     final_coverage = final_search(scope)
+    if (lost := _lost_authority(db_path, issue_id)) is not None:
+        return _result_pending(issue_id, authority, lost)
     if not final_coverage.complete or final_coverage.disposition != "novel":
         return _result_pending(issue_id, authority, "final_duplicate_found")
     final_generation = _coverage_generation(final_coverage)
