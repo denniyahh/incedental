@@ -152,7 +152,6 @@ class TrustedVerifier:
     """Operator-approved stable verifier identity; inventory remains production-owned."""
 
     name: str
-    preflight: Callable[[InvestigationScope], DuplicateCoverage] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -280,12 +279,14 @@ def fold_current_publication(
         ):
             return CurrentPublication("fixed_coverage", "released_fix_covers")
         return CurrentPublication("pending", "merged_pull_without_released_coverage")
+    if all(policy.state == "fixed" and policy.applicable for policy in states) and all(
+        policy.fixed_version is not None or policy.fixed_revision is not None for policy in states
+    ):
+        return CurrentPublication("fixed_coverage", "released_fix_covers")
     if issue_candidates:
         return CurrentPublication("pending", "closed_issue_requires_policy")
     if all(policy.state == "none" for policy in states):
         return CurrentPublication("novel", "complete_novel_preflight")
-    if all(policy.state == "fixed" and policy.applicable for policy in states):
-        return CurrentPublication("fixed_coverage", "released_fix_covers")
     return CurrentPublication("pending", "policy_requires_review")
 
 
@@ -723,6 +724,22 @@ def record_publication_verification(
                     owner_token,
                 ),
             )
+    except PublicationError as error:
+        if error.code in {
+            "verification_scope_incomplete",
+            "verification_sources_changed",
+            "verification_source_unapproved",
+            "verification_provenance_invalid",
+            "verification_stale",
+            "observation_scope_mismatch",
+            "public_text_digest_mismatch",
+            "verification_scope_mismatch",
+            "reproduction_not_distinct",
+            "verification_verdict_invalid",
+        }:
+            with write_transaction(connection):
+                _abandon_claim(connection, claim_id)
+        raise
     finally:
         connection.close()
 
@@ -871,13 +888,18 @@ def _attribution_status(issue: Issue, authority: AuthorityResult) -> str:
     if section is None or not fields:
         return "missing"
     lines = issue.body.replace("\r\n", "\n").splitlines()
-    try:
-        start = next(index for index, line in enumerate(lines) if line.strip() == section)
-    except StopIteration:
+    starts = [index for index, line in enumerate(lines) if line.strip() == section]
+    if len(starts) != 1:
         return "missing"
+    start = starts[0]
+    configured_heading = re.fullmatch(r"(#{1,6})\s+.+", section)
+    configured_level = len(configured_heading[1]) if configured_heading is not None else None
     scoped: list[str] = []
     for line in lines[start + 1 :]:
-        if line.startswith("### "):
+        heading = re.fullmatch(r"(#{1,6})\s+.+", line.strip())
+        if heading is not None and (
+            configured_level is None or len(heading[1]) <= configured_level
+        ):
             break
         scoped.append(line.strip())
     available: dict[str, str] = {}
@@ -885,7 +907,10 @@ def _attribution_status(issue: Issue, authority: AuthorityResult) -> str:
         if ":" not in line:
             continue
         key, value = line.split(":", 1)
-        available[key.strip()] = value.strip()
+        normalized = key.strip()
+        if normalized in available:
+            return "incomplete"
+        available[normalized] = value.strip()
     return (
         "verified"
         if all(available.get(key) == value for key, value in fields.items())
@@ -915,9 +940,14 @@ def _record_reuse(
     binding = hashlib.sha256(
         json.dumps(binding_document, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-    action_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"incedental:{issue.url}"))
+    action_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"incedental:{authority.issue_id}:{issue.url}"))
     operation_id = f"reuse-{binding[:32]}"
-    effect_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"incedental-effect:{issue.url}"))
+    effect_id = str(
+        uuid.uuid5(
+            uuid.NAMESPACE_URL,
+            f"incedental-effect:{authority.issue_id}:{issue.url}",
+        )
+    )
     recorded_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
     connection = open_intake_db(db_path)
     try:
@@ -950,6 +980,13 @@ def _record_reuse(
                     recorded_at,
                 ),
             )
+            stored_action = connection.execute(
+                "SELECT issue_id, repository, binding_digest FROM publication_actions "
+                "WHERE action_id=?",
+                (action_id,),
+            ).fetchone()
+            if stored_action != (authority.issue_id, issue.repo, binding):
+                raise PublicationError("publication_reuse_conflict")
             connection.execute(
                 """
                 INSERT OR IGNORE INTO publication_effects (
@@ -967,6 +1004,13 @@ def _record_reuse(
                     recorded_at,
                 ),
             )
+            stored_effect = connection.execute(
+                "SELECT issue_id, repository, issue_number FROM publication_effects "
+                "WHERE effect_id=?",
+                (effect_id,),
+            ).fetchone()
+            if stored_effect != (authority.issue_id, issue.repo, issue.number):
+                raise PublicationError("publication_reuse_conflict")
     except sqlite3.Error as error:
         raise PublicationError("publication_record_failed") from error
     finally:
@@ -1171,6 +1215,46 @@ def _parse_public_report(text: str) -> tuple[str, dict[str, str]]:
     return title, fields
 
 
+def _validate_public_report_facts(
+    db_path: Path,
+    issue_id: str,
+    content: Sequence[str],
+    parsed: Sequence[tuple[str, dict[str, str]]],
+) -> None:
+    connection = open_intake_db(db_path)
+    try:
+        rows = connection.execute(
+            """
+            SELECT p.text, v.dependency_version, v.dependency_revision,
+                   v.expected, v.actual
+            FROM verification_records AS v
+            JOIN investigation_claims AS c ON c.claim_id=v.claim_id
+            JOIN publishable_texts AS p ON p.observation_id=v.observation_id
+            JOIN observations AS o ON o.observation_id=v.observation_id
+            WHERE c.issue_id=? AND c.status='completed' AND o.issue_id=?
+            """,
+            (issue_id, issue_id),
+        ).fetchall()
+    finally:
+        connection.close()
+    for text, (_title, fields) in zip(content, parsed, strict=True):
+        represented = [row for row in rows if str(row[0]) == text]
+        if not represented:
+            raise PublicationError("verified_public_mismatch")
+        expected = {str(row[3]).strip() for row in represented}
+        actual = {str(row[4]).strip() for row in represented}
+        if expected != {fields.get("Expected", "").strip()} or actual != {
+            fields.get("Actual", "").strip()
+        }:
+            raise PublicationError("verified_public_mismatch")
+        affected = fields.get("Affected", "")
+        for _public, version, revision, _expected, _actual in represented:
+            if version is not None and str(version) not in affected:
+                raise PublicationError("verified_public_mismatch")
+            if revision is not None and str(revision) not in affected:
+                raise PublicationError("verified_public_mismatch")
+
+
 def render_publication_report(db_path: Path, *, issue_id: str) -> PublicReport:
     """Render only verified explicit public rows under the current contribution policy."""
     authority = resolve_authority(db_path, issue_id=issue_id, immediate_remediation=True)
@@ -1180,6 +1264,7 @@ def render_publication_report(db_path: Path, *, issue_id: str) -> PublicReport:
     if selection.status != "ready" or not selection.content:
         raise PublicationError(selection.reason_code)
     parsed = [_parse_public_report(text) for text in selection.content]
+    _validate_public_report_facts(db_path, issue_id, selection.content, parsed)
     titles = {title for title, _fields in parsed}
     if len(titles) != 1:
         raise PublicationError("public_report_conflict")

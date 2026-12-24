@@ -1334,7 +1334,7 @@ def _installed_behavior(
     environment.update(
         INCEDENTAL_FAKE_GH=str(fake_gh),
         INCEDENTAL_TEST_ALLOWED_EXECUTABLE=str(allowed_gh.resolve()),
-        PATH=str(fake_gh),
+        PATH=str(root),
         PYTHONPATH=os.pathsep.join((str(harness.guard_dir), str(PROJECT_ROOT / "tests"))),
     )
     resolved = shutil.which("gh", path=environment["PATH"])
