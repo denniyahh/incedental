@@ -1341,7 +1341,7 @@ def _installed_behavior(
         "import sys,types; "
         "mark=types.SimpleNamespace(parametrize=lambda *a,**k: (lambda fn: fn)); "
         "sys.modules['pytest']=types.SimpleNamespace(mark=mark,MonkeyPatch=object,"
-        "CaptureFixture=object,raises=None); "
+        "CaptureFixture=object,raises=None,fixture=lambda *a,**k: (lambda fn: fn)); "
     )
     result = subprocess.run(
         [str(harness.python), "-c", pytest_stub + script, str(root), str(fake_gh)],
