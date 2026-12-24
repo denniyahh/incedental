@@ -1,13 +1,25 @@
 """Property controls for publication authority invariants."""
 
+import shutil
+import sys
+from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
+import pytest
+from conftest import _GH_SCRIPT
 from hypothesis import given, settings
 from hypothesis import strategies as st
+from test_publication import _filing_db, _publish
 
 from incedental import publication as publication_module
-from incedental.authority import record_repository_policy, resolve_authority
+from incedental.authority import (
+    record_repository_policy,
+    resolve_authority,
+    revoke_task_grant,
+)
 from incedental.decisions import PolicyResult
 from incedental.intake_db import initialize_schema, open_intake_db, write_transaction
 from incedental.publication import DuplicateCandidate, fold_duplicate_coverage
@@ -257,3 +269,124 @@ def test_affected_coordinate_near_misses_never_match(version: str, affix: str) -
     assert publication_module._parse_affected_coordinates(f"version={version}") == expected
     assert publication_module._parse_affected_coordinates(f"version={affix}{version}") != expected
     assert publication_module._parse_affected_coordinates(f"version={version}{affix}") != expected
+
+
+SEALED_STATES = ("none", "prepared", "dispatching", "pending_reconciliation", "confirmed")
+
+
+def _create_rows(db: Path) -> tuple[list[object], list[object]]:
+    connection = open_intake_db(db)
+    try:
+        return (
+            connection.execute("SELECT * FROM publication_actions ORDER BY action_id").fetchall(),
+            connection.execute("SELECT * FROM publication_effects ORDER BY effect_id").fetchall(),
+        )
+    finally:
+        connection.close()
+
+
+@pytest.fixture(scope="module")
+def sealed_stores(tmp_path_factory: pytest.TempPathFactory) -> Mapping[str, Path]:
+    """Drive one real store into each create state while its grant is current."""
+    stores: dict[str, Path] = {}
+    faults = {
+        "prepared": "after_prepare",
+        "dispatching": "after_dispatch_claim",
+        "pending_reconciliation": "after_dispatch_claim",
+    }
+    for state in SEALED_STATES:
+        root = tmp_path_factory.mktemp(f"sealed-{state}")
+        fake_gh = root / "fake-gh"
+        fake_gh.mkdir()
+        gh = fake_gh / "gh"
+        gh.write_text(f"#!{sys.executable}\n{_GH_SCRIPT}", encoding="utf-8")
+        gh.chmod(0o700)
+        for name, initial in (
+            ("settings.json", "{}"),
+            ("remote.json", "[]"),
+            ("comments.json", "[]"),
+            ("pulls.json", "[]"),
+            ("calls.jsonl", ""),
+        ):
+            (fake_gh / name).write_text(initial, encoding="utf-8")
+        with pytest.MonkeyPatch.context() as patcher:
+            patcher.setenv("PATH", str(fake_gh))
+            patcher.setenv("INCEDENTAL_FAKE_GH", str(fake_gh))
+            for token in (
+                "GH_TOKEN",
+                "GITHUB_TOKEN",
+                "GH_ENTERPRISE_TOKEN",
+                "GITHUB_ENTERPRISE_TOKEN",
+            ):
+                patcher.delenv(token, raising=False)
+            db = _filing_db(root)
+            if state != "none":
+                _publish(db, fake_gh, fault=faults.get(state))
+            if state == "pending_reconciliation":
+                _publish(db, fake_gh)
+        actions, _effects = _create_rows(db)
+        connection = open_intake_db(db)
+        recorded = connection.execute("SELECT state FROM publication_actions").fetchall()
+        connection.close()
+        assert recorded == ([] if state == "none" else [(state,)])
+        assert len(actions) == len(recorded)
+        stores[state] = db
+    return stores
+
+
+@settings(max_examples=60, deadline=None)
+@given(
+    state=st.sampled_from(SEALED_STATES),
+    loss=st.sampled_from(("revoked", "expired", "not_current")),
+    seconds=st.integers(min_value=60, max_value=10**8),
+    entry=st.sampled_from(("ensure", "publish")),
+)
+def test_no_current_grant_means_no_github_contact(
+    sealed_stores: Mapping[str, Path], state: str, loss: str, seconds: int, entry: str
+) -> None:
+    """Without a current grant, sealed state is reported locally and never changes."""
+    with TemporaryDirectory() as directory:
+        private = Path(directory) / "private"
+        shutil.copytree(sealed_stores[state].parent, private)
+        db = private / sealed_stores[state].name
+        connection = open_intake_db(db)
+        with write_transaction(connection):
+            grant_id = str(connection.execute("SELECT grant_id FROM task_grants").fetchone()[0])
+            now, offset = datetime.now(UTC), timedelta(seconds=seconds)
+            window = {
+                "expired": (now - offset - timedelta(hours=1), now - offset),
+                "not_current": (now + offset, now + offset + timedelta(hours=1)),
+            }.get(loss)
+            if window is not None:
+                connection.execute(
+                    "UPDATE task_grants SET issued_at=?, expires_at=?",
+                    tuple(instant.isoformat() for instant in window),
+                )
+        connection.close()
+        if loss == "revoked":
+            revoke_task_grant(db, grant_id=grant_id, issuer="operator:test", reason_code="lost")
+        before = _create_rows(db)
+
+        with patch(
+            "incedental.github.subprocess.run", side_effect=AssertionError("contacted GitHub")
+        ) as remote:
+            if entry == "ensure":
+                result = publication_module.ensure_issue(db, issue_id="issue-1")
+            else:
+                result = publication_module.publish_novel_issue(
+                    db,
+                    issue_id="issue-1",
+                    initial_coverage=fold_duplicate_coverage(()),
+                    final_search=lambda _scope: fold_duplicate_coverage(()),
+                )
+
+        assert remote.call_count == 0
+        assert _create_rows(db) == before
+        assert result.remediation_authorized is False
+        assert result.reason_code == f"task_grant_{loss}"
+        if state == "confirmed":
+            assert (result.repository, result.number) == ("example-org/example-repo", 101)
+        else:
+            assert (result.number, result.url) == (None, None)
+        if state in {"dispatching", "pending_reconciliation"}:
+            assert result.next_action == "renew_task_grant_to_reconcile_no_repost"
