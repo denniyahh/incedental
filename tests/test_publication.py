@@ -1102,6 +1102,7 @@ def test_final_claim_transaction_rejects_local_drift(
         issue_id="issue-1",
         initial_coverage=publication.DuplicateCoverage(True, "novel"),
         final_search=mutate,
+        profile_patterns=(),
     )
     assert result.remediation_authorized is False
     assert _post_calls(fake_gh) == []

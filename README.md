@@ -280,13 +280,18 @@ print(finding)
 
 The verifier must be named in the current repository policy's `verification_sources`, and each
 result must be no older than that policy's `verification_freshness_seconds`. An unapproved verifier
-returns `verification_source_unapproved` before the callable runs.
+returns `verification_source_unapproved` before the callable runs. Both rules are checked again when
+the proof is selected and in the dispatch transaction. Outdated proof returns
+`verification_required`; running the same investigation again keeps the old record as history and
+verifies the material afresh.
 
-If validation fails, or the verifier reports `not_reproduced` (`verification_not_reproduced`), the
+If validation fails, the callable raises (`verification_callback_failed`), or the verifier reports
+`not_reproduced` (`verification_not_reproduced`), the
 material generation is durably `abandoned` and unchanged retries return
 the safe `investigation_abandoned` hold; they never restart automatically. After the operator adds
 materially changed explicit public evidence or coordinates, the new material generation may claim
-one fresh investigation through the same production preflight.
+one fresh investigation through the same production preflight. A claim whose preflight fails before
+the callable starts is released, so it can be retried.
 
 The retry uses the production inventory adapter again immediately before dispatch. Existing
 prepared/dispatching actions are loaded first; uncertain actions reconcile their original marker
@@ -297,7 +302,8 @@ proof or payload no longer matches current state, for example after a grant rene
 creates nothing: it moves the action to `publication_invalidations`, and returns its reason (such
 as `action_binding_changed`) with `retry_publication`. The next call validates from the start and
 may prepare a new action. A linked issue stays reusable under a renewed grant; each grant adds its
-own confirmed reuse record and the issue keeps a single effect.
+own confirmed reuse record and the issue keeps a single effect. A linked or created issue that is now
+closed returns `closed_issue_requires_policy` and never authorizes remediation.
 
 Proceed only when the result contains a verified issue number and URL, accepted attribution, and
 `"remediation_authorized": true`. Every invalid grant, queued/deferred route, verification hold,
@@ -310,7 +316,8 @@ if remediation is still intended. A dispatching or pending-reconciliation action
 recorded repository/operation marker and can never reopen POST. Prepared or new sends remain fully
 authority-gated. A grant that is revoked or expires while a call is running ends GitHub contact as
 soon as the send or reconciliation in progress returns; the stored effect is reported without a
-further read and without permission to remediate. `inspect_task_grant` reports a grant whose
+further read and without permission to remediate. Duplicate discovery also rechecks the grant before
+each read. `inspect_task_grant` reports a grant whose
 `issued_at` is still in the future as `not_current`.
 
 For novel work, the installed trusted producer passes its callable to
