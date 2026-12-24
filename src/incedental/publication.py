@@ -1039,23 +1039,14 @@ def ensure_issue(
         caller_actor=caller_actor,
         caller_reference=caller_reference,
     )
-    if authority.status != "authorized":
-        return _blocked(
-            issue_id,
-            authority.reason_code or "authority_required",
-            authority=authority,
-            repository=authority.repository,
-        )
-    if authority.repository is None:
-        return _blocked(issue_id, "destination_required", authority=authority)
-    connection = open_intake_db(db_path)
+    connection = open_intake_db(selected_db)
     try:
         create_action = connection.execute(
             """
-            SELECT 1 FROM publication_actions
+            SELECT repository, state FROM publication_actions
             WHERE issue_id=? AND action_kind='create'
               AND state IN ('prepared','dispatching','pending_reconciliation','confirmed')
-            LIMIT 1
+            ORDER BY prepared_at DESC LIMIT 1
             """,
             (issue_id,),
         ).fetchone()
@@ -1068,6 +1059,22 @@ def ensure_issue(
         ).fetchall()
     finally:
         connection.close()
+    if authority.status != "authorized":
+        if create_action is not None and str(create_action[1]) == "confirmed":
+            return _local_confirmed_result(selected_db, issue_id, authority)
+        if create_action is not None and str(create_action[1]) in {
+            "dispatching",
+            "pending_reconciliation",
+        }:
+            return _sealed_pending_result(issue_id, authority, str(create_action[0]))
+        return _blocked(
+            issue_id,
+            authority.reason_code or "authority_required",
+            authority=authority,
+            repository=authority.repository,
+        )
+    if authority.repository is None:
+        return _blocked(issue_id, "destination_required", authority=authority)
     if create_action is not None:
         return publish_novel_issue(
             selected_db,
@@ -1396,6 +1403,57 @@ def _result_pending(
     )
 
 
+def _sealed_pending_result(
+    issue_id: str, authority: AuthorityResult, repository: str
+) -> PublicationResult:
+    return PublicationResult(
+        issue_id,
+        "blocked",
+        repository=repository,
+        authority=authority,
+        outcome="pending_reconciliation",
+        remediation_authorized=False,
+        reason_code=authority.reason_code or "authority_required",
+        next_action="renew_task_grant_to_reconcile_no_repost",
+    )
+
+
+def _local_confirmed_result(
+    db_path: Path, issue_id: str, authority: AuthorityResult
+) -> PublicationResult:
+    connection = open_intake_db(db_path)
+    try:
+        row = connection.execute(
+            """
+            SELECT e.repository, e.issue_number, e.url, e.effect_kind
+            FROM publication_effects AS e
+            JOIN publication_actions AS a ON a.action_id=e.action_id
+            WHERE a.issue_id=? AND a.state='confirmed'
+            ORDER BY e.verified_at DESC LIMIT 1
+            """,
+            (issue_id,),
+        ).fetchone()
+    finally:
+        connection.close()
+    if row is None:
+        return _sealed_pending_result(
+            issue_id, authority, authority.repository or "unknown/unknown"
+        )
+    return PublicationResult(
+        issue_id,
+        "ready",
+        repository=str(row[0]),
+        number=int(row[1]),
+        url=str(row[2]),
+        attribution_status="not_checked",
+        authority=authority,
+        outcome=str(row[3]),
+        remediation_authorized=False,
+        reason_code=authority.reason_code or "authority_required",
+        next_action="renew_task_grant_for_remediation",
+    )
+
+
 def _adopt_created_issue(
     db_path: Path,
     *,
@@ -1653,7 +1711,15 @@ def publish_novel_issue(
     finally:
         connection.close()
     if action is not None and str(action[3]) == "confirmed":
+        if authority.status != "authorized":
+            return _local_confirmed_result(db_path, issue_id, authority)
         return _confirmed_result(db_path, issue_id, authority)
+    if (
+        action is not None
+        and str(action[3]) in {"dispatching", "pending_reconciliation"}
+        and authority.status != "authorized"
+    ):
+        return _sealed_pending_result(issue_id, authority, str(action[1]))
     if authority.status != "authorized" or authority.repository is None:
         return _result_pending(issue_id, authority, authority.reason_code or "authority_required")
     if action is not None and str(action[3]) in {"dispatching", "pending_reconciliation"}:
