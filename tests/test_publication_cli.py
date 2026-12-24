@@ -443,3 +443,26 @@ def test_skill_requires_verified_issue_before_editing() -> None:
     assert "Caller actor/reference text" in text
     assert "Phase 10" in text and "Phase 11" in text and "Phase 12" in text
     assert "must not issue or revoke" in text
+
+
+def test_ensure_issue_novel_uses_production_preflight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    authority, publication = _modules()
+    db = _private_db(tmp_path)
+    _seed_issue(db, link=False)
+    _record_policy(authority, db)
+    grant = _grant(authority, db)
+    adapter_calls: list[tuple[str, tuple[str, ...]]] = []
+
+    def complete_inventory(repository: str, *, terms: tuple[str, ...]) -> object:
+        adapter_calls.append((repository, terms))
+        return publication.DuplicateCoverage(True, "novel")
+
+    monkeypatch.setattr(publication, "discover_duplicate_candidates", complete_inventory)
+    result = _run_ensure(grant.grant_id, capsys, db)
+
+    assert result["reason_code"] == "verification_required"
+    assert result["remediation_authorized"] is False
+    assert result["next_action"] == "run_trusted_verification"
+    assert adapter_calls and adapter_calls[0][0] == REPOSITORY
