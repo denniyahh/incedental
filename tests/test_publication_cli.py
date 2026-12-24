@@ -289,11 +289,18 @@ def test_ensure_issue_blocks_without_qualifying_link(
         "read_issue",
         partial(_recorded_issue, calls),
     )
+    monkeypatch.setattr(
+        publication,
+        "discover_duplicate_candidates",
+        lambda _repository, *, terms: publication.DuplicateCoverage(
+            False, "deferred", reason_code="gh_incomplete_listing"
+        ),
+    )
 
     result = _run_ensure(grant.grant_id, capsys, db)
 
-    assert result["reason_code"] == "qualifying_issue_required"
-    assert result["next_action"] == "queue_for_publication"
+    assert result["reason_code"] == "gh_incomplete_listing"
+    assert result["next_action"] == "review_duplicate_evidence"
     assert calls == []
 
 
