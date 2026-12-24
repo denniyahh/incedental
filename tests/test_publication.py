@@ -719,6 +719,28 @@ def test_public_report_requires_verified_content_and_applicable_rules(
     write_profile: Callable[[object], Path],
 ) -> None:
     db = _filing_db(tmp_path)
+    connection = open_intake_db(db)
+    with write_transaction(connection):
+        connection.execute(
+            """
+            INSERT INTO investigation_claims (
+                claim_id, issue_id, material_generation, preflight_reference,
+                owner_token, status, claimed_at, completed_at
+            ) VALUES ('older-claim','issue-1','older-generation','{}',
+                      'older-owner','completed','2000-01-01','2000-01-02')
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO verification_records (
+                verification_id, claim_id, observation_id, dependency_version,
+                dependency_revision, verifier, run_reference, expected, actual, verified_at
+            ) VALUES ('older-verification','older-claim','obs-1','1.0.0',NULL,
+                      'older-verifier','run:older','unrelated expected',
+                      'unrelated actual','2000-01-01')
+            """
+        )
+    connection.close()
     report = publication.render_publication_report(db, issue_id="issue-1")
     assert report.title == "Benign artifact resolution failure"
     assert "Private" not in report.body
