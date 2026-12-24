@@ -285,6 +285,13 @@ Proceed only when the result contains a verified issue number and URL, accepted 
 `"remediation_authorized": true`. Every invalid grant, queued/deferred route, verification hold,
 or pending reconciliation means no immediate-fix authority.
 
+Sealed state remains visible without current authority and never causes a remote read. A confirmed
+effect returns its stored issue identity with `remediation_authorized: false`; renew authority only
+if remediation is still intended. A dispatching or pending-reconciliation action returns
+`renew_task_grant_to_reconcile_no_repost`: renewing the scoped grant permits reconciliation of the
+recorded repository/operation marker and can never reopen POST. Prepared or new sends remain fully
+authority-gated.
+
 For novel work, the installed trusted producer passes its callable to
 `investigate_novel_issue`; it never supplies a precomputed assertion. Only the committed winner
 invokes the benign reproduction and control. Publication then uses selected public rows, refreshes
