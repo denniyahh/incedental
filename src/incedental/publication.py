@@ -29,7 +29,7 @@ from incedental.github import (
     read_pull_request,
     reconcile_create,
 )
-from incedental.intake_db import open_intake_db, write_transaction
+from incedental.intake_db import default_db_path, open_intake_db, write_transaction
 from incedental.intake_match import normalize_coordinate
 from incedental.pii import ScanError, scan_strings
 from incedental.template import TemplateReadError, render_template, template_output
@@ -306,6 +306,54 @@ def discover_duplicate_candidates(repo: str, *, terms: Sequence[str]) -> Duplica
     except GitHubError as error:
         return DuplicateCoverage(False, "deferred", reason_code=error.reason)
     return fold_duplicate_coverage(candidates)
+
+
+def _production_duplicate_preflight(
+    db_path: Path, issue_id: str, repository: str
+) -> tuple[DuplicateCoverage, CurrentPublication, InvestigationScope]:
+    """Load current local policy and complete typed remote inventory from stable identifiers."""
+    connection = open_intake_db(db_path)
+    try:
+        row = connection.execute(
+            """
+            SELECT target_name, diagnostic_component, diagnostic_code
+            FROM issues WHERE issue_id=?
+            """,
+            (issue_id,),
+        ).fetchone()
+        if row is None:
+            raise PublicationError("issue_not_found")
+        scope, policies = _load_investigation_scope(connection, issue_id)
+    finally:
+        connection.close()
+    terms = tuple(
+        dict.fromkeys(
+            token
+            for value in row
+            if value is not None
+            for token in re.findall(r"[a-z0-9]+", str(value).casefold())
+            if len(token) >= 2
+        )
+    )
+    if not terms:
+        raise PublicationError("duplicate_identifier_required")
+    coverage = discover_duplicate_candidates(repository, terms=terms)
+    disposition = fold_current_publication(
+        coverage, coordinates=scope.coordinates, policies=policies
+    )
+    return coverage, disposition, scope
+
+
+def _current_final_search(
+    db_path: Path, issue_id: str, repository: str
+) -> Callable[[InvestigationScope], DuplicateCoverage]:
+    def refresh(_scope: InvestigationScope) -> DuplicateCoverage:
+        coverage, _disposition, _current = _production_duplicate_preflight(
+            db_path, issue_id, repository
+        )
+        return coverage
+
+    return refresh
 
 
 def _coordinate_key(coordinate: PublicationCoordinate) -> tuple[str, str]:
@@ -892,6 +940,7 @@ def ensure_issue(
     caller_reference: str | None = None,
 ) -> PublicationResult:
     """Return a verified qualifying link only while explicit authority is current."""
+    selected_db = default_db_path() if db_path is None else db_path
     authority = resolve_authority(
         db_path,
         issue_id=issue_id,
@@ -910,6 +959,15 @@ def ensure_issue(
         return _blocked(issue_id, "destination_required", authority=authority)
     connection = open_intake_db(db_path)
     try:
+        create_action = connection.execute(
+            """
+            SELECT 1 FROM publication_actions
+            WHERE issue_id=? AND action_kind='create'
+              AND state IN ('prepared','dispatching','pending_reconciliation','confirmed')
+            LIMIT 1
+            """,
+            (issue_id,),
+        ).fetchone()
         links = connection.execute(
             """
             SELECT repository, issue_number FROM issue_links
@@ -919,14 +977,54 @@ def ensure_issue(
         ).fetchall()
     finally:
         connection.close()
+    if create_action is not None:
+        return publish_novel_issue(
+            selected_db,
+            issue_id=issue_id,
+            initial_coverage=DuplicateCoverage(True, "novel"),
+            final_search=_current_final_search(selected_db, issue_id, authority.repository),
+            caller_actor=caller_actor,
+            caller_reference=caller_reference,
+        )
     matching = [row for row in links if str(row[0]) == authority.repository]
     if len(matching) != 1 or len(links) != 1:
+        try:
+            coverage, disposition, _scope = _production_duplicate_preflight(
+                selected_db, issue_id, authority.repository
+            )
+        except PublicationError as error:
+            return _blocked(
+                issue_id,
+                error.code,
+                authority=authority,
+                repository=authority.repository,
+                next_action="review_publication_preflight",
+            )
+        if disposition.disposition == "novel":
+            selection = select_publication_evidence(selected_db, issue_id=issue_id)
+            if selection.status != "ready":
+                return _blocked(
+                    issue_id,
+                    "verification_required",
+                    authority=authority,
+                    repository=authority.repository,
+                    next_action="run_trusted_verification",
+                )
+            return publish_novel_issue(
+                selected_db,
+                issue_id=issue_id,
+                initial_coverage=coverage,
+                final_search=_current_final_search(selected_db, issue_id, authority.repository),
+                caller_actor=caller_actor,
+                caller_reference=caller_reference,
+            )
         return _blocked(
             issue_id,
-            "qualifying_issue_required",
+            disposition.reason_code,
             authority=authority,
             repository=authority.repository,
-            next_action="queue_for_publication",
+            number=disposition.qualifying_issue,
+            next_action="review_duplicate_evidence",
         )
     number = int(matching[0][1])
     try:
@@ -1216,17 +1314,50 @@ def _confirmed_result(
     if row is None:
         return _result_pending(issue_id, authority, "pending_reconciliation")
     refreshed = resolve_authority(db_path, issue_id=issue_id, immediate_remediation=True)
+    attribution_status = "not_checked"
+    attribution_reason = refreshed.reason_code
+    if refreshed.repository is not None:
+        try:
+            linked = read_issue(refreshed.repository, int(row[0]))
+            attribution_status = _attribution_status(linked, refreshed)
+        except GitHubError:
+            attribution_reason = "remote_issue_unavailable"
+        else:
+            if attribution_status not in {"verified", "exempt"}:
+                attribution_reason = "required_attribution_missing"
+    authorized = refreshed.status == "authorized" and attribution_status in {
+        "verified",
+        "exempt",
+    }
     return PublicationResult(
         issue_id,
         "ready",
         repository=authority.repository,
         number=int(row[0]),
         url=str(row[1]),
+        attribution_status=attribution_status,
         authority=refreshed,
         outcome=str(row[2]),
-        remediation_authorized=refreshed.status == "authorized",
-        reason_code=None if refreshed.status == "authorized" else refreshed.reason_code,
-        next_action="begin_remediation" if refreshed.status == "authorized" else "review_authority",
+        remediation_authorized=authorized,
+        reason_code=None if authorized else attribution_reason,
+        next_action="begin_remediation" if authorized else "review_authority",
+    )
+
+
+def _authority_dispatch_identity(authority: AuthorityResult) -> tuple[object, ...]:
+    return (
+        authority.repository,
+        authority.policy_revision,
+        authority.policy_valid_from,
+        authority.policy_valid_until,
+        authority.grant_id,
+        authority.issuer,
+        authority.action,
+        authority.expires_at,
+        authority.revocation_generation,
+        authority.template_digest,
+        tuple(sorted((authority.template_fields or {}).items())),
+        tuple(sorted((authority.attribution_fields or {}).items())),
     )
 
 
@@ -1458,6 +1589,8 @@ def publish_novel_issue(
     refreshed = resolve_authority(db_path, issue_id=issue_id, immediate_remediation=True)
     if refreshed.status != "authorized":
         return _result_pending(issue_id, refreshed, refreshed.reason_code or "authority_required")
+    if _authority_dispatch_identity(refreshed) != _authority_dispatch_identity(authority):
+        return _result_pending(issue_id, refreshed, "pending_reconciliation")
     try:
         created = create_issue(post, str(action[1]), str(action[2]))
     except GitHubError:

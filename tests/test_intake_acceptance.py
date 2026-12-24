@@ -1401,10 +1401,11 @@ def test_installed_immediate_issue_publication_acceptance(
         harness,
         root,
         fake_gh,
-        "from pathlib import Path; from test_publication import _filing_db,_publish,_post_calls; "
+        "from pathlib import Path; from test_publication import _filing_db,_post_calls; "
+        "from incedental.cli import main; "
         "import incedental.publication as p,sys; case=Path(sys.argv[1])/'immediate'; "
         "case.mkdir(exist_ok=True); db=_filing_db(case); "
-        "r=_publish(db,Path(sys.argv[2])); assert r.outcome=='created'; "
+        "assert main(['ensure-issue','issue-1','--db',str(db)])==0; "
         "assert len(_post_calls(Path(sys.argv[2])))==1; print(p.__file__)",
         marker="phase09-publication-origin",
     )
@@ -1499,14 +1500,13 @@ def test_installed_interruption_retry_posts_once(
         root,
         fake_gh,
         "from pathlib import Path; from test_publication import "
-        "_filing_db,_publish,_post_calls,_settings; import sys; "
+        "_filing_db,_post_calls,_settings; from incedental.cli import main; import sys; "
         "root=Path(sys.argv[1]); gh=Path(sys.argv[2]); case=root/'recovery'; "
         "case.mkdir(exist_ok=True); db=_filing_db(case); "
-        "_settings(gh,reply='lost'); first=_publish(db,gh); "
-        "assert first.reason_code=='pending_reconciliation'; _settings(gh); "
-        "second=_publish(db,gh); assert second.outcome=='reconciled'; "
+        "_settings(gh,reply='lost'); assert main(['ensure-issue','issue-1','--db',str(db)])!=0; "
+        "_settings(gh); assert main(['ensure-issue','issue-1','--db',str(db)])==0; "
         "assert len(_post_calls(gh))==1; print('recovery-first')",
         marker="phase09-recovery-contract",
     )
     assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
-    assert result.stdout == b"recovery-first\n"
+    assert result.stdout.endswith(b"recovery-first\n")
