@@ -36,6 +36,8 @@ from incedental.intake_match import normalize_coordinate
 from incedental.pii import ScanError, scan_strings
 from incedental.template import TemplateReadError, render_template, template_output
 
+_OPERATION_MARKER = "<!-- incedental-op:"
+
 
 class PublicationError(Exception):
     """A publication request failed with a fixed safe reason."""
@@ -445,6 +447,14 @@ def _load_investigation_scope(
     }
     material = {
         "issue_id": issue_id,
+        "destinations": [
+            [str(repository), None if revision is None else str(revision)]
+            for repository, revision in connection.execute(
+                "SELECT repository, policy_revision FROM issue_destinations "
+                "WHERE issue_id=? ORDER BY repository",
+                (issue_id,),
+            )
+        ],
         "target_name": str(issue[0]),
         "coordinates": [list(_coordinate_key(coordinate)) for coordinate in ordered_coordinates],
         "policies": {
@@ -705,28 +715,27 @@ def record_publication_verification(
     owner_token: str,
     generation: str,
     results: Sequence[ReproductionResult],
-    verifier: TrustedVerifier | None = None,
+    verifier: TrustedVerifier,
 ) -> None:
     """Conditionally complete only the matching owner and frozen material generation."""
-    if verifier is not None:
-        precheck = open_intake_db(db_path)
-        try:
-            issue_row = precheck.execute(
-                "SELECT issue_id FROM investigation_claims WHERE claim_id=?",
-                (claim_id,),
-            ).fetchone()
-        finally:
-            precheck.close()
-        if issue_row is None:
-            raise PublicationError("investigation_stale")
-        try:
-            _authority, refreshed_scope, _coverage = _trusted_investigation_preflight(
-                db_path, str(issue_row[0])
-            )
-        except PublicationError as error:
-            raise PublicationError("investigation_preflight_changed") from error
-        if refreshed_scope.generation != generation:
-            raise PublicationError("investigation_generation_changed")
+    precheck = open_intake_db(db_path)
+    try:
+        issue_row = precheck.execute(
+            "SELECT issue_id FROM investigation_claims WHERE claim_id=?",
+            (claim_id,),
+        ).fetchone()
+    finally:
+        precheck.close()
+    if issue_row is None:
+        raise PublicationError("investigation_stale")
+    try:
+        _authority, refreshed_scope, _coverage = _trusted_investigation_preflight(
+            db_path, str(issue_row[0])
+        )
+    except PublicationError as error:
+        raise PublicationError("investigation_preflight_changed") from error
+    if refreshed_scope.generation != generation:
+        raise PublicationError("investigation_generation_changed")
     connection = open_intake_db(db_path)
     try:
         with write_transaction(connection):
@@ -745,7 +754,7 @@ def record_publication_verification(
             if scope.generation != generation:
                 raise PublicationError("investigation_generation_changed")
             preflight = json.loads(str(claim[2]))
-            if verifier is not None and verifier.name != preflight.get("verifier"):
+            if verifier.name != preflight.get("verifier"):
                 raise PublicationError("investigation_verifier_changed")
             by_coordinate = {result.coordinate: result for result in results}
             if set(by_coordinate) != set(scope.coordinates):
@@ -1307,6 +1316,16 @@ def ensure_issue(
             url=issue.url,
             attribution_status=status,
         )
+    if _authority_dispatch_identity(refreshed) != _authority_dispatch_identity(authority):
+        # The attribution above was judged by rules that changed during the read.
+        return _blocked(
+            issue_id,
+            "authority_changed",
+            authority=refreshed,
+            repository=issue.repo,
+            number=issue.number,
+            url=issue.url,
+        )
     _record_reuse(
         db_path,
         issue=issue,
@@ -1453,6 +1472,8 @@ def render_publication_report(db_path: Path, *, issue_id: str) -> PublicReport:
         raise PublicationError(selection.reason_code)
     if selection.claim_id is None or selection.generation is None:
         raise PublicationError("verification_required")
+    if any(_OPERATION_MARKER in text for text in selection.content):
+        raise PublicationError("operation_marker_forbidden")
     parsed = [_parse_public_report(text) for text in selection.content]
     _validate_public_report_facts(db_path, issue_id, selection.claim_id, selection.content, parsed)
     titles = {title for title, _fields in parsed}
@@ -1474,6 +1495,9 @@ def render_publication_report(db_path: Path, *, issue_id: str) -> PublicReport:
             raise PublicationError("required_attribution_missing")
     title = next(iter(titles))
     if authority.template_required:
+        if any(fields != parsed[0][1] for _title, fields in parsed):
+            # One form cannot state several coordinates' facts; never drop any of them.
+            raise PublicationError("template_coordinates_unsupported")
         if authority.template_profile is None or authority.template_digest is None:
             raise PublicationError("template_validation_required")
         try:
@@ -1870,6 +1894,11 @@ def _dispatch_snapshot_valid(
         return False
     if [str(policy[5]), str(policy[6])] != material.get("policy_validity"):
         return False
+    valid_from, valid_until = (
+        datetime.fromisoformat(str(value).replace("Z", "+00:00")) for value in policy[5:7]
+    )
+    if not valid_from <= now < valid_until:
+        return False
     if (
         policy[3] != material.get("attribution_section")
         or json.loads(str(policy[4])) != material.get("attribution_fields")
@@ -2172,7 +2201,12 @@ def publish_novel_issue(
     if _authority_dispatch_identity(refreshed) != _authority_dispatch_identity(authority):
         return _result_pending(issue_id, refreshed, "pending_reconciliation")
     try:
-        created = create_issue(post, str(action[1]), str(action[2]))
+        created = create_issue(
+            post,
+            str(action[1]),
+            str(action[2]),
+            hold=lambda: _lost_authority(db_path, issue_id),
+        )
     except GitHubError:
         connection = open_intake_db(db_path)
         try:
@@ -2187,6 +2221,9 @@ def publish_novel_issue(
                 )
         finally:
             connection.close()
+        current = resolve_authority(db_path, issue_id=issue_id, immediate_remediation=True)
+        if current.status != "authorized":
+            return _sealed_pending_result(issue_id, current, str(action[1]))
         return _result_pending(issue_id, refreshed, "pending_reconciliation")
     _adopt_created_issue(
         db_path,

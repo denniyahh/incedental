@@ -387,6 +387,15 @@ def _run_record_policy(*, input_path: str | None, db_path: Path | None, output_f
             isinstance(key, str) and isinstance(value, str) for key, value in fields.items()
         ):
             raise AuthorityError("invalid_policy_document", field="attribution.fields")
+        for name in ("authorized_labels", "verification_sources"):
+            entries = document.get(name, [])
+            if not isinstance(entries, list) or not all(isinstance(item, str) for item in entries):
+                raise AuthorityError("invalid_policy_document", field=name)
+        template_map = document.get("template_fields", {})
+        if not isinstance(template_map, dict) or not all(
+            isinstance(value, str) for value in template_map.values()
+        ):
+            raise AuthorityError("invalid_policy_document", field="template_fields")
         result = record_repository_policy(
             db_path,
             issue_id=cast(str, document["issue_id"]),

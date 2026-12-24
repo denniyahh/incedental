@@ -2,6 +2,7 @@
 
 import dataclasses
 import json
+import subprocess
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -379,8 +380,10 @@ def test_grant_lost_during_create_stops_remote_reads(
     db = _filing_db(tmp_path)
     seen: list[int] = []
 
-    def create_then_revoke(post: github.Post, repo: str, operation_id: str) -> github.Issue:
-        created = github.create_issue(post, repo, operation_id)
+    def create_then_revoke(
+        post: github.Post, repo: str, operation_id: str, *, hold: Callable[[], str | None]
+    ) -> github.Issue:
+        created = github.create_issue(post, repo, operation_id, hold=hold)
         _revoke(db)
         seen.append(len(_calls(fake_gh)))
         return created
@@ -772,3 +775,250 @@ def test_unreadable_profile_is_a_runtime_error_with_its_own_next_action(
     assert document["reason_code"] == "profile_unavailable"
     assert document["next_action"] == "provide_profile_config"
     assert _post_calls(fake_gh) == []
+
+
+@pytest.mark.parametrize("target", ["Steps: Run", "Title: Benign"])
+def test_public_text_with_an_operation_marker_is_never_sent(
+    tmp_path: Path, fake_gh: Path, target: str
+) -> None:
+    db = _publication_db(tmp_path)
+    marked = STRUCTURED_PUBLIC.replace(target, f"{target} <!-- incedental-op:deadbeef -->")
+    assert marked != STRUCTURED_PUBLIC
+    _execute(db, "UPDATE publishable_texts SET text=?", (marked,))
+    verified = publication.investigate_novel_issue(
+        db, issue_id="issue-1", verifier=_trusted_verifier(), reproduce=_reproduction
+    )
+    assert verified.status == "verified"
+
+    held = _publish(db, fake_gh)
+
+    assert held.reason_code == "operation_marker_forbidden"
+    assert _post_calls(fake_gh) == []
+    assert _rows(db, "SELECT 1 FROM publication_actions") == []
+
+
+def _record_revision(db: Path, revision: str, **changes: object) -> None:
+    rules: dict[str, object] = {
+        "ownership": "personal",
+        "filing_permitted": True,
+        "commenting_permitted": False,
+        "remediation_permitted": True,
+        "rule_source": "https://example.invalid/contributing",
+        "template_required": False,
+        "attribution_section": "Attribution:",
+        "attribution_fields": {"Introduced by": "example-author"},
+        "no_template_rule": True,
+    }
+    rules.update(changes)
+    authority.record_repository_policy(
+        db,
+        issue_id="issue-1",
+        repository=REPOSITORY,
+        destination=REPOSITORY,
+        rule_revision=revision,
+        **rules,  # type: ignore[arg-type]
+    )
+
+
+def test_policy_changed_while_the_linked_issue_is_read_blocks_reuse(
+    tmp_path: Path, fake_gh: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = _publication_db(tmp_path)
+    _link(db, fake_gh)
+
+    def read_then_revise(repo: str, number: int) -> github.Issue:
+        issue = github.read_issue(repo, number)
+        _record_revision(
+            db,
+            "policy-stricter",
+            attribution_fields={"Introduced by": "example-author", "Commit": "abc123"},
+        )
+        return issue
+
+    monkeypatch.setattr(publication, "read_issue", read_then_revise)
+
+    result = publication.ensure_issue(db, issue_id="issue-1")
+
+    assert result.remediation_authorized is False
+    assert result.reason_code == "authority_changed"
+    assert _rows(db, "SELECT 1 FROM publication_actions") == []
+
+
+@pytest.mark.usefixtures("fake_gh")
+def test_new_policy_revision_permits_a_fresh_investigation(tmp_path: Path) -> None:
+    db = _unverified_db(tmp_path)
+    _record_revision(db, "policy-short", verification_freshness_seconds=60)
+    stale = publication.investigate_novel_issue(
+        db, issue_id="issue-1", verifier=_trusted_verifier(), reproduce=_aged(1800)
+    )
+    assert stale.reason_code == "verification_stale"
+    unchanged = publication.investigate_novel_issue(
+        db, issue_id="issue-1", verifier=_trusted_verifier(), reproduce=_aged(1800)
+    )
+    assert unchanged.reason_code == "investigation_abandoned"
+
+    _record_revision(db, "policy-longer", verification_freshness_seconds=86400)
+
+    renewed = publication.investigate_novel_issue(
+        db, issue_id="issue-1", verifier=_trusted_verifier(), reproduce=_aged(1800)
+    )
+    assert renewed.status == "verified"
+
+
+def test_grant_lost_while_posting_skips_the_receipt_read(
+    tmp_path: Path, fake_gh: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = _filing_db(tmp_path)
+    real_run = subprocess.run
+
+    def run(*arguments: object, **keywords: object) -> object:
+        completed = real_run(*arguments, **keywords)  # type: ignore[call-overload]
+        if _calls(fake_gh)[-1][0][:2] == ["issue", "create"]:
+            _revoke(db)
+        return completed
+
+    monkeypatch.setattr("incedental.github.subprocess.run", run)
+
+    held = _publish(db, fake_gh)
+
+    assert _calls(fake_gh)[-1][0][:2] == ["issue", "create"]
+    assert held.outcome == "pending_reconciliation"
+    assert held.reason_code == "task_grant_revoked"
+    assert held.next_action == "renew_task_grant_to_reconcile_no_repost"
+    monkeypatch.setattr("incedental.github.subprocess.run", real_run)
+    _renew_after_loss(db)
+    recovered = publication.ensure_issue(db, issue_id="issue-1")
+    assert (recovered.outcome, recovered.number) == ("reconciled", 101)
+    assert len(_post_calls(fake_gh)) == 1
+
+
+def _renew_after_loss(db: Path) -> None:
+    now = datetime.now(UTC)
+    authority.register_task_grant(
+        db,
+        issue_id="issue-1",
+        repository=REPOSITORY,
+        action="immediate_remediation",
+        issuer="operator:pytest",
+        task_ref="after-loss",
+        issued_at=(now - timedelta(minutes=1)).isoformat(),
+        expires_at=(now + timedelta(hours=1)).isoformat(),
+    )
+
+
+def test_policy_that_expires_before_dispatch_leaves_the_action_unsent(
+    tmp_path: Path, fake_gh: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = _filing_db(tmp_path)
+    _execute(
+        db,
+        "UPDATE repository_policy_constraints SET valid_until=?",
+        ((datetime.now(UTC) + timedelta(hours=1)).isoformat(),),
+    )
+    monkeypatch.setattr(publication, "_lost_authority", lambda _db, _issue_id: None)
+    clock = datetime.now(UTC)
+
+    class Later(datetime):
+        @classmethod
+        def now(cls, tz: object = None) -> datetime:  # type: ignore[override]
+            return clock
+
+    def expire(_scope: publication.InvestigationScope) -> publication.DuplicateCoverage:
+        nonlocal clock
+        until = str(_rows(db, "SELECT valid_until FROM repository_policy_constraints")[0][0])
+        clock = datetime.fromisoformat(until.replace("Z", "+00:00")) + timedelta(seconds=1)
+        _execute(
+            db,
+            "UPDATE task_grants SET expires_at=?",
+            ((clock + timedelta(hours=1)).isoformat(),),
+        )
+        _execute(db, "UPDATE verification_records SET verified_at=?", (clock.isoformat(),))
+        return publication.fold_duplicate_coverage(())
+
+    monkeypatch.setattr(publication, "datetime", Later)
+    held = publication.publish_novel_issue(
+        db,
+        issue_id="issue-1",
+        initial_coverage=publication.fold_duplicate_coverage(()),
+        final_search=expire,
+        profile_patterns=(),
+    )
+
+    assert held.remediation_authorized is False
+    assert _post_calls(fake_gh) == []
+    assert _rows(db, "SELECT state FROM publication_actions") == [("prepared",)]
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("template_fields", "x"), ("authorized_labels", 5), ("verification_sources", [1])],
+)
+def test_malformed_policy_collections_are_validation_errors(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], field: str, value: object
+) -> None:
+    document = {
+        "schema_version": 1,
+        "issue_id": "issue-1",
+        "repository": REPOSITORY,
+        "ownership": "personal",
+        "permissions": {"filing": True, "commenting": False, "remediation": True},
+        "destination": REPOSITORY,
+        "rule_source": "https://example.invalid/contributing",
+        "rule_revision": "policy-r1",
+        "template_required": False,
+        "attribution": {"section": None, "fields": {}, "exempt": True},
+        "no_template_rule": True,
+        field: value,
+    }
+    source = tmp_path / "policy.json"
+    source.write_text(json.dumps(document), encoding="utf-8")
+
+    code = main(["record-policy", "--input", str(source), "--db", str(_publication_db(tmp_path))])
+
+    output = capsys.readouterr()
+    assert code == ExitCode.VALIDATION
+    assert json.loads(output.err) == {"code": "invalid_policy_document", "field": field}
+
+
+@pytest.mark.usefixtures("fake_gh")
+def test_template_never_drops_an_affected_coordinate(tmp_path: Path) -> None:
+    db = _publication_db(tmp_path, public_rows=2)
+    _execute(db, "UPDATE observations SET dependency_version='2.0.0' WHERE observation_id='obs-2'")
+    for observation, version in (("obs-1", "1.0.0"), ("obs-2", "2.0.0")):
+        _execute(
+            db,
+            "UPDATE publishable_texts SET text=? WHERE observation_id=?",
+            (STRUCTURED_PUBLIC.replace("version=1.0.0", f"version={version}"), observation),
+        )
+    _record_revision(
+        db,
+        "policy-template",
+        template_required=True,
+        no_template_rule=False,
+        template_profile=str(tmp_path / "profile.json"),
+        template_digest="a" * 64,
+        template_fields={"steps": "Steps"},
+    )
+
+    def both(
+        scope: publication.InvestigationScope,
+    ) -> tuple[publication.ReproductionResult, ...]:
+        base = _reproduction(scope)[0]
+        return tuple(
+            dataclasses.replace(
+                base,
+                coordinate=coordinate,
+                observation_ids=tuple(source.observation_id for source in sources),
+                text_digests=tuple(source.text_digest for source in sources),
+            )
+            for coordinate in scope.coordinates
+            for sources in (scope.sources_by_coordinate[coordinate],)
+        )
+
+    verified = publication.investigate_novel_issue(
+        db, issue_id="issue-1", verifier=_trusted_verifier(), reproduce=both
+    )
+    assert verified.status == "verified"
+
+    with pytest.raises(publication.PublicationError, match="template_coordinates_unsupported"):
+        publication.render_publication_report(db, issue_id="issue-1")

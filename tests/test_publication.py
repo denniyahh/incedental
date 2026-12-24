@@ -499,6 +499,7 @@ def test_stale_investigation_cannot_complete(tmp_path: Path, fake_gh: Path) -> N
             owner_token=f"{claimed.owner_token}-wrong",
             generation=claimed.generation,
             results=(),
+            verifier=verifier,
         )
     _seed(fake_gh, [_issue(99)])
     with pytest.raises(publication.PublicationError, match="investigation_preflight_changed"):
