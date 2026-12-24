@@ -1064,3 +1064,111 @@ def test_grant_lost_during_reproduction_allows_a_retry_after_renewal(tmp_path: P
         db, issue_id="issue-1", verifier=_trusted_verifier(), reproduce=_reproduction
     )
     assert retried.status == "verified"
+
+
+@pytest.mark.parametrize("versions", [("1.0.0", "2.0.0"), ("2.0.0", "1.0.0")])
+def test_several_versions_publish_whatever_order_their_observations_have(
+    tmp_path: Path, fake_gh: Path, versions: tuple[str, str]
+) -> None:
+    db = _publication_db(tmp_path, public_rows=2)
+    for observation, version in zip(("obs-1", "obs-2"), versions, strict=True):
+        _execute(
+            db,
+            "UPDATE observations SET dependency_version=? WHERE observation_id=?",
+            (version, observation),
+        )
+        _execute(
+            db,
+            "UPDATE publishable_texts SET text=? WHERE observation_id=?",
+            (STRUCTURED_PUBLIC.replace("version=1.0.0", f"version={version}"), observation),
+        )
+
+    def both(
+        scope: publication.InvestigationScope,
+    ) -> tuple[publication.ReproductionResult, ...]:
+        base = _reproduction(scope)[0]
+        return tuple(
+            dataclasses.replace(
+                base,
+                coordinate=coordinate,
+                observation_ids=tuple(source.observation_id for source in sources),
+                text_digests=tuple(source.text_digest for source in sources),
+            )
+            for coordinate in scope.coordinates
+            for sources in (scope.sources_by_coordinate[coordinate],)
+        )
+
+    verified = publication.investigate_novel_issue(
+        db, issue_id="issue-1", verifier=_trusted_verifier(), reproduce=both
+    )
+    assert verified.status == "verified"
+
+    created = _publish(db, fake_gh)
+
+    assert created.outcome == "created"
+    assert len(_post_calls(fake_gh)) == 1
+
+
+def test_late_duplicate_is_returned_and_recorded(tmp_path: Path, fake_gh: Path) -> None:
+    db = _filing_db(tmp_path)
+    late = publication.DuplicateCandidate(
+        "issue", 77, "open", "match", f"https://github.com/{REPOSITORY}/issues/77"
+    )
+
+    held = _publish(db, fake_gh, final=publication.fold_duplicate_coverage((late,)))
+
+    assert (held.reason_code, held.next_action) == (
+        "final_duplicate_found",
+        "review_duplicate_evidence",
+    )
+    assert (held.number, held.url) == (77, late.url)
+    assert _post_calls(fake_gh) == []
+    assert _rows(db, "SELECT 1 FROM publication_actions") == []
+    [(reason, evidence)] = _rows(
+        db, "SELECT reason_code, match_evidence_json FROM publication_invalidations"
+    )
+    assert reason == "final_duplicate_found"
+    assert json.loads(str(evidence))["final_candidates"] == [dataclasses.asdict(late)]
+
+
+def test_incomplete_final_search_keeps_the_action_prepared(tmp_path: Path, fake_gh: Path) -> None:
+    db = _filing_db(tmp_path)
+    incomplete = publication.DuplicateCoverage(False, "deferred", reason_code="gh_failed")
+
+    held = _publish(db, fake_gh, final=incomplete)
+
+    assert held.reason_code == "gh_failed"
+    assert _rows(db, "SELECT state FROM publication_actions") == [("prepared",)]
+    assert _post_calls(fake_gh) == []
+    assert _publish(db, fake_gh).outcome == "created"
+
+
+@pytest.mark.parametrize(
+    ("expires", "starts", "overlaps"),
+    [(".500000", "", True), ("", ".500000", False), ("", "", False)],
+)
+def test_grant_overlap_compares_instants(
+    tmp_path: Path, expires: str, starts: str, overlaps: bool
+) -> None:
+    db = _publication_db(tmp_path)
+    _revoke(db)
+    day = (datetime.now(UTC) + timedelta(days=2)).date().isoformat()
+
+    def register(reference: str, issued_at: str, expires_at: str) -> None:
+        authority.register_task_grant(
+            db,
+            issue_id="issue-1",
+            repository=REPOSITORY,
+            action="immediate_remediation",
+            issuer="operator:pytest",
+            task_ref=reference,
+            issued_at=issued_at,
+            expires_at=expires_at,
+        )
+
+    register("first", f"{day}T00:00:00Z", f"{day}T01:00:00{expires}Z")
+    if overlaps:
+        with pytest.raises(authority.AuthorityError, match="overlapping_task_grant"):
+            register("second", f"{day}T01:00:00{starts}Z", f"{day}T02:00:00Z")
+    else:
+        register("second", f"{day}T01:00:00{starts}Z", f"{day}T02:00:00Z")

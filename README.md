@@ -296,7 +296,8 @@ or after the callable runs, is released without recording proof, so it can be re
 
 The retry uses the production inventory adapter again immediately before dispatch. Existing
 prepared/dispatching actions are loaded first; uncertain actions reconcile their original marker
-and can never reopen POST.
+and can never reopen POST. A duplicate found by that last check stops the create, returns the matching
+issue with `review_duplicate_evidence`, and is kept with the retired action.
 
 A prepared action is the only state that proves nothing was sent. When its bound grant, policy,
 proof or payload no longer matches current state, for example after a grant renewal, that call

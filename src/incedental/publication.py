@@ -8,7 +8,7 @@ import sqlite3
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -1652,6 +1652,7 @@ def _invalidate_prepared_action(
     action: tuple[object, ...],
     authority: AuthorityResult,
     reason: str,
+    matches: Sequence[DuplicateCandidate] = (),
 ) -> PublicationResult:
     """Retire a stale unsent create, keep its record, and require fresh validation.
 
@@ -1660,6 +1661,14 @@ def _invalidate_prepared_action(
     """
     condition = "action_id=? AND action_kind='create' AND state='prepared' AND version=?"
     identity = (str(action[0]), int(str(action[11])))
+    evidence = str(action[8])
+    if matches:
+        evidence = json.dumps(
+            {**json.loads(evidence), "final_candidates": [asdict(item) for item in matches]},
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+    match = next((item for item in matches if item.kind == "issue"), None)
     connection = open_intake_db(db_path)
     try:
         with write_transaction(connection):
@@ -1672,11 +1681,16 @@ def _invalidate_prepared_action(
                     reason_code, invalidated_at
                 )
                 SELECT action_id, issue_id, repository, operation_id, policy_revision,
-                       grant_id, grant_generation, binding_digest, match_evidence_json,
+                       grant_id, grant_generation, binding_digest, ?,
                        caller_actor, caller_reference, version, prepared_at, ?, ?
                 FROM publication_actions WHERE {condition}
                 """,  # noqa: S608
-                (reason, datetime.now(UTC).isoformat().replace("+00:00", "Z"), *identity),
+                (
+                    evidence,
+                    reason,
+                    datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+                    *identity,
+                ),
             )
             connection.execute(
                 f"DELETE FROM publication_actions WHERE {condition}",  # noqa: S608
@@ -1688,9 +1702,11 @@ def _invalidate_prepared_action(
         issue_id,
         "blocked",
         repository=authority.repository,
+        number=None if match is None else match.number,
+        url=None if match is None else match.url,
         authority=authority,
         reason_code=reason,
-        next_action="retry_publication",
+        next_action="review_duplicate_evidence" if matches else "retry_publication",
     )
 
 
@@ -1929,19 +1945,15 @@ def _dispatch_snapshot_valid(
     scope, _policies = _load_investigation_scope(connection, issue_id)
     if scope.generation != material.get("investigation_generation"):
         return False
-    source_ids = [
-        source.observation_id
+    # Same order as ``select_publication_evidence``, which the material was built from.
+    sources = sorted(
+        (source.observation_id, source.text_digest)
         for coordinate in scope.coordinates
         for source in scope.sources_by_coordinate.get(coordinate, ())
-    ]
-    source_digests = [
-        source.text_digest
-        for coordinate in scope.coordinates
-        for source in scope.sources_by_coordinate.get(coordinate, ())
-    ]
-    return source_ids == material.get("observation_ids") and source_digests == material.get(
-        "text_digests"
     )
+    return [item[0] for item in sources] == material.get("observation_ids") and [
+        item[1] for item in sources
+    ] == material.get("text_digests")
 
 
 def publish_novel_issue(
@@ -2164,8 +2176,19 @@ def publish_novel_issue(
     final_coverage = final_search(scope)
     if (lost := _lost_authority(db_path, issue_id)) is not None:
         return _result_pending(issue_id, authority, lost)
-    if not final_coverage.complete or final_coverage.disposition != "novel":
-        return _result_pending(issue_id, authority, "final_duplicate_found")
+    if not final_coverage.complete:
+        return _result_pending(
+            issue_id, authority, final_coverage.reason_code or "inventory_incomplete"
+        )
+    if final_coverage.disposition != "novel":
+        return _invalidate_prepared_action(
+            db_path,
+            issue_id=issue_id,
+            action=action,
+            authority=authority,
+            reason="final_duplicate_found",
+            matches=final_coverage.candidates,
+        )
     final_generation = _coverage_generation(final_coverage)
     final_material = {**material, "final_search_generation": final_generation}
     final_binding = publication_action_binding(final_material)
