@@ -4,6 +4,7 @@ import importlib
 import importlib.util
 import json
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from types import ModuleType
 from typing import cast
@@ -11,6 +12,7 @@ from typing import cast
 import pytest
 
 from incedental import intake_db
+from incedental.authority import AuthorityResult
 from incedental.cli import main
 from incedental.github import Issue
 
@@ -96,17 +98,20 @@ def _grant(
     task_ref: str = "task-09-01",
     issued_at: str | None = None,
     expires_at: str | None = None,
-) -> object:
+) -> AuthorityResult:
     now = datetime.now(UTC)
-    return authority.register_task_grant(
-        db,
-        issue_id=ISSUE_ID,
-        repository=REPOSITORY,
-        action="immediate_remediation",
-        issuer="operator:pytest",
-        task_ref=task_ref,
-        issued_at=issued_at or (now - timedelta(minutes=1)).isoformat(),
-        expires_at=expires_at or (now + timedelta(hours=1)).isoformat(),
+    return cast(
+        AuthorityResult,
+        authority.register_task_grant(
+            db,
+            issue_id=ISSUE_ID,
+            repository=REPOSITORY,
+            action="immediate_remediation",
+            issuer="operator:pytest",
+            task_ref=task_ref,
+            issued_at=issued_at or (now - timedelta(minutes=1)).isoformat(),
+            expires_at=expires_at or (now + timedelta(hours=1)).isoformat(),
+        ),
     )
 
 
@@ -114,6 +119,11 @@ def _attributed_issue(*, body: str | None = None) -> Issue:
     if body is None:
         body = f"{ATTRIBUTION_SECTION}\n\nIntroduced by: example-author\nCommit: abc123\n"
     return Issue(REPOSITORY, ISSUE_NUMBER, "open", "Synthetic issue", body)
+
+
+def _recorded_issue(calls: list[tuple[str, int]], repository: str, number: int) -> Issue:
+    calls.append((repository, number))
+    return _attributed_issue()
 
 
 def _run_ensure(
@@ -180,7 +190,7 @@ def test_caller_text_cannot_replace_operator_grant(
     monkeypatch.setattr(
         publication,
         "read_issue",
-        lambda repository, number: calls.append((repository, number)) or _attributed_issue(),
+        partial(_recorded_issue, calls),
     )
 
     denied = _run_ensure(None, capsys, db)
@@ -206,7 +216,7 @@ def test_registrar_lifecycle_controls_the_same_cli_request(
     monkeypatch.setattr(
         publication,
         "read_issue",
-        lambda repository, number: calls.append((repository, number)) or _attributed_issue(),
+        partial(_recorded_issue, calls),
     )
 
     assert _run_ensure(None, capsys, db)["reason_code"] == "task_grant_required"
@@ -277,7 +287,7 @@ def test_ensure_issue_blocks_without_qualifying_link(
     monkeypatch.setattr(
         publication,
         "read_issue",
-        lambda repository, number: calls.append((repository, number)) or _attributed_issue(),
+        partial(_recorded_issue, calls),
     )
 
     result = _run_ensure(grant.grant_id, capsys, db)
@@ -299,7 +309,7 @@ def test_policy_and_destination_are_required_not_inferred(
     monkeypatch.setattr(
         publication,
         "read_issue",
-        lambda repository, number: calls.append((repository, number)) or _attributed_issue(),
+        partial(_recorded_issue, calls),
     )
 
     connection = intake_db.open_intake_db(db)

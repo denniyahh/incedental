@@ -4,9 +4,11 @@ import hashlib
 import json
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -70,8 +72,11 @@ def _seed_pulls(root: Path, *rows: dict[str, object]) -> None:
     (root / "pulls.json").write_text(json.dumps(rows), encoding="utf-8")
 
 
-def _calls(root: Path) -> list[list[object]]:
-    return [json.loads(line) for line in (root / "calls.jsonl").read_text().splitlines()]
+def _calls(root: Path) -> list[tuple[list[str], str]]:
+    return [
+        cast(tuple[list[str], str], json.loads(line))
+        for line in (root / "calls.jsonl").read_text().splitlines()
+    ]
 
 
 def _settings(root: Path, **values: object) -> None:
@@ -204,11 +209,13 @@ def _policy(
     )
 
 
-def _coordinate(version: str, revision: str | None = None) -> object:
+def _coordinate(version: str, revision: str | None = None) -> publication.PublicationCoordinate:
     return publication.PublicationCoordinate(version, revision)
 
 
-def _coverage(*candidates: publication.DuplicateCandidate, complete: bool = True) -> object:
+def _coverage(
+    *candidates: publication.DuplicateCandidate, complete: bool = True
+) -> publication.DuplicateCoverage:
     return (
         publication.fold_duplicate_coverage(candidates)
         if complete
@@ -344,12 +351,16 @@ def _publication_db(tmp_path: Path, *, public_rows: int = 1) -> Path:
     return db
 
 
-def _trusted_verifier(coverage: publication.DuplicateCoverage | None = None) -> object:
+def _trusted_verifier(
+    coverage: publication.DuplicateCoverage | None = None,
+) -> publication.TrustedVerifier:
     selected = coverage or _coverage()
     return publication.TrustedVerifier("trusted-verifier", lambda _scope: selected)
 
 
-def _reproduction(scope: object) -> tuple[object, ...]:
+def _reproduction(
+    scope: publication.InvestigationScope,
+) -> tuple[publication.ReproductionResult, ...]:
     coordinate = scope.coordinates[0]
     sources = scope.sources_by_coordinate[coordinate]
     return (
@@ -372,14 +383,16 @@ def test_canonical_issue_shares_findings_without_merging_evidence(tmp_path: Path
     lock = threading.Lock()
     callers = threading.Barrier(2)
 
-    def reproduce(scope: object) -> tuple[object, ...]:
+    def reproduce(
+        scope: publication.InvestigationScope,
+    ) -> tuple[publication.ReproductionResult, ...]:
         nonlocal starts
         with lock:
             starts += 1
         time.sleep(0.1)
         return _reproduction(scope)
 
-    def run() -> object:
+    def run() -> publication.InvestigationResult:
         callers.wait()
         return publication.investigate_novel_issue(
             db, issue_id="issue-1", verifier=_trusted_verifier(), reproduce=reproduce
@@ -403,11 +416,15 @@ def test_canonical_issue_shares_findings_without_merging_evidence(tmp_path: Path
         publication.DuplicateCoverage(False, "deferred", reason_code="gh_incomplete_listing"),
     ],
 )
-def test_preflight_gates_verifier_start(tmp_path: Path, coverage: object) -> None:
+def test_preflight_gates_verifier_start(
+    tmp_path: Path, coverage: publication.DuplicateCoverage
+) -> None:
     db = _publication_db(tmp_path)
     starts = 0
 
-    def reproduce(_scope: object) -> tuple[object, ...]:
+    def reproduce(
+        _scope: publication.InvestigationScope,
+    ) -> tuple[publication.ReproductionResult, ...]:
         nonlocal starts
         starts += 1
         return ()
@@ -422,15 +439,17 @@ def test_preflight_gates_verifier_start(tmp_path: Path, coverage: object) -> Non
 def test_stale_investigation_cannot_complete(tmp_path: Path) -> None:
     db = _publication_db(tmp_path)
     coverage = [_coverage()]
-    scopes: list[object] = []
+    scopes: list[publication.InvestigationScope] = []
 
-    def preflight(scope: object) -> object:
+    def preflight(scope: publication.InvestigationScope) -> publication.DuplicateCoverage:
         scopes.append(scope)
         return coverage[0]
 
     verifier = publication.TrustedVerifier("trusted-verifier", preflight)
     claimed = publication.claim_novel_investigation(db, issue_id="issue-1", verifier=verifier)
     assert claimed.owner_token is not None
+    assert claimed.claim_id is not None
+    assert claimed.generation is not None
     with pytest.raises(publication.PublicationError, match="investigation_owner_mismatch"):
         publication.record_publication_verification(
             db,
@@ -558,7 +577,7 @@ def _filing_db(tmp_path: Path) -> Path:
     return db
 
 
-def _post_calls(root: Path) -> list[list[object]]:
+def _post_calls(root: Path) -> list[tuple[list[str], str]]:
     return [call for call in _calls(root) if call[0][:2] == ["issue", "create"]]
 
 
@@ -569,7 +588,7 @@ def _publish(
     final: publication.DuplicateCoverage | None = None,
     patterns: tuple[str, ...] = (),
     fault: str | None = None,
-) -> object:
+) -> publication.PublicationResult:
     return publication.publish_novel_issue(
         db,
         issue_id="issue-1",
@@ -642,7 +661,9 @@ def test_grant_freshness_blocks_remote_and_final_remediation_handoff(
 
 
 def test_public_report_requires_verified_content_and_applicable_rules(
-    tmp_path: Path, valid_profile_dict: dict[str, object], write_profile: object
+    tmp_path: Path,
+    valid_profile_dict: dict[str, object],
+    write_profile: Callable[[object], Path],
 ) -> None:
     db = _filing_db(tmp_path)
     report = publication.render_publication_report(db, issue_id="issue-1")
@@ -809,7 +830,7 @@ def test_concurrent_ensure_calls_converge(tmp_path: Path, fake_gh: Path) -> None
     db = _filing_db(tmp_path)
     barrier = threading.Barrier(2)
 
-    def run() -> object:
+    def run() -> publication.PublicationResult:
         barrier.wait()
         return _publish(db, fake_gh)
 
