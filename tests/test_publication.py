@@ -713,6 +713,63 @@ def test_grant_freshness_blocks_remote_and_final_remediation_handoff(
     assert len(_post_calls(fake_gh)) == 1
 
 
+def test_confirmed_effect_without_grant_returns_local_identity_only(
+    tmp_path: Path, fake_gh: Path
+) -> None:
+    db = _filing_db(tmp_path)
+    created = _publish(db, fake_gh)
+    calls_before = tuple(_calls(fake_gh))
+    connection = open_intake_db(db)
+    grant_id = str(connection.execute("SELECT grant_id FROM task_grants").fetchone()[0])
+    connection.close()
+    authority.revoke_task_grant(
+        db, grant_id=grant_id, issuer="operator:pytest", reason_code="confirmed-local"
+    )
+
+    local = publication.ensure_issue(db, issue_id="issue-1")
+
+    assert (local.number, local.url) == (created.number, created.url)
+    assert local.remediation_authorized is False
+    assert local.reason_code == "task_grant_revoked"
+    assert local.attribution_status == "not_checked"
+    assert tuple(_calls(fake_gh)) == calls_before
+
+
+def test_pending_effect_without_grant_is_local_until_renewed(tmp_path: Path, fake_gh: Path) -> None:
+    db = _filing_db(tmp_path)
+    pending = _publish(db, fake_gh, fault="after_dispatch_claim")
+    assert pending.reason_code == "pending_reconciliation"
+    calls_before = tuple(_calls(fake_gh))
+    connection = open_intake_db(db)
+    grant_id = str(connection.execute("SELECT grant_id FROM task_grants").fetchone()[0])
+    connection.close()
+    authority.revoke_task_grant(
+        db, grant_id=grant_id, issuer="operator:pytest", reason_code="renew-for-reconcile"
+    )
+
+    held = publication.ensure_issue(db, issue_id="issue-1")
+
+    assert held.outcome == "pending_reconciliation"
+    assert held.next_action == "renew_task_grant_to_reconcile_no_repost"
+    assert tuple(_calls(fake_gh)) == calls_before
+
+    now = datetime.now(UTC)
+    authority.register_task_grant(
+        db,
+        issue_id="issue-1",
+        repository=REPOSITORY,
+        action="immediate_remediation",
+        issuer="operator:pytest",
+        task_ref="reconcile-renewal",
+        issued_at=(now - timedelta(minutes=1)).isoformat(),
+        expires_at=(now + timedelta(hours=1)).isoformat(),
+    )
+    retried = publication.ensure_issue(db, issue_id="issue-1")
+    assert retried.reason_code == "pending_reconciliation"
+    assert len(_post_calls(fake_gh)) == 0
+    assert len(_calls(fake_gh)) > len(calls_before)
+
+
 def test_public_report_requires_verified_content_and_applicable_rules(
     tmp_path: Path,
     valid_profile_dict: dict[str, object],

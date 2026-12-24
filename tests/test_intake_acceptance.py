@@ -1507,9 +1507,21 @@ def test_installed_interruption_retry_posts_once(
         fake_gh,
         "from pathlib import Path; from test_publication import "
         "_filing_db,_post_calls,_settings; from incedental.cli import main; import sys; "
+        "from incedental.authority import revoke_task_grant,register_task_grant; "
+        "from incedental.intake_db import open_intake_db; "
+        "from datetime import UTC,datetime,timedelta; "
         "root=Path(sys.argv[1]); gh=Path(sys.argv[2]); case=root/'recovery'; "
         "case.mkdir(exist_ok=True); db=_filing_db(case); "
         "_settings(gh,reply='lost'); assert main(['ensure-issue','issue-1','--db',str(db)])!=0; "
+        "c=open_intake_db(db); "
+        "gid=str(c.execute('SELECT grant_id FROM task_grants').fetchone()[0]); c.close(); "
+        "revoke_task_grant(db,grant_id=gid,issuer='operator:installed',reason_code='renew'); "
+        "before=len(_post_calls(gh)); assert main(['ensure-issue','issue-1','--db',str(db)])!=0; "
+        "assert len(_post_calls(gh))==before; now=datetime.now(UTC); "
+        "register_task_grant(db,issue_id='issue-1',repository='example-org/example-repo',"
+        "action='immediate_remediation',issuer='operator:installed',task_ref='renewal',"
+        "issued_at=(now-timedelta(minutes=1)).isoformat(),"
+        "expires_at=(now+timedelta(hours=1)).isoformat()); "
         "_settings(gh); assert main(['ensure-issue','issue-1','--db',str(db)])==0; "
         "assert len(_post_calls(gh))==1; print('recovery-first')",
         marker="phase09-recovery-contract",
