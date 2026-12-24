@@ -3,10 +3,9 @@ phase: "09"
 fixed_at: "2026-12-24"
 review_path: 09-REVIEW.md
 findings_in_scope: 8
-fixed: 7
+fixed: 8
 skipped: 0
-pending: 1
-status: partial
+status: all_fixed
 ---
 
 # Phase 09 — Code review corrections
@@ -14,6 +13,10 @@ status: partial
 The review at `21fe114` identified eight findings. The corrections below reference GitHub issue #48. The SQLite concurrency correction separately references issue #49.
 
 ## Fixed Issues
+
+### CR-01: Normal `ensure-issue` blocks sealed recovery and confirmed effects after grant loss
+
+**Commits** — `9075834`, `c8100ba`. Denniyahh chose to retain the current-grant requirement for remote recovery reads in DevFlow question `18fe0d2097a86106`. Without the grant, a confirmed effect is returned from SQLite with remediation denied. A pending operation tells the operator that renewing authority reconciles the recorded operation and never reposts it. Independent re-review of all four focused controls passed at `c8100ba`.
 
 ### CR-02: Outbound factual claims are never compared with trusted verification facts
 
@@ -42,10 +45,6 @@ The review at `21fe114` identified eight findings. The corrections below referen
 ### WR-02: Generality without instantiation — `TrustedVerifier.preflight` is a public but ignored seam
 
 **Commit** — `d09f50b`. The trusted verifier supplies its identity, and the production pipeline owns preflight.
-
-## Pending decision
-
-CR-01 awaits DevFlow question `18fe0d2097a86106` about the current-grant requirement for remote recovery reads.
 
 ## SQLite sidecar correction
 

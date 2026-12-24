@@ -9,7 +9,7 @@ created: "2026-12-24"
 
 # Phase 09 — Security
 
-The initial audit at `c94a413` closed thirteen planned threats and identified two blocking gaps. A second audit at `21fe114` verified both corrected controls. The auditor rechecked the current implementation at `637f1a0` after the review corrections. All fifteen planned threats are closed.
+The initial audit at `c94a413` closed thirteen planned threats and identified two blocking gaps. A second audit at `21fe114` verified both corrected controls. The auditor rechecked the review corrections at `637f1a0` and the retained recovery policy at `c8100ba`. All fifteen planned threats are closed.
 
 ## Trust boundaries
 
@@ -50,6 +50,7 @@ No accepted risks.
 | 2026-12-24 | 15 | 13 | 2 | GSD security auditor |
 | 2026-12-24 | 15 | 15 | 0 | GSD security auditor |
 | 2026-12-24 | 15 | 15 | 0 | GSD security auditor recheck at `637f1a0` |
+| 2026-12-24 | 15 | 15 | 0 | GSD security auditor recheck at `c8100ba`, 16 offline controls passed |
 
 DevFlow question `18f30b487c24b3e0` selected verification through Jev's auto-answer.
 

@@ -77,10 +77,10 @@ No live manual step is required. Use disposable ledgers and the installed operat
 
 - [x] All tasks have runnable automated coverage.
 - [x] Guard tests exercise failing controls.
-- [x] Full suite and property job pass on the reviewed candidate `637f1a0`.
+- [x] Full suite and property job pass on the reviewed candidate `c8100ba`.
 - [x] Nyquist coverage status reflects execution evidence.
 
-DevFlow question `18f60790c654bebc` recorded denniyahh's choice to fix the installed console gap. The failing preflight control at `706b241` preceded the implementation at `c0da11c`. The installed module passed 14 cases and exercised console creation and lost-reply reconciliation against simulated GitHub. After the security and review corrections, the full suite at `637f1a0` passed 1,125 tests and 51 subtests. Two live advisory tests were skipped. The pinned CI-profile property suite passed eight tests. Strict production mypy, Ruff, and formatting passed. Pinned whole-tree mypy still has the single incumbent diagnostic reproduced at the phase base.
+DevFlow question `18f60790c654bebc` recorded denniyahh's choice to fix the installed console gap. The failing preflight control at `706b241` preceded the implementation at `c0da11c`. The installed module passed 14 cases and exercised console creation and lost-reply reconciliation against simulated GitHub. After the final recovery correction, the full suite at `c8100ba` passed 1,127 tests and 51 subtests. Two live advisory tests were skipped. The pinned CI-profile property suite passed eight tests. Strict production mypy, Ruff, and formatting passed. The pinned whole-tree mypy diagnostic in an incumbent property test was reproduced at the phase base.
 
 ## Multi-Source Coverage Audit
 

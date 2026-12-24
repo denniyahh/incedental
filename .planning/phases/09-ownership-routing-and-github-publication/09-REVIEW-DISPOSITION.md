@@ -5,7 +5,7 @@ titles: json
 findings:
   - id: CR-01
     severity: critical
-    disposition: open
+    disposition: fixed
     title: "Normal `ensure-issue` blocks sealed recovery and confirmed effects after grant loss"
   - id: CR-02
     severity: critical
@@ -35,16 +35,16 @@ findings:
     severity: warning
     disposition: fixed
     title: "Generality without instantiation — `TrustedVerifier.preflight` is a public but ignored seam"
-open: 1
+open: 0
 total: 8
-recorded: 2026-12-24T02:32:04.468Z
+recorded: 2026-12-24T18:33:03.944Z
 ---
 
 # Phase 09: Code Review Disposition
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
-| CR-01 | critical | open | - |
+| CR-01 | critical | fixed | 09-REVIEW-FIX.md |
 | CR-02 | critical | fixed | 09-REVIEW-FIX.md |
 | CR-03 | critical | fixed | 09-REVIEW-FIX.md |
 | CR-04 | critical | fixed | 09-REVIEW-FIX.md |
