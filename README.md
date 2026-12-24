@@ -252,6 +252,29 @@ incedental ensure-issue "$ISSUE_ID" --db "$DB" \
   --caller-actor "agent:audit-only" --caller-reference "task:audit-only"
 ```
 
+For an unlinked issue this command performs the current authority, decision-history, and complete
+typed issue/PR inventory preflight. A complete novel result without trusted proof returns
+`verification_required` and `run_trusted_verification`; it does not accept a caller-provided
+novelty assertion. The operator-controlled producer then passes the approved callable itself to
+`investigate_novel_issue` (as shown below), and the same `ensure-issue` command is retried:
+
+```python
+from incedental.publication import TrustedVerifier, investigate_novel_issue
+
+# complete_inventory and reproduce_benign_failure are operator-controlled callables.
+finding = investigate_novel_issue(
+    DB,
+    issue_id=ISSUE_ID,
+    verifier=TrustedVerifier("operator-verifier", complete_inventory),
+    reproduce=reproduce_benign_failure,
+)
+print(finding)
+```
+
+The retry uses the production inventory adapter again immediately before dispatch. Existing
+prepared/dispatching actions are loaded first; uncertain actions reconcile their original marker
+and can never reopen POST.
+
 Proceed only when the result contains a verified issue number and URL, accepted attribution, and
 `"remediation_authorized": true`. Every invalid grant, queued/deferred route, verification hold,
 or pending reconciliation means no immediate-fix authority.
