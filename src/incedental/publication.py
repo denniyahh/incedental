@@ -35,8 +35,9 @@ from incedental.github import (
 )
 from incedental.intake_db import default_db_path, open_intake_db, write_transaction
 from incedental.intake_match import normalize_coordinate
+from incedental.parser import markdown_prose_lines
 from incedental.pii import ScanError, scan_strings
-from incedental.template import TemplateReadError, render_template, template_output
+from incedental.template import Section, TemplateReadError, render_template, template_output
 
 _OPERATION_MARKER = "<!-- incedental-op:"
 
@@ -1039,6 +1040,14 @@ def _blocked(
     )
 
 
+def _visible_lines(body: str) -> list[str]:
+    """Return the lines a reader sees as text: no comments, fenced code or indented code."""
+    prose = "\n".join(markdown_prose_lines(body))
+    # The placeholder keeps text beside a comment from turning into a line of its own.
+    shown = re.sub(r"<!--.*?(?:-->|\Z)", "|", prose, flags=re.DOTALL)
+    return [line for line in shown.splitlines() if re.match(r" {4}| {0,3}\t", line) is None]
+
+
 def _attribution_status(issue: Issue, authority: AuthorityResult) -> str:
     if authority.attribution_exempt:
         return "exempt"
@@ -1046,7 +1055,7 @@ def _attribution_status(issue: Issue, authority: AuthorityResult) -> str:
     fields = authority.attribution_fields
     if section is None or not fields:
         return "missing"
-    lines = issue.body.replace("\r\n", "\n").splitlines()
+    lines = _visible_lines(issue.body)
     starts = [index for index, line in enumerate(lines) if line.strip() == section]
     if len(starts) != 1:
         return "missing"
@@ -1412,8 +1421,11 @@ def _reuse_issue(
 ) -> PublicationResult:
     """Verify one existing issue under current authority and record its reuse."""
     issue_id = str(authority.issue_id)
+    selected_db = default_db_path() if db_path is None else db_path
     if authority.repository is None:
         return _blocked(issue_id, "destination_required", authority=authority)
+    if (lost := _lost_authority(selected_db, issue_id)) is not None:
+        return _blocked(issue_id, lost, authority=authority, repository=authority.repository)
     try:
         issue = read_issue(authority.repository, number)
     except GitHubError:
@@ -1571,7 +1583,7 @@ def _parse_public_report(text: str) -> tuple[str, dict[str, str]]:
             continue
         key, value = line.split(":", 1)
         normalized = key.strip()
-        if normalized in fields:
+        if normalized in fields or normalized == "Attribution":
             raise PublicationError("public_report_ambiguous")
         fields[normalized] = value.strip()
     if attribution:
@@ -1640,12 +1652,35 @@ def _validate_public_report_facts(
             raise PublicationError("verified_public_mismatch")
 
 
-def render_publication_report(db_path: Path, *, issue_id: str) -> PublicReport:
+def _template_answer(section: Section, value: str | None) -> str | None:
+    """Return one validated form answer, or None when an optional field has none."""
+    if section.required and not value:
+        raise PublicationError("template_field_missing")
+    if section.type != "checkboxes":
+        if value and section.options and value not in section.options:
+            raise PublicationError("template_option_invalid")
+        return value or None
+    selected = [item.strip() for item in value.split(",")] if value else []
+    if len(set(selected)) != len(selected) or not set(selected) <= set(section.options):
+        raise PublicationError("template_option_invalid")
+    if not set(section.required_options) <= set(selected):
+        raise PublicationError("template_option_missing")
+    if not selected:
+        return None
+    return "\n".join(
+        f"- [{'x' if option in selected else ' '}] {option}" for option in section.options
+    )
+
+
+def render_publication_report(
+    db_path: Path, *, issue_id: str, selection: EvidenceSelection | None = None
+) -> PublicReport:
     """Render only verified explicit public rows under the current contribution policy."""
     authority = resolve_authority(db_path, issue_id=issue_id, immediate_remediation=True)
     if authority.status != "authorized":
         raise PublicationError(authority.reason_code or "authority_required")
-    selection = select_publication_evidence(db_path, issue_id=issue_id)
+    if selection is None:
+        selection = select_publication_evidence(db_path, issue_id=issue_id)
     if selection.status != "ready" or not selection.content:
         raise PublicationError(selection.reason_code)
     if selection.claim_id is None or selection.generation is None:
@@ -1698,17 +1733,9 @@ def render_publication_report(db_path: Path, *, issue_id: str) -> PublicReport:
             key = section.id or section.label
             public_key = field_map.get(key)
             value = None if public_key is None else public_fields.get(public_key)
-            if section.required and not value:
-                raise PublicationError("template_field_missing")
-            if not value:
-                continue
-            if section.options and value not in section.options:
-                raise PublicationError("template_option_invalid")
-            if section.required_options:
-                selected = {item.strip() for item in value.split(",")}
-                if not set(section.required_options) <= selected:
-                    raise PublicationError("template_option_missing")
-            sections.append(f"### {section.label}\n\n{value}")
+            answer = _template_answer(section, value)
+            if answer is not None:
+                sections.append(f"### {section.label}\n\n{answer}")
         if not sections:
             raise PublicationError("template_field_missing")
         labels = rendered.default_labels
@@ -1738,6 +1765,8 @@ def _attributed_report(
     authority: AuthorityResult, title: str, body: str, labels: tuple[str, ...]
 ) -> PublicReport:
     """Refuse a report that would fail the policy's attribution check once posted."""
+    if _OPERATION_MARKER in f"{title}\n{body}":
+        raise PublicationError("operation_marker_forbidden")
     posted = Issue(str(authority.repository), 1, "open", title, body)
     if _attribution_status(posted, authority) not in {"verified", "exempt"}:
         raise PublicationError("required_attribution_missing")
@@ -1937,6 +1966,12 @@ def _adopt_created_issue(
             if row is None:
                 raise PublicationError("publication_action_missing")
             if row[0] == "confirmed":
+                stored = connection.execute(
+                    "SELECT repository, issue_number FROM publication_effects WHERE action_id=?",
+                    (action_id,),
+                ).fetchall()
+                if stored != [(issue.repo, issue.number)]:
+                    raise PublicationError("publication_identity_conflict")
                 return
             existing = connection.execute(
                 "SELECT repository, issue_number FROM issue_links WHERE issue_id=?",
@@ -2210,6 +2245,9 @@ def publish_novel_issue(
     if authority.status != "authorized" or authority.repository is None:
         return _result_pending(issue_id, authority, authority.reason_code or "authority_required")
     if action is not None and str(action[3]) in {"dispatching", "pending_reconciliation"}:
+        current = resolve_authority(db_path, issue_id=issue_id, immediate_remediation=True)
+        if current.status != "authorized":
+            return _sealed_pending_result(issue_id, current, str(action[1]))
         try:
             recovered = reconcile_create(str(action[1]), str(action[2]), None)
         except GitHubError:
@@ -2244,13 +2282,12 @@ def publish_novel_issue(
             db_path, issue_id=issue_id, action=action, authority=authority, reason=reason
         )
 
+    # One selection for both: the binding must name the proof the report was rendered from.
+    selection = select_publication_evidence(db_path, issue_id=issue_id)
     try:
-        report = render_publication_report(db_path, issue_id=issue_id)
+        report = render_publication_report(db_path, issue_id=issue_id, selection=selection)
     except PublicationError as error:
         return unprovable(error.code)
-    selection = select_publication_evidence(db_path, issue_id=issue_id)
-    if selection.status != "ready":
-        return unprovable(selection.reason_code)
     connection = open_intake_db(db_path)
     try:
         scope, _ = _load_investigation_scope(connection, issue_id)
