@@ -11,10 +11,12 @@ from contextlib import suppress
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import cast
 
 from incedental.authority import (
     AuthorityResult,
     resolve_authority,
+    resolve_remediation_authority,
     validate_publication_verification,
 )
 from incedental.config import ProfileError, ProfileReadError, load_profile
@@ -209,7 +211,7 @@ def _identifier_words(identifier: str) -> frozenset[str]:
     )
 
 
-def _candidate_matches(item: RepositoryItem, terms: Sequence[str]) -> bool:
+def _candidate_matches(item: RepositoryItem | Issue, terms: Sequence[str]) -> bool:
     """Return whether the item contains every word of any one identifier in ``terms``."""
     words = _identifier_words(f"{item.title}\n{item.body}")
     return any(wanted and wanted <= words for wanted in map(_identifier_words, terms))
@@ -220,12 +222,15 @@ def _duplicate_identifiers(
 ) -> tuple[str, ...]:
     """Return the identifiers that make a remote item a possible duplicate.
 
-    Any one of them is enough. The package name is left out in the package's own
-    repository, where it describes nearly every item, unless nothing else is recorded.
+    Any one of them is enough. The package name is left out in a repository of the same
+    name, where it describes nearly every item, unless nothing else is recorded.
     """
     specific = tuple(value for value in (code, component) if value and _identifier_words(value))
-    named = _identifier_words(target)
-    if not named or (specific and named <= _identifier_words(repository.rpartition("/")[2])):
+    own_name, name = (
+        re.sub(r"[^a-z0-9]+", "-", value.casefold())
+        for value in (repository.rpartition("/")[2], target)
+    )
+    if not _identifier_words(target) or (specific and own_name == name):
         return specific
     return (*specific, target)
 
@@ -353,30 +358,36 @@ def _lost_authority(db_path: Path, issue_id: str) -> str | None:
     return authority.reason_code or "authority_required"
 
 
+def _recorded_identifiers(
+    connection: sqlite3.Connection, issue_id: str, repository: str
+) -> tuple[str, ...]:
+    row = connection.execute(
+        """
+        SELECT target_name, diagnostic_component, diagnostic_code
+        FROM issues WHERE issue_id=?
+        """,
+        (issue_id,),
+    ).fetchone()
+    if row is None:
+        raise PublicationError("issue_not_found")
+    return _duplicate_identifiers(
+        repository,
+        target=str(row[0]),
+        component=str(row[1]),
+        code=None if row[2] is None else str(row[2]),
+    )
+
+
 def _production_duplicate_preflight(
     db_path: Path, issue_id: str, repository: str
 ) -> tuple[DuplicateCoverage, CurrentPublication, InvestigationScope]:
     """Load current local policy and complete typed remote inventory from stable identifiers."""
     connection = open_intake_db(db_path)
     try:
-        row = connection.execute(
-            """
-            SELECT target_name, diagnostic_component, diagnostic_code
-            FROM issues WHERE issue_id=?
-            """,
-            (issue_id,),
-        ).fetchone()
-        if row is None:
-            raise PublicationError("issue_not_found")
+        terms = _recorded_identifiers(connection, issue_id, repository)
         scope, policies = _load_investigation_scope(connection, issue_id)
     finally:
         connection.close()
-    terms = _duplicate_identifiers(
-        repository,
-        target=str(row[0]),
-        component=str(row[1]),
-        code=None if row[2] is None else str(row[2]),
-    )
     if not terms:
         raise PublicationError("duplicate_identifier_required")
     coverage = discover_duplicate_candidates(
@@ -774,7 +785,8 @@ def record_publication_verification(
             if verifier.name != preflight.get("verifier"):
                 raise PublicationError("investigation_verifier_changed")
             by_coordinate = {result.coordinate: result for result in results}
-            if set(by_coordinate) != set(scope.coordinates):
+            # Several results for one coordinate could disagree, so none of them is proof.
+            if len(by_coordinate) != len(results) or set(by_coordinate) != set(scope.coordinates):
                 _abandon_claim(connection, claim_id)
                 raise PublicationError("verification_scope_incomplete")
             verifier_name = str(preflight["verifier"])
@@ -1120,6 +1132,11 @@ def _record_reuse(
     connection = open_intake_db(db_path)
     try:
         with write_transaction(connection):
+            current = resolve_remediation_authority(connection, issue_id=str(authority.issue_id))
+            if current.status != "authorized":
+                raise PublicationError(current.reason_code or "authority_required")
+            if _authority_dispatch_identity(current) != _authority_dispatch_identity(authority):
+                raise PublicationError("authority_changed")
             if link:
                 _link_existing(connection, str(authority.issue_id), issue)
             connection.execute(
@@ -1374,19 +1391,14 @@ def link_issue(
         )
     if action is not None and str(action[3]) != "prepared":
         return _result_pending(issue_id, authority, "pending_reconciliation")
-    try:
-        return _reuse_issue(
-            db_path,
-            number=number,
-            authority=authority,
-            caller_actor=caller_actor,
-            caller_reference=caller_reference,
-            link=True,
-        )
-    except PublicationError as error:
-        if error.code == "pending_reconciliation":
-            return _result_pending(issue_id, authority, error.code)
-        return _blocked(issue_id, error.code, authority=authority, repository=authority.repository)
+    return _reuse_issue(
+        db_path,
+        number=number,
+        authority=authority,
+        caller_actor=caller_actor,
+        caller_reference=caller_reference,
+        link=True,
+    )
 
 
 def _reuse_issue(
@@ -1413,6 +1425,22 @@ def _reuse_issue(
             number=number,
             next_action="retry_verification",
         )
+    if link:
+        connection = open_intake_db(db_path)
+        try:
+            identifiers = _recorded_identifiers(connection, issue_id, authority.repository)
+        finally:
+            connection.close()
+        if not _candidate_matches(issue, identifiers):
+            return _blocked(
+                issue_id,
+                "issue_does_not_match",
+                authority=authority,
+                repository=issue.repo,
+                number=issue.number,
+                url=issue.url,
+                next_action="review_duplicate_evidence",
+            )
     if issue.state != "open":
         return _blocked(
             issue_id,
@@ -1462,14 +1490,27 @@ def _reuse_issue(
             number=issue.number,
             url=issue.url,
         )
-    _record_reuse(
-        db_path,
-        issue=issue,
-        authority=refreshed,
-        caller_actor=caller_actor,
-        caller_reference=caller_reference,
-        link=link,
-    )
+    try:
+        _record_reuse(
+            db_path,
+            issue=issue,
+            authority=refreshed,
+            caller_actor=caller_actor,
+            caller_reference=caller_reference,
+            link=link,
+        )
+    except PublicationError as error:
+        if error.code == "pending_reconciliation":
+            return _result_pending(issue_id, authority, error.code)
+        return _blocked(
+            issue_id,
+            error.code,
+            authority=authority,
+            repository=issue.repo,
+            number=issue.number,
+            url=issue.url,
+            attribution_status=status,
+        )
     final = resolve_authority(db_path, issue_id=issue_id, immediate_remediation=True)
     if final.status != "authorized" or _authority_dispatch_identity(
         final
@@ -1673,11 +1714,41 @@ def render_publication_report(db_path: Path, *, issue_id: str) -> PublicReport:
         labels = rendered.default_labels
         if any(label not in authority.authorized_labels for label in labels):
             raise PublicationError("template_label_unauthorized")
-        return PublicReport(title, "\n\n".join(sections) + "\n", labels)
+        return _attributed_report(authority, title, "\n\n".join(sections) + "\n", labels)
     if not authority.no_template_rule:
         raise PublicationError("no_template_rule_required")
-    body = "\n\n".join(text.strip() for text in selection.content).strip() + "\n"
-    return PublicReport(title, body, authority.authorized_labels)
+    facts: list[str] = []
+    attribution_lines: dict[str, None] = {}
+    for text in selection.content:
+        lines = [line.rstrip() for line in text.strip().splitlines()]
+        start = next(index for index, line in enumerate(lines) if line.strip() == "Attribution:")
+        facts.append("\n".join(lines[:start]).strip())
+        attribution_lines.update(
+            (line.strip(), None)
+            for line in lines[start + 1 :]
+            if line.strip() not in {"", "Attribution:"}
+        )
+    # One attribution section under the policy's own heading, however many reports there are.
+    heading = authority.attribution_section or "Attribution:"
+    body = "\n\n".join(facts) + "\n" + "\n".join((heading, *attribution_lines)) + "\n"
+    return _attributed_report(authority, title, body, authority.authorized_labels)
+
+
+def _attributed_report(
+    authority: AuthorityResult, title: str, body: str, labels: tuple[str, ...]
+) -> PublicReport:
+    """Refuse a report that would fail the policy's attribution check once posted."""
+    posted = Issue(str(authority.repository), 1, "open", title, body)
+    if _attribution_status(posted, authority) not in {"verified", "exempt"}:
+        raise PublicationError("required_attribution_missing")
+    return PublicReport(title, body, labels)
+
+
+def _prepare_post(repository: str, title: str, body: str, labels: Sequence[str]) -> Post:
+    try:
+        return prepare_create(repository, title, body, tuple(labels))
+    except GitHubError as error:
+        raise PublicationError("payload_unsendable") from error
 
 
 def _coverage_generation(coverage: DuplicateCoverage) -> str:
@@ -1774,8 +1845,8 @@ def _local_confirmed_result(
 
 def _retire_prepared(
     connection: sqlite3.Connection, action: tuple[object, ...], evidence: str, reason: str
-) -> None:
-    """Move one unsent create to history if it is still exactly the action given."""
+) -> bool:
+    """Move one unsent create to history; False if it is no longer the action given."""
     condition = "action_id=? AND action_kind='create' AND state='prepared' AND version=?"
     identity = (str(action[0]), int(str(action[11])))
     connection.execute(
@@ -1793,10 +1864,11 @@ def _retire_prepared(
         """,  # noqa: S608
         (evidence, reason, datetime.now(UTC).isoformat().replace("+00:00", "Z"), *identity),
     )
-    connection.execute(
+    deleted = connection.execute(
         f"DELETE FROM publication_actions WHERE {condition}",  # noqa: S608
         identity,
     )
+    return deleted.rowcount == 1
 
 
 def _invalidate_prepared_action(
@@ -1824,9 +1896,16 @@ def _invalidate_prepared_action(
     connection = open_intake_db(db_path)
     try:
         with write_transaction(connection):
-            _retire_prepared(connection, action, evidence, reason)
+            retired = _retire_prepared(connection, action, evidence, reason)
+            current = _load_create_action(connection, issue_id)
     finally:
         connection.close()
+    if not retired:
+        # Another call moved this action first; never claim it was retired unsent.
+        moved = current is not None and str(current[3]) != "prepared"
+        return _result_pending(
+            issue_id, authority, "pending_reconciliation" if moved else "publication_state_changed"
+        )
     return PublicationResult(
         issue_id,
         "blocked",
@@ -2074,6 +2153,15 @@ def _dispatch_snapshot_valid(
     scope, _policies = _load_investigation_scope(connection, issue_id)
     if scope.generation != material.get("investigation_generation"):
         return False
+    proven = {
+        str(row[0])
+        for row in connection.execute(
+            "SELECT observation_id FROM verification_records WHERE claim_id=?",
+            (material.get("investigation_id"),),
+        )
+    }
+    if proven != set(cast(list[str], material.get("observation_ids"))):
+        return False
     # Same order as ``select_publication_evidence``, which the material was built from.
     sources = sorted(
         (source.observation_id, source.text_digest)
@@ -2178,7 +2266,10 @@ def publish_novel_issue(
         operation_id = uuid.uuid4().hex
         marker = f"<!-- incedental-op:{operation_id} -->"
         marked_body = f"{report.body.rstrip()}\n\n{marker}\n"
-        post = prepare_create(authority.repository, report.title, marked_body, report.labels)
+        try:
+            post = _prepare_post(authority.repository, report.title, marked_body, report.labels)
+        except PublicationError as error:
+            return _result_pending(issue_id, authority, error.code)
         try:
             if scan_strings(post.subjects, profile_patterns):
                 return _result_pending(issue_id, authority, "payload_screening_failed")
@@ -2257,7 +2348,10 @@ def publish_novel_issue(
     material = json.loads(str(action[8]))
     operation_id = str(material["operation_id"])
     current_body = f"{report.body.rstrip()}\n\n<!-- incedental-op:{operation_id} -->\n"
-    post = prepare_create(str(action[1]), report.title, current_body, report.labels)
+    try:
+        post = _prepare_post(str(action[1]), report.title, current_body, report.labels)
+    except PublicationError as error:
+        return unprovable(error.code)
     current_material: dict[str, object] = {
         "destination": authority.repository,
         "title": report.title,

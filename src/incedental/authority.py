@@ -2,6 +2,7 @@
 
 import json
 import re
+import sqlite3
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -608,6 +609,50 @@ def _json_string_tuple(value: object) -> tuple[str, ...] | None:
     return tuple(decoded)
 
 
+type _AuthorityRows = tuple[
+    list[tuple[object, ...]], tuple[object, ...] | None, list[tuple[object, ...]]
+]
+
+
+def _read_authority(connection: sqlite3.Connection, issue_id: str) -> _AuthorityRows:
+    """Read the destination, its policy and its grants inside the caller's transaction."""
+    destinations = connection.execute(
+        """
+        SELECT repository, policy_revision
+        FROM issue_destinations WHERE issue_id = ? ORDER BY repository
+        """,
+        (issue_id,),
+    ).fetchall()
+    if len(destinations) != 1:
+        return destinations, None, []
+    policy = connection.execute(
+        """
+        SELECT p.ownership, p.filing_permitted, p.commenting_permitted,
+               p.remediation_permitted, p.template_required,
+               p.attribution_section, p.attribution_fields_json,
+               p.attribution_exempt, c.valid_from, c.valid_until,
+               c.authorized_labels_json, c.verification_sources_json,
+               c.verification_freshness_seconds, c.template_profile,
+               c.template_digest, c.template_fields_json, c.no_template_rule
+        FROM repository_policies AS p
+        JOIN repository_policy_constraints AS c
+          ON c.repository = p.repository AND c.revision = p.revision
+        WHERE p.repository = ? AND p.revision = ?
+        """,
+        tuple(destinations[0]),
+    ).fetchone()
+    grants = connection.execute(
+        """
+        SELECT grant_id, issuer, task_ref, issued_at, expires_at,
+               revoked_at, revocation_generation
+        FROM task_grants
+        WHERE issue_id = ? AND repository = ? AND action = ?
+        """,
+        (issue_id, destinations[0][0], _GRANT_ACTION),
+    ).fetchall()
+    return destinations, policy, grants
+
+
 def resolve_authority(
     db_path: Path | None,
     *,
@@ -632,46 +677,45 @@ def resolve_authority(
             _safe_text(value, field, limit=200)
     connection = open_intake_db(db_path)
     try:
-        destinations = connection.execute(
-            """
-            SELECT repository, policy_revision
-            FROM issue_destinations WHERE issue_id = ? ORDER BY repository
-            """,
-            (local_issue,),
-        ).fetchall()
-        if not destinations:
-            return AuthorityResult(
-                "blocked",
-                local_issue,
-                reason_code="destination_required",
-                next_action="record_destination",
-            )
-        if len(destinations) != 1:
-            return AuthorityResult(
-                "blocked",
-                local_issue,
-                reason_code="destination_ambiguous",
-                next_action="resolve_destination",
-            )
-        repository, policy_revision = str(destinations[0][0]), destinations[0][1]
-        policy = connection.execute(
-            """
-            SELECT p.ownership, p.filing_permitted, p.commenting_permitted,
-                   p.remediation_permitted, p.template_required,
-                   p.attribution_section, p.attribution_fields_json,
-                   p.attribution_exempt, c.valid_from, c.valid_until,
-                   c.authorized_labels_json, c.verification_sources_json,
-                   c.verification_freshness_seconds, c.template_profile,
-                   c.template_digest, c.template_fields_json, c.no_template_rule
-            FROM repository_policies AS p
-            JOIN repository_policy_constraints AS c
-              ON c.repository = p.repository AND c.revision = p.revision
-            WHERE p.repository = ? AND p.revision = ?
-            """,
-            (repository, policy_revision),
-        ).fetchone()
+        # One snapshot: a policy and a grant that never coexisted must not combine.
+        connection.execute("BEGIN")
+        try:
+            rows = _read_authority(connection, local_issue)
+        finally:
+            connection.execute("COMMIT")
     finally:
         connection.close()
+    return _fold_authority(local_issue, rows, immediate_remediation=immediate_remediation)
+
+
+def resolve_remediation_authority(
+    connection: sqlite3.Connection, *, issue_id: str
+) -> AuthorityResult:
+    """Resolve immediate-remediation authority inside the caller's open transaction."""
+    return _fold_authority(
+        issue_id, _read_authority(connection, issue_id), immediate_remediation=True
+    )
+
+
+def _fold_authority(
+    local_issue: str, rows: _AuthorityRows, *, immediate_remediation: bool
+) -> AuthorityResult:
+    destinations, policy, grants = rows
+    if not destinations:
+        return AuthorityResult(
+            "blocked",
+            local_issue,
+            reason_code="destination_required",
+            next_action="record_destination",
+        )
+    if len(destinations) != 1:
+        return AuthorityResult(
+            "blocked",
+            local_issue,
+            reason_code="destination_ambiguous",
+            next_action="resolve_destination",
+        )
+    repository, policy_revision = str(destinations[0][0]), destinations[0][1]
     if policy is None:
         return AuthorityResult(
             "blocked",
@@ -714,7 +758,7 @@ def resolve_authority(
         policy_valid_until=str(policy[9]),
         authorized_labels=labels,
         verification_sources=verifier_sources,
-        verification_freshness_seconds=int(policy[12]),
+        verification_freshness_seconds=int(str(policy[12])),
         template_profile=None if policy[13] is None else str(policy[13]),
         template_digest=None if policy[14] is None else str(policy[14]),
         template_fields=template_fields,
@@ -767,20 +811,12 @@ def resolve_authority(
             reason_code="permission_required",
             next_action="review_permissions",
         )
-    connection = open_readonly_intake_db(db_path)
-    try:
-        grants = connection.execute(
-            """
-            SELECT grant_id, issuer, task_ref, issued_at, expires_at,
-                   revoked_at, revocation_generation
-            FROM task_grants
-            WHERE issue_id = ? AND repository = ? AND action = ?
-            ORDER BY issued_at DESC, grant_id DESC
-            """,
-            (local_issue, repository, _GRANT_ACTION),
-        ).fetchall()
-    finally:
-        connection.close()
+    # Stored text sorts wrongly across fractional precisions, so order by instant.
+    grants = sorted(
+        grants,
+        key=lambda row: (_instant(row[3], "issued_at")[1], str(row[0])),
+        reverse=True,
+    )
     active = []
     for row in grants:
         _, issued = _instant(row[3], "issued_at")
@@ -825,7 +861,7 @@ def resolve_authority(
         task_ref=str(grant[2]),
         issued_at=str(grant[3]),
         expires_at=str(grant[4]),
-        revocation_generation=int(grant[6]),
+        revocation_generation=int(str(grant[6])),
     )
 
 
