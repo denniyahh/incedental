@@ -203,10 +203,31 @@ class PublicReport:
     labels: tuple[str, ...]
 
 
+def _identifier_words(identifier: str) -> frozenset[str]:
+    return frozenset(
+        token for token in re.findall(r"[a-z0-9]+", identifier.casefold()) if len(token) >= 2
+    )
+
+
 def _candidate_matches(item: RepositoryItem, terms: Sequence[str]) -> bool:
-    words = {token for token in re.findall(r"[a-z0-9]+", f"{item.title}\n{item.body}".casefold())}
-    requested = tuple(term.casefold().strip() for term in terms if term.strip())
-    return bool(requested) and all(term in words for term in requested)
+    """Return whether the item contains every word of any one identifier in ``terms``."""
+    words = _identifier_words(f"{item.title}\n{item.body}")
+    return any(wanted and wanted <= words for wanted in map(_identifier_words, terms))
+
+
+def _duplicate_identifiers(
+    repository: str, *, target: str, component: str, code: str | None
+) -> tuple[str, ...]:
+    """Return the identifiers that make a remote item a possible duplicate.
+
+    Any one of them is enough. The package name is left out in the package's own
+    repository, where it describes nearly every item, unless nothing else is recorded.
+    """
+    specific = tuple(value for value in (code, component) if value and _identifier_words(value))
+    named = _identifier_words(target)
+    if not named or (specific and named <= _identifier_words(repository.rpartition("/")[2])):
+        return specific
+    return (*specific, target)
 
 
 def fold_duplicate_coverage(candidates: Sequence[DuplicateCandidate]) -> DuplicateCoverage:
@@ -350,19 +371,12 @@ def _production_duplicate_preflight(
         scope, policies = _load_investigation_scope(connection, issue_id)
     finally:
         connection.close()
-    terms: tuple[str, ...] = ()
-    for value in (row[2], row[1], row[0]):
-        if value is None:
-            continue
-        terms = tuple(
-            dict.fromkeys(
-                token
-                for token in re.findall(r"[a-z0-9]+", str(value).casefold())
-                if len(token) >= 2
-            )
-        )
-        if terms:
-            break
+    terms = _duplicate_identifiers(
+        repository,
+        target=str(row[0]),
+        component=str(row[1]),
+        code=None if row[2] is None else str(row[2]),
+    )
     if not terms:
         raise PublicationError("duplicate_identifier_required")
     coverage = discover_duplicate_candidates(
@@ -692,9 +706,12 @@ def _proof_problem(connection: sqlite3.Connection, issue_id: str, claim_id: str)
     except PublicationError as error:
         return error.code
     now = datetime.now(UTC)
-    for verifier, verified_at in connection.execute(
+    records = connection.execute(
         "SELECT verifier, verified_at FROM verification_records WHERE claim_id=?", (claim_id,)
-    ):
+    ).fetchall()
+    if not records:
+        return "verification_sources_incomplete"
+    for verifier, verified_at in records:
         if str(verifier) not in policy.verification_sources:
             return "verification_source_unapproved"
         try:
@@ -1048,6 +1065,23 @@ def _attribution_status(issue: Issue, authority: AuthorityResult) -> str:
     )
 
 
+def _link_existing(connection: sqlite3.Connection, issue_id: str, issue: Issue) -> None:
+    """Link a verified existing issue, unless a send may have happened or a link exists."""
+    links = connection.execute(
+        "SELECT repository, issue_number FROM issue_links WHERE issue_id=?", (issue_id,)
+    ).fetchall()
+    if links and links != [(issue.repo, issue.number)]:
+        raise PublicationError("issue_already_linked")
+    action = _load_create_action(connection, issue_id)
+    if action is not None:
+        if str(action[3]) != "prepared":
+            raise PublicationError("pending_reconciliation")
+        _retire_prepared(connection, action, str(action[8]), "linked_existing_issue")
+    connection.execute(
+        "INSERT OR IGNORE INTO issue_links VALUES (?, ?, ?)", (issue_id, issue.repo, issue.number)
+    )
+
+
 def _record_reuse(
     db_path: Path | None,
     *,
@@ -1055,6 +1089,7 @@ def _record_reuse(
     authority: AuthorityResult,
     caller_actor: str | None,
     caller_reference: str | None,
+    link: bool = False,
 ) -> None:
     if authority.grant_id is None or authority.policy_revision is None:
         raise PublicationError("authority_incomplete")
@@ -1085,6 +1120,8 @@ def _record_reuse(
     connection = open_intake_db(db_path)
     try:
         with write_transaction(connection):
+            if link:
+                _link_existing(connection, str(authority.issue_id), issue)
             connection.execute(
                 """
                 INSERT OR IGNORE INTO publication_actions (
@@ -1104,7 +1141,10 @@ def _record_reuse(
                     authority.revocation_generation,
                     binding,
                     json.dumps(
-                        {"kind": "verified_link", "number": issue.number},
+                        {
+                            "kind": "explicit_link" if link else "verified_link",
+                            "number": issue.number,
+                        },
                         separators=(",", ":"),
                     ),
                     caller_actor,
@@ -1275,7 +1315,93 @@ def ensure_issue(
             number=disposition.qualifying_issue,
             next_action="review_duplicate_evidence",
         )
-    number = int(matching[0][1])
+    return _reuse_issue(
+        db_path,
+        number=int(matching[0][1]),
+        authority=authority,
+        caller_actor=caller_actor,
+        caller_reference=caller_reference,
+    )
+
+
+def link_issue(
+    db_path: Path | None,
+    *,
+    issue_id: str,
+    number: int,
+    caller_actor: str | None = None,
+    caller_reference: str | None = None,
+) -> PublicationResult:
+    """Link one named open issue in the policy's destination after verifying it.
+
+    Nothing is posted. The issue must satisfy the same checks as reuse, an existing link is
+    never replaced, and a send whose outcome is uncertain must be reconciled first.
+    """
+    selected_db = default_db_path() if db_path is None else db_path
+    authority = resolve_authority(
+        db_path,
+        issue_id=issue_id,
+        immediate_remediation=True,
+        caller_actor=caller_actor,
+        caller_reference=caller_reference,
+    )
+    connection = open_intake_db(selected_db)
+    try:
+        action = _load_create_action(connection, issue_id)
+        links = connection.execute(
+            "SELECT repository, issue_number FROM issue_links WHERE issue_id=?", (issue_id,)
+        ).fetchall()
+    finally:
+        connection.close()
+    if authority.status != "authorized" or links == [(authority.repository, number)]:
+        # Without a profile this can only report stored state or verify the same link.
+        return ensure_issue(
+            db_path,
+            issue_id=issue_id,
+            caller_actor=caller_actor,
+            caller_reference=caller_reference,
+        )
+    if authority.repository is None:
+        return _blocked(issue_id, "destination_required", authority=authority)
+    if links:
+        return _blocked(
+            issue_id,
+            "issue_already_linked",
+            authority=authority,
+            repository=str(links[0][0]),
+            number=int(links[0][1]),
+            next_action="review_duplicate_evidence",
+        )
+    if action is not None and str(action[3]) != "prepared":
+        return _result_pending(issue_id, authority, "pending_reconciliation")
+    try:
+        return _reuse_issue(
+            db_path,
+            number=number,
+            authority=authority,
+            caller_actor=caller_actor,
+            caller_reference=caller_reference,
+            link=True,
+        )
+    except PublicationError as error:
+        if error.code == "pending_reconciliation":
+            return _result_pending(issue_id, authority, error.code)
+        return _blocked(issue_id, error.code, authority=authority, repository=authority.repository)
+
+
+def _reuse_issue(
+    db_path: Path | None,
+    *,
+    number: int,
+    authority: AuthorityResult,
+    caller_actor: str | None,
+    caller_reference: str | None,
+    link: bool = False,
+) -> PublicationResult:
+    """Verify one existing issue under current authority and record its reuse."""
+    issue_id = str(authority.issue_id)
+    if authority.repository is None:
+        return _blocked(issue_id, "destination_required", authority=authority)
     try:
         issue = read_issue(authority.repository, number)
     except GitHubError:
@@ -1342,6 +1468,7 @@ def ensure_issue(
         authority=refreshed,
         caller_actor=caller_actor,
         caller_reference=caller_reference,
+        link=link,
     )
     final = resolve_authority(db_path, issue_id=issue_id, immediate_remediation=True)
     if final.status != "authorized" or _authority_dispatch_identity(
@@ -1645,6 +1772,33 @@ def _local_confirmed_result(
     )
 
 
+def _retire_prepared(
+    connection: sqlite3.Connection, action: tuple[object, ...], evidence: str, reason: str
+) -> None:
+    """Move one unsent create to history if it is still exactly the action given."""
+    condition = "action_id=? AND action_kind='create' AND state='prepared' AND version=?"
+    identity = (str(action[0]), int(str(action[11])))
+    connection.execute(
+        f"""
+        INSERT INTO publication_invalidations (
+            action_id, issue_id, repository, operation_id, policy_revision,
+            grant_id, grant_generation, binding_digest, match_evidence_json,
+            caller_actor, caller_reference, version, prepared_at,
+            reason_code, invalidated_at
+        )
+        SELECT action_id, issue_id, repository, operation_id, policy_revision,
+               grant_id, grant_generation, binding_digest, ?,
+               caller_actor, caller_reference, version, prepared_at, ?, ?
+        FROM publication_actions WHERE {condition}
+        """,  # noqa: S608
+        (evidence, reason, datetime.now(UTC).isoformat().replace("+00:00", "Z"), *identity),
+    )
+    connection.execute(
+        f"DELETE FROM publication_actions WHERE {condition}",  # noqa: S608
+        identity,
+    )
+
+
 def _invalidate_prepared_action(
     db_path: Path,
     *,
@@ -1659,8 +1813,6 @@ def _invalidate_prepared_action(
     Only ``prepared`` proves nothing was sent, so the move is conditional on that exact
     state, version and binding. This call still creates nothing; a later one may prepare.
     """
-    condition = "action_id=? AND action_kind='create' AND state='prepared' AND version=?"
-    identity = (str(action[0]), int(str(action[11])))
     evidence = str(action[8])
     if matches:
         evidence = json.dumps(
@@ -1672,30 +1824,7 @@ def _invalidate_prepared_action(
     connection = open_intake_db(db_path)
     try:
         with write_transaction(connection):
-            connection.execute(
-                f"""
-                INSERT INTO publication_invalidations (
-                    action_id, issue_id, repository, operation_id, policy_revision,
-                    grant_id, grant_generation, binding_digest, match_evidence_json,
-                    caller_actor, caller_reference, version, prepared_at,
-                    reason_code, invalidated_at
-                )
-                SELECT action_id, issue_id, repository, operation_id, policy_revision,
-                       grant_id, grant_generation, binding_digest, ?,
-                       caller_actor, caller_reference, version, prepared_at, ?, ?
-                FROM publication_actions WHERE {condition}
-                """,  # noqa: S608
-                (
-                    evidence,
-                    reason,
-                    datetime.now(UTC).isoformat().replace("+00:00", "Z"),
-                    *identity,
-                ),
-            )
-            connection.execute(
-                f"DELETE FROM publication_actions WHERE {condition}",  # noqa: S608
-                identity,
-            )
+            _retire_prepared(connection, action, evidence, reason)
     finally:
         connection.close()
     return PublicationResult(

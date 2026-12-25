@@ -299,6 +299,22 @@ prepared/dispatching actions are loaded first; uncertain actions reconcile their
 and can never reopen POST. A duplicate found by that last check stops the create, returns the matching
 issue with `review_duplicate_evidence`, and is kept with the retired action.
 
+A remote issue or pull request counts as a possible duplicate when its title or body contains every
+word of the recorded diagnostic code, of the component, or of the package name. The package name is
+left out when the destination is that package's own repository, unless nothing else is recorded. An
+open match stops at `confirmed_open_issue` and is never linked automatically. If it is the same
+problem, name it explicitly:
+
+```sh
+incedental link-issue "$ISSUE_ID" --number 55 --db "$DB" \
+  --caller-actor "agent:audit-only" --caller-reference "task:audit-only"
+```
+
+`link-issue` posts nothing and needs the same current grant. It reads that issue in the policy's
+destination and links it only when it is open, is not a pull request, and carries the required
+attribution. It never replaces an existing link (`issue_already_linked`), retires an unsent prepared
+create, and refuses while an earlier send is unreconciled.
+
 A prepared action is the only state that proves nothing was sent. When its bound grant, policy,
 proof or payload no longer matches current state, for example after a grant renewal, that call
 creates nothing: it moves the action to `publication_invalidations`, and returns its reason (such

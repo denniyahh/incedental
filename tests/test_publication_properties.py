@@ -39,6 +39,7 @@ from incedental.authority import (
     revoke_task_grant,
 )
 from incedental.decisions import PolicyResult
+from incedental.github import RepositoryItem
 from incedental.intake_db import initialize_schema, open_intake_db, write_transaction
 from incedental.publication import DuplicateCandidate, fold_duplicate_coverage
 
@@ -231,54 +232,6 @@ def test_uncovered_coordinates_never_inherit_active_policy(covered: int, uncover
 
 @settings(max_examples=40, deadline=None)
 @given(
-    field=st.sampled_from(
-        (
-            "destination",
-            "title",
-            "body",
-            "labels",
-            "operation_id",
-            "policy_revision",
-            "grant_id",
-            "grant_generation",
-            "investigation_generation",
-            "observation_ids",
-            "text_digests",
-            "caller_actor",
-            "caller_reference",
-            "search_generation",
-        )
-    ),
-    suffix=st.from_regex(r"[A-Za-z0-9]{1,12}", fullmatch=True),
-)
-def test_binding_retry_inventory_properties(field: str, suffix: str) -> None:
-    baseline: dict[str, object] = {
-        "destination": "example/project",
-        "title": "Benign failure",
-        "body": "Public body",
-        "labels": ["bug"],
-        "operation_id": "a" * 32,
-        "policy_revision": "r1",
-        "grant_id": "g1",
-        "grant_generation": 0,
-        "investigation_generation": "i1",
-        "observation_ids": ["obs-1"],
-        "text_digests": ["digest-1"],
-        "caller_actor": "agent:test",
-        "caller_reference": "request:test",
-        "search_generation": "search-1",
-    }
-    changed = dict(baseline)
-    value = changed[field]
-    changed[field] = [*value, suffix] if isinstance(value, list) else f"{value}-{suffix}"
-
-    assert publication_module.publication_action_binding(changed) != (
-        publication_module.publication_action_binding(baseline)
-    )
-
-
-@settings(max_examples=40, deadline=None)
-@given(
     version=st.from_regex(r"[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}", fullmatch=True),
     affix=st.from_regex(r"[A-Za-z]{1,6}", fullmatch=True),
 )
@@ -365,7 +318,7 @@ def sealed_stores(tmp_path_factory: pytest.TempPathFactory) -> Mapping[str, Path
     state=st.sampled_from(SEALED_STATES),
     loss=st.sampled_from(("revoked", "expired", "not_current")),
     seconds=st.integers(min_value=60, max_value=10**8),
-    entry=st.sampled_from(("ensure", "publish")),
+    entry=st.sampled_from(("ensure", "publish", "link")),
 )
 def test_no_current_grant_means_no_github_contact(
     sealed_stores: Mapping[str, Path], state: str, loss: str, seconds: int, entry: str
@@ -398,6 +351,8 @@ def test_no_current_grant_means_no_github_contact(
         ) as remote:
             if entry == "ensure":
                 result = publication_module.ensure_issue(db, issue_id="issue-1")
+            elif entry == "link":
+                result = publication_module.link_issue(db, issue_id="issue-1", number=7)
             else:
                 result = publication_module.publish_novel_issue(
                     db,
@@ -696,3 +651,48 @@ def test_linked_issue_stays_reusable_across_grant_renewals(
         assert len(_query(db, "SELECT 1 FROM publication_actions")) == renewals + 1
         assert len(_query(db, "SELECT 1 FROM publication_effects")) == 1
         assert _post_calls(fake_gh) == []
+
+
+@settings(max_examples=60, deadline=None)
+@given(index=st.integers(min_value=0, max_value=100), suffix=st.text(min_size=1, max_size=12))
+def test_binding_retry_inventory_properties(
+    sealed_stores: Mapping[str, Path], index: int, suffix: str
+) -> None:
+    """Changing any one field of a really prepared action changes its binding."""
+    [(evidence, digest)] = _query(
+        sealed_stores["prepared"],
+        "SELECT match_evidence_json, binding_digest FROM publication_actions",
+    )
+    material = json.loads(str(evidence))
+    field = sorted(material)[index % len(material)]
+    value = material[field]
+    material[field] = [*value, suffix] if isinstance(value, list) else [value, suffix]
+
+    assert publication_module.publication_action_binding(material) != digest
+
+
+_IDENTIFIER = st.from_regex(r"[A-Za-z][A-Za-z0-9]{1,8}([-_.][A-Za-z0-9]{2,8}){0,2}", fullmatch=True)
+
+
+@settings(max_examples=100, deadline=None)
+@given(
+    code=st.none() | _IDENTIFIER,
+    component=_IDENTIFIER,
+    target=_IDENTIFIER,
+    pick=st.integers(min_value=0, max_value=2),
+    before=st.text(max_size=20),
+    after=st.text(max_size=20),
+)
+def test_issue_naming_any_used_identifier_is_always_a_candidate(
+    code: str | None, component: str, target: str, pick: int, before: str, after: str
+) -> None:
+    """Wording around an identifier never hides a possible duplicate."""
+    identifiers = publication_module._duplicate_identifiers(
+        "example/project", target=target, component=component, code=code
+    )
+    assert {component, *([code] if code else [])} <= set(identifiers)
+    named = identifiers[pick % len(identifiers)]
+    item = RepositoryItem(
+        "example/project", 7, "issue", "open", "Report", f"{before} {named.upper()} {after}"
+    )
+    assert publication_module._candidate_matches(item, identifiers)

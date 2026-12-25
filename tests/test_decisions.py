@@ -59,13 +59,15 @@ def _set_legacy_schema(connection: sqlite3.Connection, version: int) -> None:
         "observations_project_repository_name",
         "observations_target_filter",
     ):
-        connection.execute(f"DROP INDEX IF EXISTS {index}")
+        if version < 3:
+            connection.execute(f"DROP INDEX IF EXISTS {index}")
     for trigger in (
         "applicability_binding_invalidate_delete",
         "applicability_binding_invalidate_replace",
         "applicability_binding_invalidate_update",
     ):
-        connection.execute(f"DROP TRIGGER IF EXISTS {trigger}")
+        if version < 3:
+            connection.execute(f"DROP TRIGGER IF EXISTS {trigger}")
     for table in (
         "publication_invalidations",
         "publication_effects",
@@ -83,7 +85,8 @@ def _set_legacy_schema(connection: sqlite3.Connection, version: int) -> None:
         "upstream_decision_applicability",
         "upstream_decisions",
     ):
-        connection.execute(f"DROP TABLE IF EXISTS {table}")
+        if version < 3 or not table.startswith("upstream_"):
+            connection.execute(f"DROP TABLE IF EXISTS {table}")
     if version == 1:
         connection.execute("DROP TRIGGER IF EXISTS observations_pending_processing_state")
         for table in (
@@ -1029,3 +1032,64 @@ def test_superseded_fix_cannot_drive_policy_at_any_coordinate(
     assert not any(
         entry.active for entry in result.timeline if entry.decision_id == fix.decision_id
     )
+
+
+@pytest.mark.parametrize("starting_version", [1, 2, 3])
+def test_schema_four_migration_preserves_every_earlier_row(
+    tmp_path: Path, starting_version: int
+) -> None:
+    db = _private_db(tmp_path)
+    _seed_issue(db)
+    _record(db, _payload())
+    connection = intake_db.open_intake_db(db)
+    with intake_db.write_transaction(connection):
+        connection.execute(
+            "INSERT INTO observations (observation_id, submission_key, caller_hash, caller_json, "
+            "receipt_json, accepted_at, title, observed_behavior, external_links_json) "
+            "VALUES ('obs-1', 'key-1', 'hash', '{}', X'7B0A7D', 'now', 'title', 'private', '[]')"
+        )
+        connection.execute("INSERT INTO publishable_texts VALUES ('obs-1', 'public')")
+        connection.execute("INSERT INTO issue_links VALUES ('issue-1', 'example/project', 41)")
+        connection.execute(
+            "INSERT INTO issue_applicability "
+            "(id, issue_id, dependency_version, version_independent, evidence) "
+            "VALUES ('scope-1', 'issue-1', '1.0', 0, 'synthetic')"
+        )
+        connection.execute(
+            "INSERT INTO issue_guidance VALUES ('issue-1', 'known', 'Pin it', 'scope-1')"
+        )
+        connection.execute(
+            "INSERT INTO authorization_events VALUES ('event-1', 'issue-1', 'now', 'yes', 'ref')"
+        )
+    connection.execute("PRAGMA foreign_keys = OFF")
+    _set_legacy_schema(connection, starting_version)
+    connection.execute("PRAGMA foreign_keys = ON")
+
+    def snapshot() -> dict[str, list[tuple[object, ...]]]:
+        return {
+            str(name): sorted(connection.execute(f'SELECT * FROM "{name}"').fetchall(), key=repr)  # noqa: S608
+            for (name,) in connection.execute(
+                "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            ).fetchall()
+        }
+
+    before = snapshot()
+    filled = {name for name, rows in before.items() if rows}
+    assert {"issues", "observations", "publishable_texts"} <= filled
+    assert ("issue_links" in filled) is (starting_version >= 2)
+    assert ("upstream_decisions" in filled) is (starting_version == 3)
+
+    def fail(number: int) -> None:
+        if number == 5:
+            raise RuntimeError("injected migration fault")
+
+    with pytest.raises(RuntimeError, match="injected"), intake_db.write_transaction(connection):
+        intake_db.migrate_schema(connection, after_statement=fail)
+    assert snapshot() == before
+
+    with intake_db.write_transaction(connection):
+        intake_db.migrate_schema(connection)
+    after = snapshot()
+    assert {name: after[name] for name in before} == before
+    assert connection.execute("PRAGMA user_version").fetchone() == (4,)
+    connection.close()
