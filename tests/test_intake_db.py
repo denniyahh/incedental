@@ -118,8 +118,8 @@ def test_v1_store_upgrades_atomically_preserving_rows_and_receipt(tmp_path: Path
 
     connection = intake_db.open_intake_db(db)
 
-    assert intake_db.DATABASE_SCHEMA_VERSION == 3
-    assert connection.execute("PRAGMA user_version").fetchone() == (3,)
+    assert intake_db.DATABASE_SCHEMA_VERSION == 4
+    assert connection.execute("PRAGMA user_version").fetchone() == (4,)
     assert connection.execute("SELECT issue_id FROM issues").fetchone() == ("issue-1",)
     assert connection.execute(
         "SELECT observation_id, receipt_json FROM observations"
@@ -204,7 +204,7 @@ def test_missing_required_v1_table_is_refused_without_migration(tmp_path: Path) 
     assert db.read_bytes() == before
 
 
-def test_fresh_schema_uses_v3_constraints_and_pending_trigger(tmp_path: Path) -> None:
+def test_fresh_schema_uses_v4_constraints_and_pending_trigger(tmp_path: Path) -> None:
     db = _private_db(tmp_path)
     connection = intake_db.open_intake_db(db)
     with intake_db.write_transaction(connection):
@@ -214,7 +214,7 @@ def test_fresh_schema_uses_v3_constraints_and_pending_trigger(tmp_path: Path) ->
             "receipt_json, accepted_at, title, observed_behavior, external_links_json) "
             "VALUES ('obs-new', 'key-new', 'hash', '{}', X'7B7D', 'now', 'title', 'private', '[]')"
         )
-    assert connection.execute("PRAGMA user_version").fetchone() == (3,)
+    assert connection.execute("PRAGMA user_version").fetchone() == (4,)
     assert connection.execute("SELECT * FROM processing_state").fetchone() == (
         "obs-new",
         "pending",
@@ -243,6 +243,59 @@ def test_private_modes_hold_under_permissive_umask_with_live_journal(tmp_path: P
         connection.close()
     finally:
         os.umask(old_umask)
+
+
+def test_optional_journal_uses_one_metadata_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = _private_db(tmp_path)
+    db.touch(mode=0o600)
+    journal = Path(f"{db}-journal")
+    journal.touch(mode=0o600)
+    original_lstat = Path.lstat
+    journal_lookups = 0
+
+    def disappearing_after_snapshot(path: Path) -> os.stat_result:
+        nonlocal journal_lookups
+        if path == journal:
+            journal_lookups += 1
+            if journal_lookups > 1:
+                raise FileNotFoundError(journal)
+        return original_lstat(path)
+
+    monkeypatch.setattr(Path, "lstat", disappearing_after_snapshot)
+
+    intake_db._require_private_sidecars(db)
+
+    assert journal_lookups == 1
+
+
+def test_readonly_optional_journal_can_disappear_before_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = _private_db(tmp_path)
+    connection = intake_db.open_intake_db(db)
+    with intake_db.write_transaction(connection):
+        intake_db.initialize_schema(connection)
+    connection.close()
+    journal = Path(f"{db}-journal")
+    journal.touch(mode=0o600)
+    original_lstat = Path.lstat
+    journal_lookups = 0
+
+    def disappearing_journal(path: Path) -> os.stat_result:
+        nonlocal journal_lookups
+        if path == journal:
+            journal_lookups += 1
+            raise FileNotFoundError(journal)
+        return original_lstat(path)
+
+    monkeypatch.setattr(Path, "lstat", disappearing_journal)
+
+    readonly = intake_db.open_readonly_intake_db(db)
+    readonly.close()
+
+    assert journal_lookups == 1
 
 
 @pytest.mark.parametrize("unsafe", ["symlink", "hardlink", "parent", "sidecar"])

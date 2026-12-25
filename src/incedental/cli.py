@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import re
 import sqlite3
 import sys
 import unicodedata
@@ -9,6 +10,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import NoReturn, cast
 
+from incedental.authority import AuthorityError, record_repository_policy, resolve_authority
 from incedental.cluster import cluster_output
 from incedental.config import Profile, ProfileError, ProfileReadError, load_profile
 from incedental.decisions import DecisionError, read_decision_file, record_decision
@@ -45,7 +47,8 @@ from incedental.parser import (
     parse_output,
     read_input,
 )
-from incedental.pii import MAX_PII_BYTES, ScanError, pii_output, scan_input
+from incedental.pii import MAX_PII_BYTES, ScanError, patterns_digest, pii_output, scan_input
+from incedental.publication import PublicationError, ensure_issue, link_issue
 from incedental.template import TemplateReadError, render_template, template_output
 
 SUBCOMMANDS: tuple[str, ...] = (
@@ -62,6 +65,10 @@ LOCAL_SUBCOMMANDS: tuple[str, ...] = (
     "brief",
     "check",
     "record-decision",
+    "record-policy",
+    "ensure-issue",
+    "link-issue",
+    "route-authority",
     "list",
     "search",
     "show",
@@ -114,6 +121,24 @@ def build_parser() -> argparse.ArgumentParser:
     commands["record-decision"].add_argument("--input", metavar="FILE", default=None)
     commands["record-decision"].add_argument("--db", metavar="PATH", default=None)
     commands["record-decision"].add_argument("--format", default="json")
+    commands["record-policy"].add_argument("--input", metavar="FILE", default=None)
+    commands["record-policy"].add_argument("--db", metavar="PATH", default=None)
+    commands["record-policy"].add_argument("--format", default="json")
+    for name in ("ensure-issue", "link-issue"):
+        commands[name].add_argument("issue_id", metavar="ISSUE_ID")
+        commands[name].add_argument("--db", metavar="PATH", default=None)
+        commands[name].add_argument("--caller-actor")
+        commands[name].add_argument("--caller-reference")
+        commands[name].add_argument("--format", default="json")
+    commands["link-issue"].add_argument("--number", required=True, metavar="N")
+    commands["route-authority"].add_argument("issue_id", metavar="ISSUE_ID")
+    commands["route-authority"].add_argument("--db", metavar="PATH", default=None)
+    commands["route-authority"].add_argument("--immediate-remediation", action="store_true")
+    commands["route-authority"].add_argument("--reporting-project")
+    commands["route-authority"].add_argument("--reporting-fork")
+    commands["route-authority"].add_argument("--caller-actor")
+    commands["route-authority"].add_argument("--caller-reference")
+    commands["route-authority"].add_argument("--format", default="json")
     commands["list"].add_argument("--db", metavar="PATH", default=None)
     commands["list"].add_argument("--resource", required=True)
     commands["list"].add_argument("--project")
@@ -279,6 +304,268 @@ def _run_record_decision(
         sys.stderr.buffer.write(error.output())
         return error.exit_code
     sys.stdout.write(json.dumps(event.as_dict(), separators=(",", ":"), ensure_ascii=True) + "\n")
+    return ExitCode.OK
+
+
+def _strict_json_object(input_path: str | None) -> dict[str, object]:
+    limit = 64 * 1024
+    try:
+        if input_path is None or input_path == "-":
+            raw = sys.stdin.buffer.read(limit + 1)
+        else:
+            raw = read_input(Path(input_path), limit, require_regular=True)
+    except InputError as error:
+        raise AuthorityError("policy_input_too_large", field="input") from error
+    except (OSError, InputReadError) as error:
+        raise AuthorityError("policy_input_unavailable", field="input") from error
+    if len(raw) > limit:
+        raise AuthorityError("policy_input_too_large", field="input")
+
+    def object_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        result: dict[str, object] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate key")
+            result[key] = value
+        return result
+
+    try:
+        document = json.loads(raw, object_pairs_hook=object_pairs)
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError) as error:
+        raise AuthorityError("invalid_policy_json", field="input") from error
+    if not isinstance(document, dict):
+        raise AuthorityError("invalid_policy_json", field="input")
+    return cast(dict[str, object], document)
+
+
+def _run_record_policy(
+    *, input_path: str | None, db_path: Path | None, output_format: str, config: str | None
+) -> int:
+    if output_format != "json":
+        failure: dict[str, object] = {"code": "invalid_value", "field": "format"}
+        sys.stderr.write(json.dumps(failure, separators=(",", ":")) + "\n")
+        return ExitCode.VALIDATION
+    try:
+        document = _strict_json_object(input_path)
+        required = {
+            "schema_version",
+            "issue_id",
+            "repository",
+            "ownership",
+            "permissions",
+            "destination",
+            "rule_source",
+            "rule_revision",
+            "template_required",
+            "attribution",
+        }
+        optional = {
+            "valid_from",
+            "valid_until",
+            "authorized_labels",
+            "verification_sources",
+            "verification_freshness_seconds",
+            "template_profile",
+            "template_digest",
+            "template_fields",
+            "no_template_rule",
+        }
+        if (
+            not required <= set(document)
+            or not set(document) <= required | optional
+            or document.get("schema_version") != 1
+        ):
+            raise AuthorityError("invalid_policy_document", field="input")
+        permissions = document["permissions"]
+        attribution = document["attribution"]
+        if not isinstance(permissions, dict) or set(permissions) != {
+            "filing",
+            "commenting",
+            "remediation",
+        }:
+            raise AuthorityError("invalid_policy_document", field="permissions")
+        if not isinstance(attribution, dict) or set(attribution) != {
+            "section",
+            "fields",
+            "exempt",
+        }:
+            raise AuthorityError("invalid_policy_document", field="attribution")
+        fields = attribution["fields"]
+        if not isinstance(fields, dict) or not all(
+            isinstance(key, str) and isinstance(value, str) for key, value in fields.items()
+        ):
+            raise AuthorityError("invalid_policy_document", field="attribution.fields")
+        for name in ("authorized_labels", "verification_sources"):
+            entries = document.get(name, [])
+            if not isinstance(entries, list) or not all(isinstance(item, str) for item in entries):
+                raise AuthorityError("invalid_policy_document", field=name)
+        template_map = document.get("template_fields", {})
+        if not isinstance(template_map, dict) or not all(
+            isinstance(value, str) for value in template_map.values()
+        ):
+            raise AuthorityError("invalid_policy_document", field="template_fields")
+        result = record_repository_policy(
+            db_path,
+            issue_id=cast(str, document["issue_id"]),
+            repository=cast(str, document["repository"]),
+            ownership=cast(str, document["ownership"]),
+            filing_permitted=cast(bool, permissions["filing"]),
+            commenting_permitted=cast(bool, permissions["commenting"]),
+            remediation_permitted=cast(bool, permissions["remediation"]),
+            destination=cast(str, document["destination"]),
+            rule_source=cast(str, document["rule_source"]),
+            rule_revision=cast(str, document["rule_revision"]),
+            template_required=cast(bool, document["template_required"]),
+            attribution_section=cast(str | None, attribution["section"]),
+            attribution_fields=cast(dict[str, str], fields),
+            attribution_exempt=cast(bool, attribution["exempt"]),
+            valid_from=cast(str | None, document.get("valid_from")),
+            valid_until=cast(str | None, document.get("valid_until")),
+            authorized_labels=cast(list[str], document.get("authorized_labels", [])),
+            verification_sources=cast(
+                list[str], document.get("verification_sources", ["trusted-verifier"])
+            ),
+            verification_freshness_seconds=cast(
+                int, document.get("verification_freshness_seconds", 86400)
+            ),
+            template_profile=cast(str | None, document.get("template_profile")),
+            template_digest=cast(str | None, document.get("template_digest")),
+            template_fields=cast(dict[str, str], document.get("template_fields", {})),
+            no_template_rule=cast(bool | None, document.get("no_template_rule")),
+            screening_digest=(
+                None if config is None else patterns_digest(load_profile(Path(config)).pii_patterns)
+            ),
+        )
+    except ProfileReadError:
+        sys.stderr.write('{"code":"profile_unavailable","field":"config"}\n')
+        return ExitCode.RUNTIME
+    except ProfileError:
+        sys.stderr.write('{"code":"invalid_profile","field":"config"}\n')
+        return ExitCode.VALIDATION
+    except AuthorityError as error:
+        failure = {"code": error.code, "field": error.field}
+        sys.stderr.write(json.dumps(failure, separators=(",", ":"), ensure_ascii=True) + "\n")
+        return ExitCode.VALIDATION
+    except IntakeDatabaseError, sqlite3.Error:
+        sys.stderr.write('{"code":"database_unavailable","field":"db"}\n')
+        return ExitCode.RUNTIME
+    output = {
+        "schema_version": 1,
+        "status": result.status,
+        "issue_id": result.issue_id,
+        "repository": result.repository,
+        "policy_revision": result.policy_revision,
+    }
+    sys.stdout.write(json.dumps(output, separators=(",", ":"), ensure_ascii=True) + "\n")
+    return ExitCode.OK
+
+
+def _run_issue_handoff(args: argparse.Namespace) -> int:
+    linking = args.command == "link-issue"
+    invalid = "format" if args.format != "json" else None
+    if linking and re.fullmatch(r"[1-9][0-9]{0,17}", args.number) is None:
+        invalid = "number"
+    if invalid is not None:
+        failure = {"code": "invalid_value", "field": invalid}
+        sys.stderr.write(json.dumps(failure, separators=(",", ":")) + "\n")
+        return ExitCode.VALIDATION
+    db_path = None if args.db is None else Path(args.db)
+    try:
+        if linking:
+            result = link_issue(
+                db_path,
+                issue_id=args.issue_id,
+                number=int(args.number),
+                caller_actor=args.caller_actor,
+                caller_reference=args.caller_reference,
+            )
+        else:
+            result = ensure_issue(
+                db_path,
+                issue_id=args.issue_id,
+                profile_patterns=(
+                    None if args.config is None else _optional_profile_patterns(args.config)
+                ),
+                caller_actor=args.caller_actor,
+                caller_reference=args.caller_reference,
+            )
+    except (
+        AuthorityError,
+        PublicationError,
+        LookupError,
+        IntakeDatabaseError,
+        sqlite3.Error,
+    ) as error:
+        code = (
+            error.code
+            if isinstance(error, (AuthorityError, PublicationError, LookupError))
+            else "database_unavailable"
+        )
+        result_document = {
+            "schema_version": 1,
+            "issue_id": args.issue_id,
+            "disposition": "blocked",
+            "repository": None,
+            "number": None,
+            "url": None,
+            "attribution_status": "not_checked",
+            "grant": None,
+            "outcome": None,
+            "remediation_authorized": False,
+            "reason_code": code,
+            "next_action": (
+                "provide_profile_config" if isinstance(error, LookupError) else "inspect_authority"
+            ),
+        }
+        exit_code = error.exit_code if isinstance(error, LookupError) else ExitCode.VALIDATION
+        sys.stdout.write(
+            json.dumps(result_document, separators=(",", ":"), ensure_ascii=True) + "\n"
+        )
+        return exit_code
+    result_document = result.as_dict()
+    sys.stdout.write(json.dumps(result_document, separators=(",", ":"), ensure_ascii=True) + "\n")
+    return ExitCode.OK if result_document["disposition"] == "ready" else ExitCode.VALIDATION
+
+
+def _run_route_authority(args: argparse.Namespace) -> int:
+    if args.format != "json":
+        sys.stderr.write('{"code":"invalid_value","field":"format"}\n')
+        return ExitCode.VALIDATION
+    try:
+        result = resolve_authority(
+            None if args.db is None else Path(args.db),
+            issue_id=args.issue_id,
+            immediate_remediation=args.immediate_remediation,
+            reporting_project=args.reporting_project,
+            reporting_fork=args.reporting_fork,
+            caller_actor=args.caller_actor,
+            caller_reference=args.caller_reference,
+        )
+    except (AuthorityError, IntakeDatabaseError, sqlite3.Error) as error:
+        code = error.code if isinstance(error, AuthorityError) else "database_unavailable"
+        document: dict[str, object] = {
+            "schema_version": 1,
+            "issue_id": args.issue_id,
+            "route": "deferred",
+            "reason_code": code,
+            "next_action": "inspect_authority",
+        }
+    else:
+        document = {
+            "schema_version": 1,
+            "issue_id": result.issue_id,
+            "route": result.route,
+            "reason_code": result.reason_code,
+            "next_action": result.next_action,
+            "repository": result.repository,
+            "ownership": result.ownership,
+            "permissions": {
+                "filing": result.filing_permitted,
+                "commenting": result.commenting_permitted,
+                "remediation": result.remediation_permitted,
+            },
+        }
+    sys.stdout.write(json.dumps(document, separators=(",", ":"), ensure_ascii=True) + "\n")
     return ExitCode.OK
 
 
@@ -590,6 +877,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             db_path=None if args.db is None else Path(args.db),
             profile_patterns=decision_patterns,
         )
+    if args.command == "record-policy":
+        return _run_record_policy(
+            input_path=args.input,
+            db_path=None if args.db is None else Path(args.db),
+            output_format=args.format,
+            config=args.config,
+        )
+    if args.command in {"ensure-issue", "link-issue"}:
+        return _run_issue_handoff(args)
+    if args.command == "route-authority":
+        return _run_route_authority(args)
     if args.command in {"list", "search", "show"}:
         if args.format not in {"json", "human"}:
             format_error = LookupError("invalid_value", field="format", rule="json_or_human")
