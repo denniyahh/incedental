@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import re
 import sqlite3
 import sys
 import unicodedata
@@ -47,7 +48,7 @@ from incedental.parser import (
     read_input,
 )
 from incedental.pii import MAX_PII_BYTES, ScanError, pii_output, scan_input
-from incedental.publication import PublicationError, ensure_issue
+from incedental.publication import PublicationError, ensure_issue, link_issue
 from incedental.template import TemplateReadError, render_template, template_output
 
 SUBCOMMANDS: tuple[str, ...] = (
@@ -66,6 +67,7 @@ LOCAL_SUBCOMMANDS: tuple[str, ...] = (
     "record-decision",
     "record-policy",
     "ensure-issue",
+    "link-issue",
     "route-authority",
     "list",
     "search",
@@ -122,11 +124,13 @@ def build_parser() -> argparse.ArgumentParser:
     commands["record-policy"].add_argument("--input", metavar="FILE", default=None)
     commands["record-policy"].add_argument("--db", metavar="PATH", default=None)
     commands["record-policy"].add_argument("--format", default="json")
-    commands["ensure-issue"].add_argument("issue_id", metavar="ISSUE_ID")
-    commands["ensure-issue"].add_argument("--db", metavar="PATH", default=None)
-    commands["ensure-issue"].add_argument("--caller-actor")
-    commands["ensure-issue"].add_argument("--caller-reference")
-    commands["ensure-issue"].add_argument("--format", default="json")
+    for name in ("ensure-issue", "link-issue"):
+        commands[name].add_argument("issue_id", metavar="ISSUE_ID")
+        commands[name].add_argument("--db", metavar="PATH", default=None)
+        commands[name].add_argument("--caller-actor")
+        commands[name].add_argument("--caller-reference")
+        commands[name].add_argument("--format", default="json")
+    commands["link-issue"].add_argument("--number", required=True, metavar="N")
     commands["route-authority"].add_argument("issue_id", metavar="ISSUE_ID")
     commands["route-authority"].add_argument("--db", metavar="PATH", default=None)
     commands["route-authority"].add_argument("--immediate-remediation", action="store_true")
@@ -443,21 +447,35 @@ def _run_record_policy(*, input_path: str | None, db_path: Path | None, output_f
     return ExitCode.OK
 
 
-def _run_ensure_issue(args: argparse.Namespace) -> int:
-    if args.format != "json":
-        failure = {"code": "invalid_value", "field": "format"}
+def _run_issue_handoff(args: argparse.Namespace) -> int:
+    linking = args.command == "link-issue"
+    invalid = "format" if args.format != "json" else None
+    if linking and re.fullmatch(r"[1-9][0-9]{0,17}", args.number) is None:
+        invalid = "number"
+    if invalid is not None:
+        failure = {"code": "invalid_value", "field": invalid}
         sys.stderr.write(json.dumps(failure, separators=(",", ":")) + "\n")
         return ExitCode.VALIDATION
+    db_path = None if args.db is None else Path(args.db)
     try:
-        result = ensure_issue(
-            None if args.db is None else Path(args.db),
-            issue_id=args.issue_id,
-            profile_patterns=(
-                None if args.config is None else _optional_profile_patterns(args.config)
-            ),
-            caller_actor=args.caller_actor,
-            caller_reference=args.caller_reference,
-        )
+        if linking:
+            result = link_issue(
+                db_path,
+                issue_id=args.issue_id,
+                number=int(args.number),
+                caller_actor=args.caller_actor,
+                caller_reference=args.caller_reference,
+            )
+        else:
+            result = ensure_issue(
+                db_path,
+                issue_id=args.issue_id,
+                profile_patterns=(
+                    None if args.config is None else _optional_profile_patterns(args.config)
+                ),
+                caller_actor=args.caller_actor,
+                caller_reference=args.caller_reference,
+            )
     except (
         AuthorityError,
         PublicationError,
@@ -852,8 +870,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             db_path=None if args.db is None else Path(args.db),
             output_format=args.format,
         )
-    if args.command == "ensure-issue":
-        return _run_ensure_issue(args)
+    if args.command in {"ensure-issue", "link-issue"}:
+        return _run_issue_handoff(args)
     if args.command == "route-authority":
         return _run_route_authority(args)
     if args.command in {"list", "search", "show"}:

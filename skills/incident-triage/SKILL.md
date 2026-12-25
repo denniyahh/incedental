@@ -29,6 +29,10 @@ recorded or sent, and a new issue without it stops at `screening_profile_require
 `action_binding_changed` with `retry_publication` means a stale unsent action was retired; run the
 same command once more.
 
+If the result is `confirmed_open_issue`, read the issue it names. Only when it describes the same
+problem, link it with `incedental link-issue ISSUE_ID --number N --db "$DB"`. If it does not, stop and
+report the match to the operator; never link an unrelated issue to get past the check.
+
 Do not edit until the result includes a verified issue number and URL, accepted attribution, and
 `remediation_authorized: true` backed by a fresh operator-issued grant for that exact local issue,
 canonical repository, and `immediate_remediation` action. Caller actor/reference text is audit

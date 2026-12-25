@@ -692,28 +692,47 @@ def _publish(
     )
 
 
-def test_exact_binding_invalidates_each_material_mutation() -> None:
-    baseline = {
-        "destination": REPOSITORY,
-        "title": "Benign failure",
-        "body": "Public body",
-        "labels": ["bug"],
-        "operation_id": "a" * 32,
-        "policy_revision": "r1",
-        "grant_id": "g1",
-        "grant_generation": 0,
-        "investigation_generation": "i1",
-        "observation_ids": ["obs-1"],
-        "text_digests": ["d1"],
-        "caller_actor": "agent:test",
-        "caller_reference": "request:test",
-        "search_generation": "s1",
+def test_exact_binding_invalidates_each_material_mutation(tmp_path: Path, fake_gh: Path) -> None:
+    db = _filing_db(tmp_path)
+    _publish(db, fake_gh, fault="after_prepare")
+    connection = open_intake_db(db)
+    evidence, digest = connection.execute(
+        "SELECT match_evidence_json, binding_digest FROM publication_actions"
+    ).fetchone()
+    connection.close()
+    material = json.loads(str(evidence))
+
+    assert set(material) == {
+        "attribution_fields",
+        "attribution_section",
+        "body",
+        "caller_actor",
+        "caller_reference",
+        "destination",
+        "grant_expiry",
+        "grant_generation",
+        "grant_id",
+        "grant_issuer",
+        "grant_scope",
+        "investigation_generation",
+        "investigation_id",
+        "labels",
+        "no_template_rule",
+        "observation_ids",
+        "operation_id",
+        "policy_revision",
+        "policy_validity",
+        "search_generation",
+        "template_digest",
+        "template_fields",
+        "template_profile",
+        "text_digests",
+        "title",
+        "transport",
     }
-    original = publication.publication_action_binding(baseline)
-    for key in baseline:
-        changed = dict(baseline)
-        changed[key] = ["changed"] if isinstance(changed[key], list) else f"{changed[key]}-changed"
-        assert publication.publication_action_binding(changed) != original
+    assert publication.publication_action_binding(material) == digest
+    for key, value in material.items():
+        assert publication.publication_action_binding({**material, key: [value]}) != digest
 
 
 def test_grant_freshness_blocks_remote_and_final_remediation_handoff(

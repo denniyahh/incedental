@@ -374,7 +374,7 @@ def test_policy_recording_reports_an_unusable_store_without_a_traceback(
     assert json.loads(output.err) == {"code": "database_unavailable", "field": "db"}
 
 
-def test_grant_lost_during_create_stops_remote_reads(
+def test_grant_lost_after_create_stops_the_confirmation_read(
     tmp_path: Path, fake_gh: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     db = _filing_db(tmp_path)
@@ -1172,3 +1172,209 @@ def test_grant_overlap_compares_instants(
             register("second", f"{day}T01:00:00{starts}Z", f"{day}T02:00:00Z")
     else:
         register("second", f"{day}T01:00:00{starts}Z", f"{day}T02:00:00Z")
+
+
+ATTRIBUTED = "Attribution:\nIntroduced by: example-author\n"
+
+
+def _existing(fake_gh: Path, changes: dict[str, object] | None = None) -> None:
+    _seed(fake_gh, [{**_issue(55), "body": ATTRIBUTED, **(changes or {})}])
+
+
+def _link_issue(db: Path, number: int = 55) -> publication.PublicationResult:
+    return publication.link_issue(
+        db,
+        issue_id="issue-1",
+        number=number,
+        caller_actor="agent:test",
+        caller_reference="request:test",
+    )
+
+
+def test_link_issue_adopts_an_existing_open_issue(tmp_path: Path, fake_gh: Path) -> None:
+    db = _publication_db(tmp_path)
+    _existing(fake_gh)
+
+    linked = _link_issue(db)
+
+    assert (linked.disposition, linked.number, linked.outcome) == ("ready", 55, "reused")
+    assert linked.remediation_authorized is True
+    assert _rows(db, "SELECT * FROM issue_links") == [("issue-1", REPOSITORY, 55)]
+    [(state, evidence, actor)] = _rows(
+        db, "SELECT state, match_evidence_json, caller_actor FROM publication_actions"
+    )
+    assert (state, actor) == ("confirmed", "agent:test")
+    assert json.loads(str(evidence)) == {"kind": "explicit_link", "number": 55}
+    assert publication.ensure_issue(db, issue_id="issue-1").number == 55
+    assert _link_issue(db).outcome == "reused"
+    assert len(_rows(db, "SELECT 1 FROM issue_links")) == 1
+    assert _post_calls(fake_gh) == []
+
+
+@pytest.mark.parametrize(
+    ("changes", "reason"),
+    [
+        ({"state": "closed"}, "closed_issue_requires_policy"),
+        ({"body": "No attribution"}, "required_attribution_missing"),
+        ({"pull_request": {}}, "remote_issue_unavailable"),
+    ],
+)
+def test_link_issue_refuses_an_unqualified_issue(
+    tmp_path: Path, fake_gh: Path, changes: dict[str, object], reason: str
+) -> None:
+    db = _publication_db(tmp_path)
+    _existing(fake_gh, changes)
+
+    held = _link_issue(db)
+
+    assert (held.disposition, held.reason_code) == ("blocked", reason)
+    assert held.remediation_authorized is False
+    assert _rows(db, "SELECT 1 FROM issue_links") == []
+    assert _rows(db, "SELECT 1 FROM publication_actions") == []
+
+
+def test_link_issue_never_replaces_another_link(tmp_path: Path, fake_gh: Path) -> None:
+    db = _publication_db(tmp_path)
+    _link(db, fake_gh)
+
+    held = _link_issue(db, 56)
+
+    assert (held.reason_code, held.number) == ("issue_already_linked", 55)
+    assert _rows(db, "SELECT issue_number FROM issue_links") == [(55,)]
+
+
+def test_link_issue_retires_an_unsent_create(tmp_path: Path, fake_gh: Path) -> None:
+    db = _filing_db(tmp_path)
+    assert _publish(db, fake_gh, fault="after_prepare").reason_code == "prepared_for_resume"
+    _existing(fake_gh)
+
+    assert _link_issue(db).outcome == "reused"
+
+    assert _rows(db, "SELECT reason_code FROM publication_invalidations") == [
+        ("linked_existing_issue",)
+    ]
+    assert _rows(db, "SELECT action_kind FROM publication_actions") == [("reuse",)]
+    assert publication.ensure_issue(db, issue_id="issue-1").number == 55
+    assert _post_calls(fake_gh) == []
+
+
+def test_link_issue_never_hides_an_uncertain_send(tmp_path: Path, fake_gh: Path) -> None:
+    db = _filing_db(tmp_path)
+    _publish(db, fake_gh, fault="after_dispatch_claim")
+    _existing(fake_gh)
+
+    held = _link_issue(db)
+
+    assert (held.reason_code, held.next_action) == (
+        "pending_reconciliation",
+        "reconcile_publication",
+    )
+    assert _rows(db, "SELECT state FROM publication_actions") == [("dispatching",)]
+    assert _rows(db, "SELECT 1 FROM issue_links") == []
+
+
+def test_link_issue_records_nothing_when_a_send_starts_during_the_read(
+    tmp_path: Path, fake_gh: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = _filing_db(tmp_path)
+    _existing(fake_gh)
+
+    def read_then_dispatch(repo: str, number: int) -> github.Issue:
+        issue = github.read_issue(repo, number)
+        _publish(db, fake_gh, fault="after_dispatch_claim")
+        return issue
+
+    monkeypatch.setattr(publication, "read_issue", read_then_dispatch)
+
+    held = _link_issue(db)
+
+    assert (held.disposition, held.reason_code) == ("blocked", "pending_reconciliation")
+    assert _rows(db, "SELECT state FROM publication_actions") == [("dispatching",)]
+    assert _rows(db, "SELECT 1 FROM issue_links") == []
+
+
+def test_link_issue_records_nothing_when_the_grant_is_lost_during_the_read(
+    tmp_path: Path, fake_gh: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = _publication_db(tmp_path)
+    _existing(fake_gh)
+
+    def read_then_revoke(repo: str, number: int) -> github.Issue:
+        issue = github.read_issue(repo, number)
+        _revoke(db)
+        return issue
+
+    monkeypatch.setattr(publication, "read_issue", read_then_revoke)
+
+    held = _link_issue(db)
+
+    assert (held.disposition, held.reason_code) == ("blocked", "task_grant_revoked")
+    assert held.remediation_authorized is False
+    assert _rows(db, "SELECT 1 FROM issue_links") == []
+
+
+@pytest.mark.parametrize(
+    ("number", "exit_code"), [("55", ExitCode.OK), ("0", 2), ("-1", 2), ("x", 2), ("9" * 30, 2)]
+)
+def test_link_issue_command(
+    tmp_path: Path,
+    fake_gh: Path,
+    capsys: pytest.CaptureFixture[str],
+    number: str,
+    exit_code: int,
+) -> None:
+    db = _publication_db(tmp_path)
+    _existing(fake_gh)
+
+    status = main(["link-issue", "issue-1", f"--number={number}", "--db", str(db)])
+    output = capsys.readouterr()
+
+    assert status == exit_code
+    if status == ExitCode.OK:
+        assert json.loads(output.out)["number"] == 55
+    else:
+        assert json.loads(output.err) == {"code": "invalid_value", "field": "number"}
+        assert _calls(fake_gh) == []
+
+
+@pytest.mark.parametrize(
+    ("body", "matches"),
+    [
+        ("Fails with E_MISSING", True),
+        ("The resolver cannot produce the artifact", True),
+        ("Breaks when example-lib is installed", True),
+        ("An example of unrelated documentation", False),
+    ],
+)
+def test_duplicates_match_any_recorded_identifier(
+    tmp_path: Path, fake_gh: Path, body: str, matches: bool
+) -> None:
+    db = _publication_db(tmp_path)
+    _seed(fake_gh, [{**_issue(12, title="Build fails"), "body": body}])
+
+    held = publication.ensure_issue(db, issue_id="issue-1", profile_patterns=())
+
+    assert held.reason_code == ("confirmed_open_issue" if matches else "verification_required")
+    assert held.number == (12 if matches else None)
+
+
+@pytest.mark.parametrize("only", [False, True])
+def test_package_name_is_skipped_in_its_own_repository(only: bool) -> None:
+    """Nearly every issue there names the package, so the name identifies nothing."""
+    code, component = (None, "-") if only else ("E_MISSING", "resolver")
+    assert publication._duplicate_identifiers(
+        "example/example-lib", target="example-lib", component=component, code=code
+    ) == (("example-lib",) if only else ("E_MISSING", "resolver"))
+
+
+@pytest.mark.usefixtures("fake_gh")
+def test_completed_claim_without_proof_records_is_not_proof(tmp_path: Path) -> None:
+    db = _filing_db(tmp_path)
+    _execute(db, "DELETE FROM verification_records")
+
+    retried = publication.investigate_novel_issue(
+        db, issue_id="issue-1", verifier=_trusted_verifier(), reproduce=_reproduction
+    )
+
+    assert (retried.status, retried.reason_code) != ("shared", "verified_finding_reused")
+    assert len(_rows(db, "SELECT 1 FROM verification_records")) == 1
