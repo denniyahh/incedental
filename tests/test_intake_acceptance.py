@@ -1408,10 +1408,11 @@ def test_installed_immediate_issue_publication_acceptance(
         root,
         fake_gh,
         "from pathlib import Path; "
-        "from test_publication import _filing_db,_post_calls,_screening_profile; "
+        "from test_publication import _filing_db,_pin_patterns,_post_calls,_screening_profile; "
         "from incedental.cli import main; "
         "import incedental.publication as p,sys; case=Path(sys.argv[1])/'immediate'; "
         "case.mkdir(exist_ok=True); db=_filing_db(case); "
+        "_pin_patterns(db,('never-present-canary',)); "
         "assert main(['ensure-issue','issue-1','--db',str(db)])!=0; "
         "assert _post_calls(Path(sys.argv[2]))==[]; "
         "assert main(['--config',str(_screening_profile(case)),"
@@ -1433,11 +1434,12 @@ def test_installed_public_evidence_controls(
         root,
         fake_gh,
         "from pathlib import Path; "
-        "from test_publication import _filing_db,_publish,_post_calls,_screening_profile; "
+        "from test_publication import "
+        "_filing_db,_pin_patterns,_publish,_post_calls,_screening_profile; "
         "from incedental.cli import main; "
         "from incedental.intake_db import open_intake_db; "
         "import sys; case=Path(sys.argv[1])/'evidence'; case.mkdir(exist_ok=True); "
-        "db=_filing_db(case); "
+        "db=_filing_db(case); _pin_patterns(db,('synthetic resolver',)); "
         "r=_publish(db,Path(sys.argv[2]),patterns=('synthetic resolver',)); "
         "assert r.reason_code=='payload_screening_failed'; "
         "profile=_screening_profile(case,('synthetic resolver',)); "
@@ -1519,13 +1521,14 @@ def test_installed_interruption_retry_posts_once(
         root,
         fake_gh,
         "from pathlib import Path; from test_publication import "
-        "_filing_db,_post_calls,_settings,_screening_profile; "
+        "_filing_db,_pin_patterns,_post_calls,_settings,_screening_profile; "
         "from incedental.cli import main; import sys; "
         "from incedental.authority import revoke_task_grant,register_task_grant; "
         "from incedental.intake_db import open_intake_db; "
         "from datetime import UTC,datetime,timedelta; "
         "root=Path(sys.argv[1]); gh=Path(sys.argv[2]); case=root/'recovery'; "
         "case.mkdir(exist_ok=True); db=_filing_db(case); "
+        "_pin_patterns(db,('never-present-canary',)); "
         "_settings(gh,reply='lost'); "
         "assert main(['--config',str(_screening_profile(case)),"
         "'ensure-issue','issue-1','--db',str(db)])!=0; "

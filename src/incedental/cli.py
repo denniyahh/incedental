@@ -47,7 +47,7 @@ from incedental.parser import (
     parse_output,
     read_input,
 )
-from incedental.pii import MAX_PII_BYTES, ScanError, pii_output, scan_input
+from incedental.pii import MAX_PII_BYTES, ScanError, patterns_digest, pii_output, scan_input
 from incedental.publication import PublicationError, ensure_issue, link_issue
 from incedental.template import TemplateReadError, render_template, template_output
 
@@ -338,7 +338,9 @@ def _strict_json_object(input_path: str | None) -> dict[str, object]:
     return cast(dict[str, object], document)
 
 
-def _run_record_policy(*, input_path: str | None, db_path: Path | None, output_format: str) -> int:
+def _run_record_policy(
+    *, input_path: str | None, db_path: Path | None, output_format: str, config: str | None
+) -> int:
     if output_format != "json":
         failure: dict[str, object] = {"code": "invalid_value", "field": "format"}
         sys.stderr.write(json.dumps(failure, separators=(",", ":")) + "\n")
@@ -430,7 +432,16 @@ def _run_record_policy(*, input_path: str | None, db_path: Path | None, output_f
             template_digest=cast(str | None, document.get("template_digest")),
             template_fields=cast(dict[str, str], document.get("template_fields", {})),
             no_template_rule=cast(bool | None, document.get("no_template_rule")),
+            screening_digest=(
+                None if config is None else patterns_digest(load_profile(Path(config)).pii_patterns)
+            ),
         )
+    except ProfileReadError:
+        sys.stderr.write('{"code":"profile_unavailable","field":"config"}\n')
+        return ExitCode.RUNTIME
+    except ProfileError:
+        sys.stderr.write('{"code":"invalid_profile","field":"config"}\n')
+        return ExitCode.VALIDATION
     except AuthorityError as error:
         failure = {"code": error.code, "field": error.field}
         sys.stderr.write(json.dumps(failure, separators=(",", ":"), ensure_ascii=True) + "\n")
@@ -871,6 +882,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             input_path=args.input,
             db_path=None if args.db is None else Path(args.db),
             output_format=args.format,
+            config=args.config,
         )
     if args.command in {"ensure-issue", "link-issue"}:
         return _run_issue_handoff(args)

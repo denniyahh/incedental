@@ -61,6 +61,19 @@ class AuthorityResult:
     template_digest: str | None = None
     template_fields: Mapping[str, str] | None = None
     no_template_rule: bool = False
+    screening_digest: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class MatchDismissal:
+    """An operator's record that one upstream item is not this local issue's problem."""
+
+    issue_id: str
+    repository: str
+    number: int
+    dismissed_by: str
+    reason: str
+    dismissed_at: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,8 +176,14 @@ def record_repository_policy(
     template_digest: str | None = None,
     template_fields: Mapping[str, str] | None = None,
     no_template_rule: bool | None = None,
+    screening_digest: str | None = None,
 ) -> AuthorityResult:
-    """Record one immutable repository policy and one explicit issue destination."""
+    """Record one immutable repository policy and one explicit issue destination.
+
+    Pointing the issue at a different revision revokes its unrevoked grants: each grant
+    was issued under the policy the operator saw. ``screening_digest`` pins the profile
+    patterns (``pii.patterns_digest``) every new post must be screened with.
+    """
     local_issue = _safe_text(issue_id, "issue_id", limit=200)
     canonical = _repository(repository)
     selected_destination = _repository(destination, "destination")
@@ -224,6 +243,11 @@ def record_repository_policy(
     )
     if selected_digest is not None and re.fullmatch(r"[0-9a-f]{64}", selected_digest) is None:
         _fail("invalid_value", "template_digest")
+    pinned_digest: object = screening_digest
+    if pinned_digest is not None and (
+        not isinstance(pinned_digest, str) or re.fullmatch(r"[0-9a-f]{64}", pinned_digest) is None
+    ):
+        _fail("invalid_value", "screening_digest")
     template_fields_json, normalized_template_fields = _policy_fields(template_fields or {})
     if template_required:
         if (
@@ -316,6 +340,22 @@ def record_repository_policy(
             ).fetchone()
             if existing_constraints is not None and tuple(existing_constraints) != constraints:
                 _fail("policy_replay_conflict", "rule_revision")
+            pinned = connection.execute(
+                """
+                SELECT patterns_digest FROM repository_policy_screening
+                WHERE repository = ? AND revision = ?
+                """,
+                (canonical, revision),
+            ).fetchone()
+            if existing is not None and (None if pinned is None else pinned[0]) != screening_digest:
+                _fail("policy_replay_conflict", "rule_revision")
+            if existing is None and screening_digest is not None:
+                connection.execute(
+                    "INSERT INTO repository_policy_screening VALUES (?, ?, ?)",
+                    (canonical, revision, screening_digest),
+                )
+            if destinations and str(destinations[0][1]) != revision:
+                _revoke_for_policy_change(connection, local_issue, canonical, recorded_at)
             if existing_constraints is None:
                 connection.execute(
                     """
@@ -363,6 +403,94 @@ def record_repository_policy(
         template_digest=selected_digest,
         template_fields=normalized_template_fields,
         no_template_rule=selected_no_template,
+        screening_digest=screening_digest,
+    )
+
+
+_POLICY_CHANGED = "policy_changed"
+
+
+def _revoke_for_policy_change(
+    connection: sqlite3.Connection, issue_id: str, repository: str, recorded_at: str
+) -> None:
+    for grant_id, generation in connection.execute(
+        """
+        SELECT grant_id, revocation_generation FROM task_grants
+        WHERE issue_id = ? AND repository = ? AND revoked_at IS NULL
+        """,
+        (issue_id, repository),
+    ).fetchall():
+        connection.execute(
+            """
+            UPDATE task_grants
+            SET revoked_at = ?, revoked_by = 'repository-policy', revocation_reason = ?,
+                revocation_generation = ?
+            WHERE grant_id = ?
+            """,
+            (recorded_at, _POLICY_CHANGED, int(generation) + 1, grant_id),
+        )
+        connection.execute(
+            """
+            INSERT INTO task_grant_events (
+                event_id, grant_id, event, actor, reason_code, recorded_at, generation
+            ) VALUES (?, ?, 'revoked', 'repository-policy', ?, ?, ?)
+            """,
+            (str(uuid.uuid4()), grant_id, _POLICY_CHANGED, recorded_at, int(generation) + 1),
+        )
+
+
+def dismiss_duplicate_match(
+    db_path: Path | None,
+    *,
+    issue_id: str,
+    repository: str,
+    number: int,
+    actor: str,
+    reason: str,
+) -> MatchDismissal:
+    """Record that one upstream issue or pull request is not this local issue's problem.
+
+    Duplicate checks for this issue then ignore that number; any other match still holds.
+    An exact replay returns the stored record. This is an operator decision, so it has no
+    agent command.
+    """
+    local_issue = _safe_text(issue_id, "issue_id", limit=200)
+    canonical = _repository(repository)
+    item: object = number
+    if not isinstance(item, int) or isinstance(item, bool) or not 0 < item < 10**18:
+        _fail("invalid_value", "number")
+    selected_actor = _safe_text(actor, "actor", limit=200)
+    selected_reason = _safe_text(reason, "reason", limit=200)
+    recorded_at, _ = _now()
+    connection = open_intake_db(db_path)
+    try:
+        with write_transaction(connection):
+            destinations = connection.execute(
+                "SELECT repository FROM issue_destinations WHERE issue_id = ?", (local_issue,)
+            ).fetchall()
+            if len(destinations) != 1:
+                _fail("destination_required" if not destinations else "destination_ambiguous")
+            if str(destinations[0][0]) != canonical:
+                _fail("destination_mismatch", "repository")
+            stored = connection.execute(
+                """
+                SELECT dismissed_by, reason, dismissed_at FROM duplicate_dismissals
+                WHERE issue_id = ? AND repository = ? AND item_number = ?
+                """,
+                (local_issue, canonical, number),
+            ).fetchone()
+            if stored is None:
+                connection.execute(
+                    "INSERT INTO duplicate_dismissals VALUES (?, ?, ?, ?, ?, ?)",
+                    (local_issue, canonical, number, selected_actor, selected_reason, recorded_at),
+                )
+                stored = (selected_actor, selected_reason, recorded_at)
+            elif (str(stored[0]), str(stored[1])) != (selected_actor, selected_reason):
+                _fail("dismissal_conflict", "reason")
+    finally:
+        connection.close()
+    return MatchDismissal(
+        local_issue, canonical, number, str(stored[0]), str(stored[1]), str(stored[2])
     )
 
 
@@ -636,10 +764,13 @@ def _read_authority(connection: sqlite3.Connection, issue_id: str) -> _Authority
                p.attribution_exempt, c.valid_from, c.valid_until,
                c.authorized_labels_json, c.verification_sources_json,
                c.verification_freshness_seconds, c.template_profile,
-               c.template_digest, c.template_fields_json, c.no_template_rule
+               c.template_digest, c.template_fields_json, c.no_template_rule,
+               s.patterns_digest
         FROM repository_policies AS p
         JOIN repository_policy_constraints AS c
           ON c.repository = p.repository AND c.revision = p.revision
+        LEFT JOIN repository_policy_screening AS s
+          ON s.repository = p.repository AND s.revision = p.revision
         WHERE p.repository = ? AND p.revision = ?
         """,
         tuple(destinations[0]),
@@ -647,7 +778,7 @@ def _read_authority(connection: sqlite3.Connection, issue_id: str) -> _Authority
     grants = connection.execute(
         """
         SELECT grant_id, issuer, task_ref, issued_at, expires_at,
-               revoked_at, revocation_generation
+               revoked_at, revocation_generation, revocation_reason
         FROM task_grants
         WHERE issue_id = ? AND repository = ? AND action = ?
         """,
@@ -766,6 +897,7 @@ def _fold_authority(
         template_digest=None if policy[14] is None else str(policy[14]),
         template_fields=template_fields,
         no_template_rule=bool(policy[16]),
+        screening_digest=None if policy[17] is None else str(policy[17]),
     )
     _, valid_from = _instant(base.policy_valid_from, "valid_from")
     _, valid_until = _instant(base.policy_valid_until, "valid_until")
@@ -840,7 +972,11 @@ def _fold_authority(
             _, latest_issued = _instant(latest[3], "issued_at")
             _, latest_expires = _instant(latest[4], "expires_at")
             if latest[5] is not None:
-                reason = "task_grant_revoked"
+                reason = (
+                    "task_grant_policy_changed"
+                    if latest[7] == _POLICY_CHANGED
+                    else "task_grant_revoked"
+                )
             elif now >= latest_expires:
                 reason = "task_grant_expired"
             elif now < latest_issued:

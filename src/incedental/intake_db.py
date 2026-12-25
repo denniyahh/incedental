@@ -52,7 +52,7 @@ _V4_CORE_TABLES = {
     "publication_actions",
     "publication_effects",
 }
-# Readers accept a schema 4 store without ``publication_invalidations``; a writer adds it.
+# Readers accept a schema 4 store without the other late tables; a writer adds them.
 _V4_TABLES = {*_V4_CORE_TABLES, "repository_policy_constraints"}
 
 
@@ -831,11 +831,34 @@ _V4_STATEMENTS = (
         invalidated_at TEXT NOT NULL
     )
     """,
+    """
+    CREATE TABLE repository_policy_screening (
+        repository TEXT NOT NULL,
+        revision TEXT NOT NULL,
+        patterns_digest TEXT NOT NULL CHECK (length(patterns_digest) = 64),
+        PRIMARY KEY (repository, revision),
+        FOREIGN KEY (repository, revision)
+            REFERENCES repository_policies(repository, revision) ON DELETE CASCADE
+    )
+    """,
+    """
+    CREATE TABLE duplicate_dismissals (
+        issue_id TEXT NOT NULL REFERENCES issues(issue_id) ON DELETE CASCADE,
+        repository TEXT NOT NULL,
+        item_number INTEGER NOT NULL CHECK (item_number > 0),
+        dismissed_by TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        dismissed_at TEXT NOT NULL,
+        PRIMARY KEY (issue_id, repository, item_number)
+    )
+    """,
 )
 # Tables added to schema 4 after its first stores existed; an open store gains them in place.
 _V4_LATE_TABLES = {
     "repository_policy_constraints": _V4_STATEMENTS[1],
-    "publication_invalidations": _V4_STATEMENTS[-1],
+    "publication_invalidations": _V4_STATEMENTS[-3],
+    "repository_policy_screening": _V4_STATEMENTS[-2],
+    "duplicate_dismissals": _V4_STATEMENTS[-1],
 }
 
 

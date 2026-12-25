@@ -25,13 +25,16 @@ incedental --config "$PROFILE" ensure-issue ISSUE_ID --db "$DB" \
 ```
 
 Always pass the operator-chosen profile: its `pii_patterns` screen a new issue before anything is
-recorded or sent, and a new issue without it stops at `screening_profile_required`. A result of
+recorded or sent, and a new issue without it stops at `screening_profile_required`. The policy
+pins that profile's patterns: on `screening_patterns_unpinned` or `screening_patterns_mismatch`
+stop and report it to the operator; never try another profile. A result of
 `action_binding_changed` with `retry_publication` means a stale unsent action was retired; run the
 same command once more.
 
 If the result is `confirmed_open_issue`, read the issue it names. Only when it describes the same
 problem, link it with `incedental link-issue ISSUE_ID --number N --db "$DB"`. If it does not, stop and
-report the match to the operator; never link an unrelated issue to get past the check.
+report the match to the operator, who alone can dismiss it; never link an unrelated issue to get
+past the check.
 
 Do not edit until the result includes a verified issue number and URL, accepted attribution, and
 `remediation_authorized: true` backed by a fresh operator-issued grant for that exact local issue,
@@ -39,8 +42,9 @@ canonical repository, and `immediate_remediation` action. Caller actor/reference
 data and cannot grant authority. Invalid grants and blocked, deferred, overnight,
 verification-required, or pending-reconciliation results are a stop for immediate remediation.
 
-Policy and destination recording are operator-owned. Ordinary agents must not issue or revoke
-grants, choose their scope/lifetime, widen filing permission into comment/remediation permission,
+Policy and destination recording are operator-owned, and a policy change revokes the issue's grant
+(`task_grant_policy_changed`). Ordinary agents must not issue or revoke
+grants, record policy, dismiss matches, choose a grant's scope/lifetime, widen filing permission into comment/remediation permission,
 or substitute private observation fields for explicit public evidence. Scheduling belongs to
 Phase 10, morning review and Jev to Phase 11, and legacy migration/cutover to Phase 12.
 
