@@ -2,6 +2,7 @@
 
 import dataclasses
 import json
+import sqlite3
 import subprocess
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -36,6 +37,7 @@ from incedental.intake_db import (
     write_transaction,
 )
 from incedental.models import ExitCode
+from incedental.template import Section
 
 Reproduce = Callable[[publication.InvestigationScope], tuple[publication.ReproductionResult, ...]]
 
@@ -1425,25 +1427,33 @@ def test_reuse_records_nothing_when_the_grant_is_lost_before_the_write(
 def test_policy_and_grant_are_read_as_one_snapshot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A policy and a grant that were never current together never authorize."""
+    """No writer can commit between reading the policy and reading its grants."""
     db = _publication_db(tmp_path)
-    _revoke(db)
-    read = authority._json_string_map
-    switched: list[bool] = []
+    committed: list[bool] = []
 
-    def switch(value: object) -> dict[str, str] | None:
-        if not switched:
-            switched.append(True)
-            _record_revision(db, "policy-no-remediation", remediation_permitted=False)
-            _renew_after_loss(db)
-        return read(value)
+    def write_between(statement: str) -> None:
+        if "FROM task_grants" not in statement:
+            return
+        writer = sqlite3.connect(db, timeout=0, autocommit=True)
+        try:
+            writer.execute("UPDATE task_grants SET revoked_at='2026-01-01T00:00:00Z'")
+            committed.append(True)
+        except sqlite3.OperationalError:
+            committed.append(False)
+        finally:
+            writer.close()
 
-    monkeypatch.setattr(authority, "_json_string_map", switch)
+    def traced(path: Path | None) -> sqlite3.Connection:
+        connection = open_intake_db(path)
+        connection.set_trace_callback(write_between)
+        return connection
+
+    monkeypatch.setattr(authority, "open_intake_db", traced)
 
     seen = authority.resolve_authority(db, issue_id="issue-1", immediate_remediation=True)
 
-    assert switched
-    assert (seen.status, seen.reason_code) == ("blocked", "task_grant_revoked")
+    assert committed == [False]
+    assert seen.status == "authorized"
 
 
 @pytest.mark.usefixtures("fake_gh")
@@ -1506,9 +1516,7 @@ def test_unsendable_public_text_is_a_safe_hold(
     assert capsys.readouterr().err == ""
 
 
-def test_attribution_that_would_fail_after_posting_is_not_posted(
-    tmp_path: Path, fake_gh: Path
-) -> None:
+def test_attribution_is_written_under_the_policy_heading(tmp_path: Path, fake_gh: Path) -> None:
     db = _unverified_db(tmp_path)
     _record_revision(db, "policy-heading", attribution_section="### Attribution")
     verified = publication.investigate_novel_issue(
@@ -1598,3 +1606,175 @@ def test_latest_grant_reason_compares_instants(tmp_path: Path) -> None:
     seen = authority.resolve_authority(db, issue_id="issue-1", immediate_remediation=True)
 
     assert seen.reason_code == "task_grant_expired"
+
+
+@pytest.mark.parametrize(
+    ("public", "heading", "reason"),
+    [
+        (
+            STRUCTURED_PUBLIC.replace("Steps:", "### Attribution\nSteps:"),
+            "### Attribution",
+            "required_attribution_missing",
+        ),
+        (
+            STRUCTURED_PUBLIC.replace("Attribution:\n", "Attribution: "),
+            "Attribution:",
+            "public_report_ambiguous",
+        ),
+        (
+            STRUCTURED_PUBLIC,
+            "### Attribution <!-- incedental-op:old -->",
+            "operation_marker_forbidden",
+        ),
+    ],
+)
+def test_report_that_could_not_be_used_once_posted_is_not_posted(
+    tmp_path: Path, fake_gh: Path, public: str, heading: str, reason: str
+) -> None:
+    db = _publication_db(tmp_path)
+    _execute(db, "UPDATE publishable_texts SET text=?", (public,))
+    _record_revision(db, "policy-heading", attribution_section=heading)
+    verified = publication.investigate_novel_issue(
+        db, issue_id="issue-1", verifier=_trusted_verifier(), reproduce=_reproduction
+    )
+    assert verified.status == "verified"
+
+    held = _publish(db, fake_gh)
+
+    assert (held.remediation_authorized, held.reason_code) == (False, reason)
+    assert _post_calls(fake_gh) == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        f"The build fails.\n\n<!--\n{ATTRIBUTED}-->\n",
+        f"The build fails.\n\n<!--\n{ATTRIBUTED}",
+        f"The build fails.\n\n```text\n{ATTRIBUTED}```\n",
+        "The build fails.\n\n    Attribution:\n    Introduced by: example-author\n",
+        "<!-- note -->Attribution:\nIntroduced by: example-author\n",
+    ],
+)
+def test_attribution_readers_cannot_see_does_not_count(
+    tmp_path: Path, fake_gh: Path, body: str
+) -> None:
+    db = _publication_db(tmp_path)
+    _existing(fake_gh, {"body": body})
+
+    held = _link_issue(db)
+
+    assert (held.reason_code, held.remediation_authorized) == (
+        "required_attribution_missing",
+        False,
+    )
+    assert _rows(db, "SELECT 1 FROM issue_links") == []
+
+
+def test_report_and_proof_come_from_the_same_investigation(
+    tmp_path: Path, fake_gh: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A re-verification between rendering and binding never pairs with the old report."""
+    db = _filing_db(tmp_path)
+    render = publication.render_publication_report
+    switched: list[bool] = []
+
+    def differently(
+        scope: publication.InvestigationScope,
+    ) -> tuple[publication.ReproductionResult, ...]:
+        return tuple(
+            dataclasses.replace(item, actual="artifact is corrupt") for item in _reproduction(scope)
+        )
+
+    def render_then_reverify(*arguments: Any, **keywords: Any) -> publication.PublicReport:
+        report = render(*arguments, **keywords)
+        if not switched:
+            switched.append(True)
+            _execute(db, "UPDATE verification_records SET verified_at='2026-01-01T00:00:00Z'")
+            again = publication.investigate_novel_issue(
+                db, issue_id="issue-1", verifier=_trusted_verifier(), reproduce=differently
+            )
+            assert again.status == "verified"
+        return report
+
+    monkeypatch.setattr(publication, "render_publication_report", render_then_reverify)
+
+    held = _publish(db, fake_gh)
+
+    assert switched
+    assert held.remediation_authorized is False
+    assert _post_calls(fake_gh) == []
+
+
+@pytest.mark.parametrize("state", ["linked", "linking", "dispatching"])
+def test_grant_lost_during_local_lookups_starts_no_request(
+    tmp_path: Path, fake_gh: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    db = _filing_db(tmp_path)
+    if state == "linked":
+        _link(db, fake_gh)
+    elif state == "linking":
+        _existing(fake_gh)
+    else:
+        _publish(db, fake_gh, fault="after_dispatch_claim")
+    before = len(_calls(fake_gh))
+    lost: list[bool] = []
+
+    def lose_then_open(path: Path | None) -> sqlite3.Connection:
+        if not lost:
+            lost.append(True)
+            _revoke(db)
+        return open_intake_db(path)
+
+    monkeypatch.setattr(publication, "open_intake_db", lose_then_open)
+
+    if state == "linking":
+        held = _link_issue(db)
+    elif state == "linked":
+        held = publication.ensure_issue(db, issue_id="issue-1")
+    else:
+        held = _publish(db, fake_gh)
+
+    assert lost
+    assert held.reason_code == "task_grant_revoked"
+    assert held.remediation_authorized is False
+    assert len(_calls(fake_gh)) == before
+
+
+def _checkboxes() -> Section:
+    options = ("Reproduced", "Checked duplicates", "Has a workaround")
+    return Section("checks", "checkboxes", "Checks", False, options, options[:2], None)
+
+
+def test_checkbox_answers_cover_every_required_option() -> None:
+    assert publication._template_answer(_checkboxes(), "Checked duplicates, Reproduced") == (
+        "- [x] Reproduced\n- [x] Checked duplicates\n- [ ] Has a workaround"
+    )
+
+
+@pytest.mark.parametrize(
+    ("answer", "reason"),
+    [
+        (None, "template_option_missing"),
+        ("Reproduced", "template_option_missing"),
+        ("Reproduced, Checked duplicates, Other", "template_option_invalid"),
+        ("Reproduced, Reproduced, Checked duplicates", "template_option_invalid"),
+    ],
+)
+def test_checkbox_answers_are_validated(answer: str | None, reason: str) -> None:
+    with pytest.raises(publication.PublicationError, match=reason):
+        publication._template_answer(_checkboxes(), answer)
+
+
+def test_confirmed_action_never_adopts_another_issue(tmp_path: Path, fake_gh: Path) -> None:
+    db = _filing_db(tmp_path)
+    assert _publish(db, fake_gh).number == 101
+    [(action_id,)] = _rows(db, "SELECT action_id FROM publication_actions")
+
+    with pytest.raises(publication.PublicationError, match="publication_identity_conflict"):
+        publication._adopt_created_issue(
+            db,
+            action_id=str(action_id),
+            issue_id="issue-1",
+            issue=github.Issue(REPOSITORY, 77, "open", "Other", ATTRIBUTED),
+            outcome="reconciled",
+        )
