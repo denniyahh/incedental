@@ -919,7 +919,7 @@ body:
         rule_source="https://example.invalid/contributing",
         rule_revision="policy-template-r2",
         template_required=True,
-        attribution_section="Attribution:",
+        attribution_section="### Attribution",
         attribution_fields={"Introduced by": "example-author"},
         template_profile=str(profile_path),
         template_digest=digest,

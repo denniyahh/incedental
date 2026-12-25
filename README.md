@@ -301,7 +301,7 @@ issue with `review_duplicate_evidence`, and is kept with the retired action.
 
 A remote issue or pull request counts as a possible duplicate when its title or body contains every
 word of the recorded diagnostic code, of the component, or of the package name. The package name is
-left out when the destination is that package's own repository, unless nothing else is recorded. An
+left out when the destination repository has the same name, unless nothing else is recorded. An
 open match stops at `confirmed_open_issue` and is never linked automatically. If it is the same
 problem, name it explicitly:
 
@@ -311,8 +311,8 @@ incedental link-issue "$ISSUE_ID" --number 55 --db "$DB" \
 ```
 
 `link-issue` posts nothing and needs the same current grant. It reads that issue in the policy's
-destination and links it only when it is open, is not a pull request, and carries the required
-attribution. It never replaces an existing link (`issue_already_linked`), retires an unsent prepared
+destination and links it only when it is open, is not a pull request, names one of those recorded
+identifiers (otherwise `issue_does_not_match`), and carries the required attribution. It never replaces an existing link (`issue_already_linked`), retires an unsent prepared
 create, and refuses while an earlier send is unreconciled.
 
 A prepared action is the only state that proves nothing was sent. When its bound grant, policy,
@@ -336,7 +336,7 @@ authority-gated. A grant that is revoked or expires while a call is running ends
 soon as the request in progress returns. A create whose receipt was not read stays pending until a
 renewed grant reconciles it; a stored effect is reported without a further read and without
 permission to remediate. Duplicate discovery also rechecks the grant before
-each read. `inspect_task_grant` reports a grant whose
+each `gh` call; one listing call can fetch several pages and is not interrupted between them. `inspect_task_grant` reports a grant whose
 `issued_at` is still in the future as `not_current`.
 
 For novel work, the installed trusted producer passes its callable to
