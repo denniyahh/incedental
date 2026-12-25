@@ -2226,6 +2226,8 @@ def test_dismissed_issue_cannot_be_linked(tmp_path: Path, fake_gh: Path) -> None
 
     assert (refused.disposition, refused.reason_code) == ("blocked", "match_dismissed")
     assert refused.remediation_authorized is False
+    padded = publication.link_issue(db, issue_id=" issue-1 ", number=55)
+    assert padded.reason_code == "match_dismissed"
     assert _rows(db, "SELECT 1 FROM issue_links") == []
     assert len(_calls(fake_gh)) == contacts
 
@@ -2317,4 +2319,46 @@ def test_grant_without_its_issuing_policy_authorizes_nothing(
 
     assert (resolved.status, resolved.reason_code) == ("blocked", "task_grant_policy_changed")
     assert (held.remediation_authorized, held.reason_code) == (False, "task_grant_policy_changed")
+    assert len(_calls(fake_gh)) == contacts
+
+
+def test_issue_being_created_cannot_be_dismissed_before_it_is_reconciled(
+    tmp_path: Path, fake_gh: Path
+) -> None:
+    db = _filing_db(tmp_path)
+    _settings(fake_gh, reply="lost")
+    assert _publish(db, fake_gh).reason_code == "pending_reconciliation"
+    assert len(_post_calls(fake_gh)) == 1
+
+    with pytest.raises(authority.AuthorityError, match="pending_reconciliation"):
+        _dismiss(db, 101)
+
+    assert _rows(db, "SELECT 1 FROM duplicate_dismissals") == []
+    _settings(fake_gh)
+    recovered = _publish(db, fake_gh)
+    assert (recovered.outcome, recovered.number) == ("reconciled", 101)
+    with pytest.raises(authority.AuthorityError, match="issue_already_linked"):
+        _dismiss(db, 101)
+    assert len(_post_calls(fake_gh)) == 1
+
+
+def test_store_from_before_grant_binding_is_upgraded_and_its_grant_stops(
+    tmp_path: Path, fake_gh: Path
+) -> None:
+    db = _filing_db(tmp_path)
+    contacts = len(_calls(fake_gh))
+    [(grant_id,)] = _rows(db, "SELECT grant_id FROM task_grants")
+    for table in ("task_grant_policies", "duplicate_dismissals", "repository_policy_screening"):
+        _execute(db, f"DROP TABLE {table}")
+
+    open_readonly_intake_db(db).close()
+    assert authority.inspect_task_grant(db, grant_id=str(grant_id)).grant_id == grant_id
+    resolved = authority.resolve_authority(db, issue_id="issue-1", immediate_remediation=True)
+
+    assert (resolved.status, resolved.reason_code) == ("blocked", "task_grant_policy_changed")
+    assert _rows(db, "SELECT 1 FROM task_grant_policies") == []
+    assert _rows(db, "SELECT 1 FROM repository_policy_screening") == []
+    assert _rows(db, "SELECT grant_id FROM task_grants") == [(grant_id,)]
+    held = publication.ensure_issue(db, issue_id="issue-1", profile_patterns=())
+    assert held.remediation_authorized is False
     assert len(_calls(fake_gh)) == contacts

@@ -452,7 +452,7 @@ def dismiss_duplicate_match(
 
     Duplicate checks for this issue then ignore that number; any other match still holds.
     An exact replay returns the stored record. This is an operator decision, so it has no
-    agent command.
+    agent command. It is refused for a linked issue and while a create is unreconciled.
     """
     local_issue = _safe_text(issue_id, "issue_id", limit=200)
     canonical = _repository(repository)
@@ -483,6 +483,19 @@ def dismiss_duplicate_match(
                 is not None
             ):
                 _fail("issue_already_linked", "number")
+            # A create whose outcome is unknown may be this very item; reconcile it first.
+            if (
+                connection.execute(
+                    """
+                    SELECT 1 FROM publication_actions
+                    WHERE issue_id = ? AND action_kind = 'create'
+                      AND state IN ('dispatching', 'pending_reconciliation')
+                    """,
+                    (local_issue,),
+                ).fetchone()
+                is not None
+            ):
+                _fail("pending_reconciliation", "issue_id")
             stored = connection.execute(
                 """
                 SELECT dismissed_by, reason, dismissed_at FROM duplicate_dismissals

@@ -1435,7 +1435,7 @@ def link_issue(
             "SELECT repository, issue_number FROM issue_links WHERE issue_id=?", (issue_id,)
         ).fetchall()
         dismissed = authority.repository is not None and _is_dismissed(
-            connection, issue_id, authority.repository, number
+            connection, authority.issue_id, authority.repository, number
         )
     finally:
         connection.close()
