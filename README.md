@@ -201,9 +201,18 @@ The labeled public text is deliberate disclosure. `Title`, `Affected`, `Steps`, 
 `Actual`, and required attribution must agree with the trusted verification. Private titles,
 diagnostics, paths, caller JSON, and unselected observations are never fallback report content.
 
-Record policy and the unique destination with `incedental record-policy`. Ownership, filing,
-commenting, and remediation permissions remain independent. Use an explicit no-template rule or a
-current pinned template profile, digest, and field mapping.
+Record policy and the unique destination with `incedental --config "$PROFILE" record-policy`.
+Ownership, filing, commenting, and remediation permissions remain independent. Use an explicit
+no-template rule or a current pinned template profile, digest, and field mapping.
+
+The global `--config` pins that profile's `pii_patterns` in the policy revision. A new issue is
+posted only when `ensure-issue` is given the same set of patterns: a policy recorded without
+`--config` returns `screening_patterns_unpinned`, and another set returns
+`screening_patterns_mismatch`. Changing the patterns therefore needs a new policy revision.
+
+Pointing an issue at a different policy revision revokes its unrevoked task grants, because each
+grant was issued under the policy the operator saw. They report `task_grant_policy_changed` until
+the operator issues a new grant; recording the same revision again changes nothing.
 
 <!-- incedental-phase09-operator:start -->
 Run grant lifecycle operations only in the operator-controlled installed interpreter:
@@ -310,6 +319,26 @@ problem, name it explicitly:
 incedental link-issue "$ISSUE_ID" --number 55 --db "$DB" \
   --caller-actor "agent:audit-only" --caller-reference "task:audit-only"
 ```
+
+If the match is a different problem, only the operator can rule it out, in the operator-controlled
+interpreter. There is no agent command for this:
+
+```python
+from incedental.authority import dismiss_duplicate_match
+
+dismiss_duplicate_match(
+    DB,
+    issue_id=ISSUE_ID,
+    repository="example-org/example-repo",
+    number=55,
+    actor="operator:example",
+    reason="different-failure",
+)
+```
+
+Duplicate checks for that local issue, including the last one before dispatch, then ignore that
+issue or pull request number. Any other match still holds the post, and a dismissal does not apply
+to other local issues.
 
 `link-issue` posts nothing and needs the same current grant. It reads that issue in the policy's
 destination and links it only when it is open, is not a pull request, names one of those recorded

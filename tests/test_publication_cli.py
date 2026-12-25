@@ -15,6 +15,7 @@ from incedental import intake_db
 from incedental.authority import AuthorityResult
 from incedental.cli import main
 from incedental.github import Issue
+from incedental.pii import patterns_digest
 
 REPOSITORY = "example/project"
 ISSUE_ID = "issue-publication-1"
@@ -88,6 +89,7 @@ def _record_policy(authority: ModuleType, db: Path, *, destination: str = REPOSI
         template_required=False,
         attribution_section=ATTRIBUTION_SECTION,
         attribution_fields=ATTRIBUTION_FIELDS,
+        screening_digest=patterns_digest(()),
     )
 
 
@@ -292,7 +294,7 @@ def test_ensure_issue_blocks_without_qualifying_link(
     monkeypatch.setattr(
         publication,
         "discover_duplicate_candidates",
-        lambda _repository, *, terms, hold: publication.DuplicateCoverage(
+        lambda _repository, **_search: publication.DuplicateCoverage(
             False, "deferred", reason_code="gh_incomplete_listing"
         ),
     )
@@ -375,6 +377,8 @@ def test_schema_four_migration_is_atomic_and_preserves_history(tmp_path: Path) -
     base.execute("PRAGMA foreign_keys = OFF")
     base.execute("PRAGMA user_version = 3")
     for table in (
+        "duplicate_dismissals",
+        "repository_policy_screening",
         "publication_invalidations",
         "publication_effects",
         "publication_actions",
@@ -465,7 +469,9 @@ def test_ensure_issue_novel_uses_production_preflight(
     grant = _grant(authority, db)
     adapter_calls: list[tuple[str, tuple[str, ...]]] = []
 
-    def complete_inventory(repository: str, *, terms: tuple[str, ...], hold: object) -> object:
+    def complete_inventory(
+        repository: str, *, terms: tuple[str, ...], hold: object, dismissed: object
+    ) -> object:
         assert callable(hold)
         adapter_calls.append((repository, terms))
         return publication.DuplicateCoverage(True, "novel")
@@ -551,6 +557,7 @@ def test_two_local_issues_reuse_one_remote_with_distinct_audit_rows(
         template_required=False,
         attribution_section=ATTRIBUTION_SECTION,
         attribution_fields=ATTRIBUTION_FIELDS,
+        screening_digest=patterns_digest(()),
     )
     now = datetime.now(UTC)
     authority.register_task_grant(

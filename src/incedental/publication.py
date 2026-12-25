@@ -36,7 +36,7 @@ from incedental.github import (
 from incedental.intake_db import default_db_path, open_intake_db, write_transaction
 from incedental.intake_match import normalize_coordinate
 from incedental.parser import markdown_prose_lines
-from incedental.pii import ScanError, scan_strings
+from incedental.pii import ScanError, patterns_digest, scan_strings
 from incedental.template import Section, TemplateReadError, render_template, template_output
 
 _OPERATION_MARKER = "<!-- incedental-op:"
@@ -320,17 +320,26 @@ def fold_current_publication(
 
 
 def discover_duplicate_candidates(
-    repo: str, *, terms: Sequence[str], hold: Callable[[], str | None] = lambda: None
+    repo: str,
+    *,
+    terms: Sequence[str],
+    hold: Callable[[], str | None] = lambda: None,
+    dismissed: frozenset[int] = frozenset(),
 ) -> DuplicateCoverage:
     """Fold complete typed inventory into deterministic duplicate evidence.
 
     ``hold`` runs before each remote read and stops discovery by returning a reason.
+    ``dismissed`` holds the item numbers the operator ruled out for this issue.
     """
     if (reason := hold()) is not None:
         return DuplicateCoverage(False, "deferred", reason_code=reason)
     try:
         inventory = list_repository_items(repo)
-        plausible = [item for item in inventory if _candidate_matches(item, terms)]
+        plausible = [
+            item
+            for item in inventory
+            if item.number not in dismissed and _candidate_matches(item, terms)
+        ]
         candidates: list[DuplicateCandidate] = []
         for item in plausible:
             if item.kind == "issue":
@@ -385,12 +394,22 @@ def _production_duplicate_preflight(
     try:
         terms = _recorded_identifiers(connection, issue_id, repository)
         scope, policies = _load_investigation_scope(connection, issue_id)
+        dismissed = frozenset(
+            int(row[0])
+            for row in connection.execute(
+                "SELECT item_number FROM duplicate_dismissals WHERE issue_id=? AND repository=?",
+                (issue_id, repository),
+            )
+        )
     finally:
         connection.close()
     if not terms:
         raise PublicationError("duplicate_identifier_required")
     coverage = discover_duplicate_candidates(
-        repository, terms=terms, hold=lambda: _lost_authority(db_path, issue_id)
+        repository,
+        terms=terms,
+        hold=lambda: _lost_authority(db_path, issue_id),
+        dismissed=dismissed,
     )
     disposition = fold_current_publication(
         coverage, coordinates=scope.coordinates, policies=policies
@@ -2326,6 +2345,11 @@ def publish_novel_issue(
         or scope.generation != selection.generation
     ):
         return unprovable("verification_required")
+    # The policy names the screening patterns; any other set is not the operator's choice.
+    if authority.screening_digest is None:
+        return _result_pending(issue_id, authority, "screening_patterns_unpinned")
+    if patterns_digest(profile_patterns) != authority.screening_digest:
+        return _result_pending(issue_id, authority, "screening_patterns_mismatch")
     if action is None:
         operation_id = uuid.uuid4().hex
         marker = f"<!-- incedental-op:{operation_id} -->"

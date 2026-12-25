@@ -17,6 +17,7 @@ from incedental.config import load_profile
 from incedental.decisions import PolicyResult
 from incedental.github import Issue
 from incedental.intake_db import initialize_schema, open_intake_db, write_transaction
+from incedental.pii import patterns_digest
 from incedental.template import render_template, template_output
 
 REPOSITORY = "example-org/example-repo"
@@ -378,6 +379,7 @@ def _publication_db(tmp_path: Path, *, public_rows: int = 1) -> Path:
         attribution_section="Attribution:",
         attribution_fields={"Introduced by": "example-author"},
         no_template_rule=True,
+        screening_digest=patterns_digest(()),
     )
     now = datetime.now(UTC)
     authority.register_task_grant(
@@ -668,6 +670,16 @@ def _screening_profile(root: Path, patterns: tuple[str, ...] = ("never-present-c
     return path
 
 
+def _pin_patterns(db: Path, patterns: tuple[str, ...]) -> None:
+    """Point the recorded policy at other screening patterns without a new revision."""
+    connection = open_intake_db(db)
+    with write_transaction(connection):
+        connection.execute(
+            "UPDATE repository_policy_screening SET patterns_digest=?", (patterns_digest(patterns),)
+        )
+    connection.close()
+
+
 def _post_calls(root: Path) -> list[tuple[list[str], str]]:
     return [call for call in _calls(root) if call[0][:2] == ["issue", "create"]]
 
@@ -932,6 +944,18 @@ body:
             "attribution": "Attribution",
         },
         no_template_rule=False,
+        screening_digest=patterns_digest(()),
+    )
+    now = datetime.now(UTC)
+    authority.register_task_grant(
+        db,
+        issue_id="issue-1",
+        repository=REPOSITORY,
+        action="immediate_remediation",
+        issuer="operator:pytest",
+        task_ref="templated-task",
+        issued_at=(now - timedelta(minutes=1)).isoformat(),
+        expires_at=(now + timedelta(hours=1)).isoformat(),
     )
     templated = publication.render_publication_report(db, issue_id="issue-1")
     assert "### Affected" in templated.body
@@ -964,6 +988,7 @@ def test_screened_marker_body_precedes_intent_and_remote_call(
     tmp_path: Path, fake_gh: Path
 ) -> None:
     db = _filing_db(tmp_path)
+    _pin_patterns(db, ("synthetic resolver",))
     denied = _publish(db, fake_gh, patterns=("synthetic resolver",))
     assert denied.reason_code == "payload_screening_failed"
     connection = open_intake_db(db)

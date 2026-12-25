@@ -28,7 +28,7 @@ from test_publication import (
     _trusted_verifier,
 )
 
-from incedental import authority, github, publication
+from incedental import authority, github, pii, publication
 from incedental.cli import main
 from incedental.intake_db import (
     open_existing_intake_db,
@@ -432,6 +432,7 @@ def test_ensure_issue_applies_profile_patterns_before_any_intent(
     tmp_path: Path, fake_gh: Path
 ) -> None:
     db = _filing_db(tmp_path)
+    _pin(db, ("synthetic resolver",))
 
     denied = publication.ensure_issue(
         db, issue_id="issue-1", profile_patterns=("synthetic resolver",)
@@ -481,6 +482,9 @@ def test_ensure_issue_command_screens_with_the_profile(
 
     valid_profile_dict["pii_patterns"] = ["synthetic resolver"]
     assert main(with_profile(write_profile(valid_profile_dict))) != 0
+    assert json.loads(capsys.readouterr().out)["reason_code"] == "screening_patterns_mismatch"
+    _pin(db, ("synthetic resolver",))
+    assert main(with_profile(write_profile(valid_profile_dict))) != 0
     assert json.loads(capsys.readouterr().out)["reason_code"] == "payload_screening_failed"
     assert _post_calls(fake_gh) == []
     assert _rows(db, "SELECT 1 FROM publication_actions") == []
@@ -490,6 +494,7 @@ def test_ensure_issue_command_screens_with_the_profile(
     assert _post_calls(fake_gh) == []
 
     valid_profile_dict["pii_patterns"] = ["never-present-canary"]
+    _pin(db, ("never-present-canary",))
     assert main(with_profile(write_profile(valid_profile_dict))) == 0
     document = json.loads(capsys.readouterr().out)
     assert (document["outcome"], document["remediation_authorized"]) == ("created", True)
@@ -800,7 +805,8 @@ def test_public_text_with_an_operation_marker_is_never_sent(
     assert _rows(db, "SELECT 1 FROM publication_actions") == []
 
 
-def _record_revision(db: Path, revision: str, **changes: object) -> None:
+def _record_revision(db: Path, revision: str, *, regrant: bool = True, **changes: object) -> None:
+    """Record a policy revision; a change revokes the grant, so issue the next one."""
     rules: dict[str, object] = {
         "ownership": "personal",
         "filing_permitted": True,
@@ -811,6 +817,7 @@ def _record_revision(db: Path, revision: str, **changes: object) -> None:
         "attribution_section": "Attribution:",
         "attribution_fields": {"Introduced by": "example-author"},
         "no_template_rule": True,
+        "screening_digest": pii.patterns_digest(()),
     }
     rules.update(changes)
     authority.record_repository_policy(
@@ -821,6 +828,8 @@ def _record_revision(db: Path, revision: str, **changes: object) -> None:
         rule_revision=revision,
         **rules,  # type: ignore[arg-type]
     )
+    if regrant and not _rows(db, "SELECT 1 FROM task_grants WHERE revoked_at IS NULL"):
+        _fresh_grant(db, f"after-{revision}")
 
 
 def test_policy_changed_while_the_linked_issue_is_read_blocks_reuse(
@@ -1929,3 +1938,272 @@ def test_policy_file_is_not_read_past_its_limit(
 
     assert status == ExitCode.VALIDATION
     assert "policy_input" in capsys.readouterr().err
+
+
+def _fresh_grant(db: Path, reference: str) -> None:
+    now = datetime.now(UTC)
+    authority.register_task_grant(
+        db,
+        issue_id="issue-1",
+        repository=REPOSITORY,
+        action="immediate_remediation",
+        issuer="operator:pytest",
+        task_ref=reference,
+        issued_at=(now - timedelta(minutes=1)).isoformat(),
+        expires_at=(now + timedelta(hours=1)).isoformat(),
+    )
+
+
+def test_policy_change_cancels_the_issue_grant(tmp_path: Path, fake_gh: Path) -> None:
+    db = _filing_db(tmp_path)
+    [(grant_id,)] = _rows(db, "SELECT grant_id FROM task_grants")
+    contacts = len(_calls(fake_gh))
+
+    _record_revision(db, "policy-filing-r1")
+    replayed = authority.resolve_authority(db, issue_id="issue-1", immediate_remediation=True)
+    assert replayed.status == "authorized"
+
+    _record_revision(db, "policy-looser", regrant=False, attribution_exempt=True)
+
+    resolved = authority.resolve_authority(db, issue_id="issue-1", immediate_remediation=True)
+    assert (resolved.status, resolved.reason_code) == ("blocked", "task_grant_policy_changed")
+    assert authority.inspect_task_grant(db, grant_id=str(grant_id)).status == "revoked"
+    assert _rows(db, "SELECT event, reason_code FROM task_grant_events ORDER BY generation") == [
+        ("issued", None),
+        ("revoked", "policy_changed"),
+    ]
+    held = publication.ensure_issue(db, issue_id="issue-1", profile_patterns=())
+    assert (held.remediation_authorized, held.reason_code) == (False, "task_grant_policy_changed")
+    assert len(_calls(fake_gh)) == contacts
+
+    _fresh_grant(db, "after-policy-change")
+    again = authority.resolve_authority(db, issue_id="issue-1", immediate_remediation=True)
+    assert again.status == "authorized"
+
+
+def _pin(db: Path, patterns: tuple[str, ...] | None) -> None:
+    serial = len(_rows(db, "SELECT 1 FROM repository_policies"))
+    _record_revision(
+        db,
+        f"policy-pinned-{serial}",
+        screening_digest=None if patterns is None else pii.patterns_digest(patterns),
+    )
+    verified = publication.investigate_novel_issue(
+        db, issue_id="issue-1", verifier=_trusted_verifier(), reproduce=_reproduction
+    )
+    assert verified.status == "verified"
+
+
+@pytest.mark.parametrize(
+    ("pinned", "supplied", "reason"),
+    [
+        (None, (), "screening_patterns_unpinned"),
+        (("never-present-a",), (), "screening_patterns_mismatch"),
+        ((), ("never-present-a",), "screening_patterns_mismatch"),
+        (("never-present-a", "never-present-b"), ("never-present-b", "never-present-a"), None),
+    ],
+)
+def test_new_post_uses_the_screening_patterns_the_policy_pins(
+    tmp_path: Path,
+    fake_gh: Path,
+    pinned: tuple[str, ...] | None,
+    supplied: tuple[str, ...],
+    reason: str | None,
+) -> None:
+    db = _filing_db(tmp_path)
+    _pin(db, pinned)
+
+    result = publication.ensure_issue(db, issue_id="issue-1", profile_patterns=supplied)
+
+    if reason is None:
+        assert (result.outcome, result.remediation_authorized) == ("created", True)
+        assert len(_post_calls(fake_gh)) == 1
+    else:
+        assert (result.reason_code, result.remediation_authorized) == (reason, False)
+        assert _rows(db, "SELECT 1 FROM publication_actions") == []
+        assert _post_calls(fake_gh) == []
+
+
+def test_prepared_post_is_not_sent_under_other_screening_patterns(
+    tmp_path: Path, fake_gh: Path
+) -> None:
+    db = _filing_db(tmp_path)
+    _pin(db, ("never-present-a",))
+    prepared = _publish(db, fake_gh, patterns=("never-present-a",), fault="after_prepare")
+    assert prepared.reason_code == "prepared_for_resume"
+
+    swapped = _publish(db, fake_gh, patterns=())
+
+    assert (swapped.reason_code, swapped.remediation_authorized) == (
+        "screening_patterns_mismatch",
+        False,
+    )
+    assert _post_calls(fake_gh) == []
+    assert _rows(db, "SELECT state FROM publication_actions") == [("prepared",)]
+    assert _publish(db, fake_gh, patterns=("never-present-a",)).outcome == "created"
+
+
+def test_record_policy_command_pins_the_profile_patterns(
+    tmp_path: Path,
+    valid_profile_dict: dict[str, object],
+    write_profile: Callable[[object], Path],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    db = _publication_db(tmp_path)
+    valid_profile_dict["pii_patterns"] = ["never-present-a"]
+    profile = write_profile(valid_profile_dict)
+    document = {
+        "schema_version": 1,
+        "issue_id": "issue-1",
+        "repository": REPOSITORY,
+        "ownership": "personal",
+        "permissions": {"filing": True, "commenting": False, "remediation": True},
+        "destination": REPOSITORY,
+        "rule_source": "https://example.invalid/contributing",
+        "rule_revision": "policy-from-command",
+        "template_required": False,
+        "attribution": {
+            "section": "Attribution:",
+            "fields": {"Introduced by": "example-author"},
+            "exempt": False,
+        },
+    }
+    source = tmp_path / "policy.json"
+    source.write_text(json.dumps(document), encoding="utf-8")
+    command = ["record-policy", "--input", str(source), "--db", str(db)]
+
+    assert main(["--config", str(profile), *command]) == ExitCode.OK
+    capsys.readouterr()
+
+    assert authority.resolve_authority(
+        db, issue_id="issue-1", immediate_remediation=True
+    ).screening_digest == pii.patterns_digest(("never-present-a",))
+    source.write_text(
+        json.dumps({**document, "rule_revision": "policy-unpinned"}), encoding="utf-8"
+    )
+    assert main(command) == ExitCode.OK
+    assert (
+        authority.resolve_authority(
+            db, issue_id="issue-1", immediate_remediation=True
+        ).screening_digest
+        is None
+    )
+
+
+def _dismiss(db: Path, number: int) -> authority.MatchDismissal:
+    return authority.dismiss_duplicate_match(
+        db,
+        issue_id="issue-1",
+        repository=REPOSITORY,
+        number=number,
+        actor="operator:pytest",
+        reason="different-failure",
+    )
+
+
+def test_dismissed_match_no_longer_holds_the_post(tmp_path: Path, fake_gh: Path) -> None:
+    db = _filing_db(tmp_path)
+    _existing(fake_gh)
+    held = publication.ensure_issue(db, issue_id="issue-1", profile_patterns=())
+    assert (held.reason_code, held.number) == ("confirmed_open_issue", 55)
+
+    dismissed = _dismiss(db, 55)
+
+    assert (dismissed.number, dismissed.dismissed_by) == (55, "operator:pytest")
+    assert _dismiss(db, 55) == dismissed
+    with pytest.raises(authority.AuthorityError, match="dismissal_conflict"):
+        authority.dismiss_duplicate_match(
+            db,
+            issue_id="issue-1",
+            repository=REPOSITORY,
+            number=55,
+            actor="operator:other",
+            reason="different-failure",
+        )
+    _seed(
+        fake_gh,
+        [
+            {**_issue(55, title="Build fails with E_MISSING"), "body": ATTRIBUTED},
+            {**_issue(56, title="E_MISSING again"), "body": ATTRIBUTED},
+        ],
+    )
+    other = publication.ensure_issue(db, issue_id="issue-1", profile_patterns=())
+    assert (other.reason_code, other.number) == ("confirmed_open_issue", 56)
+    assert _post_calls(fake_gh) == []
+
+    _dismiss(db, 56)
+    posted = publication.ensure_issue(db, issue_id="issue-1", profile_patterns=())
+    assert (posted.outcome, posted.remediation_authorized) == ("created", True)
+    assert len(_post_calls(fake_gh)) == 1
+
+
+def test_dismissal_also_applies_to_the_final_duplicate_check(tmp_path: Path, fake_gh: Path) -> None:
+    db = _filing_db(tmp_path)
+    assert _publish(db, fake_gh, fault="after_prepare").reason_code == "prepared_for_resume"
+    _existing(fake_gh)
+    _dismiss(db, 55)
+
+    posted = publication.ensure_issue(
+        db,
+        issue_id="issue-1",
+        profile_patterns=(),
+        caller_actor="agent:test",
+        caller_reference="request:test",
+    )
+
+    assert (posted.outcome, posted.remediation_authorized) == ("created", True)
+    assert len(_post_calls(fake_gh)) == 1
+
+
+@pytest.mark.parametrize(
+    ("changes", "reason"),
+    [
+        ({"number": 0}, "invalid_value"),
+        ({"number": True}, "invalid_value"),
+        ({"repository": "example-org/another"}, "destination_mismatch"),
+        ({"issue_id": "issue-unknown"}, "destination_required"),
+        ({"actor": ""}, "invalid_value"),
+    ],
+)
+def test_dismissal_is_validated(tmp_path: Path, changes: dict[str, Any], reason: str) -> None:
+    db = _publication_db(tmp_path)
+    request: dict[str, Any] = {
+        "issue_id": "issue-1",
+        "repository": REPOSITORY,
+        "number": 55,
+        "actor": "operator:pytest",
+        "reason": "different-failure",
+    }
+    with pytest.raises(authority.AuthorityError, match=reason):
+        authority.dismiss_duplicate_match(db, **{**request, **changes})
+    assert _rows(db, "SELECT 1 FROM duplicate_dismissals") == []
+
+
+def test_dismissal_is_not_an_agent_command(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        main(["dismiss-match", "issue-1"])
+    assert "invalid choice" in capsys.readouterr().err
+
+
+def test_dismissal_stays_with_its_own_local_issue(tmp_path: Path, fake_gh: Path) -> None:
+    db = _filing_db(tmp_path)
+    _existing(fake_gh)
+    _execute(
+        db,
+        """
+        INSERT INTO issues (
+            issue_id, target_name, operation, diagnostic_component, diagnostic_condition,
+            created_at
+        ) VALUES ('issue-2', 'other-lib', 'build', 'resolver', 'missing', '2026-12-25T00:00:00Z')
+        """,
+    )
+    _execute(
+        db,
+        "INSERT INTO duplicate_dismissals VALUES ('issue-2', ?, 55, 'operator:pytest', 'x', 'now')",
+        (REPOSITORY,),
+    )
+
+    held = publication.ensure_issue(db, issue_id="issue-1", profile_patterns=())
+
+    assert (held.reason_code, held.number) == ("confirmed_open_issue", 55)
+    assert _post_calls(fake_gh) == []

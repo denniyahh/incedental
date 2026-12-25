@@ -23,6 +23,7 @@ from test_publication import (
     _calls,
     _filing_db,
     _issue,
+    _pin_patterns,
     _post_calls,
     _publication_db,
     _publish,
@@ -33,6 +34,7 @@ from test_publication import (
 
 from incedental import publication as publication_module
 from incedental.authority import (
+    dismiss_duplicate_match,
     record_repository_policy,
     register_task_grant,
     resolve_authority,
@@ -41,6 +43,7 @@ from incedental.authority import (
 from incedental.decisions import PolicyResult
 from incedental.github import RepositoryItem
 from incedental.intake_db import initialize_schema, open_intake_db, write_transaction
+from incedental.pii import patterns_digest
 from incedental.publication import DuplicateCandidate, fold_duplicate_coverage
 
 ISSUE_ID = "property-issue"
@@ -589,6 +592,8 @@ def test_ensure_issue_never_posts_what_the_profile_forbids(
         body = publication_module.render_publication_report(db, issue_id="issue-1").body
         fragment = body[start % len(body) :][:length]
         assume(len(fragment) >= 3 and "\n" not in fragment and fragment.strip() == fragment)
+        if supplied:
+            _pin_patterns(db, (re.escape(fragment),))
 
         result = publication_module.ensure_issue(
             db,
@@ -700,3 +705,126 @@ def test_issue_naming_any_used_identifier_is_always_a_candidate(
         "example/project", 7, "issue", "open", "Report", f"{before} {named.upper()} {after}"
     )
     assert publication_module._candidate_matches(item, identifiers)
+
+
+@settings(max_examples=25, deadline=None)
+@given(steps=st.lists(st.sampled_from(("change", "replay", "grant")), max_size=8))
+def test_a_grant_never_outlives_the_policy_it_was_issued_under(steps: list[str]) -> None:
+    """Only a grant issued after the latest policy change authorizes anything."""
+    with TemporaryDirectory() as directory:
+        db = Path(directory) / "private" / "intake.sqlite3"
+        db.parent.mkdir(mode=0o700)
+        _prepared_store(db)
+        revision, live, now = 1, False, datetime.now(UTC)
+        for index, step in enumerate(steps):
+            if step == "grant" and not live:
+                register_task_grant(
+                    db,
+                    issue_id=ISSUE_ID,
+                    repository=REPOSITORY,
+                    action="immediate_remediation",
+                    issuer="operator:test",
+                    task_ref=f"task-{index}",
+                    issued_at=(now - timedelta(minutes=1)).isoformat(),
+                    expires_at=(now + timedelta(hours=1)).isoformat(),
+                )
+                live = True
+            elif step != "grant":
+                revision += step == "change"
+                live = live and step == "replay"
+                record_repository_policy(
+                    db,
+                    issue_id=ISSUE_ID,
+                    repository=REPOSITORY,
+                    ownership="personal",
+                    filing_permitted=True,
+                    commenting_permitted=False,
+                    remediation_permitted=True,
+                    destination=REPOSITORY,
+                    rule_source="https://example.invalid/contributing",
+                    rule_revision=f"property-policy-r{revision}",
+                    template_required=False,
+                    attribution_section="### Attribution",
+                    attribution_fields={"Introduced by": "example-author"},
+                )
+            result = resolve_authority(db, issue_id=ISSUE_ID, immediate_remediation=True)
+            assert (result.status == "authorized") is live
+
+
+_HARMLESS = ("never-present-a", "never-present-b", "never-[0-9]+-present")
+
+
+@settings(max_examples=30, deadline=None)
+@given(
+    state=st.sampled_from(("none", "prepared")),
+    pinned=st.one_of(st.none(), st.lists(st.sampled_from(_HARMLESS), unique=True)),
+    supplied=st.lists(st.sampled_from(_HARMLESS), unique=True),
+)
+def test_a_post_is_sent_only_under_the_pinned_screening_patterns(
+    sealed_stores: Mapping[str, Path], state: str, pinned: list[str] | None, supplied: list[str]
+) -> None:
+    """A new post goes out only when the supplied patterns are the ones the policy pins."""
+    with _private_case(sealed_stores, state) as (db, fake_gh):
+        connection = open_intake_db(db)
+        with write_transaction(connection):
+            connection.execute("DELETE FROM repository_policy_screening")
+            if pinned is not None:
+                connection.execute(
+                    "INSERT INTO repository_policy_screening "
+                    "SELECT repository, policy_revision, ? FROM issue_destinations",
+                    (patterns_digest(pinned),),
+                )
+        connection.close()
+
+        result = publication_module.ensure_issue(
+            db,
+            issue_id="issue-1",
+            profile_patterns=tuple(supplied),
+            caller_actor="agent:test",
+            caller_reference="request:test",
+        )
+
+        allowed = pinned is not None and set(pinned) == set(supplied)
+        assert len(_post_calls(fake_gh)) == int(allowed)
+        assert result.remediation_authorized is allowed
+        if not allowed:
+            assert result.reason_code == (
+                "screening_patterns_unpinned" if pinned is None else "screening_patterns_mismatch"
+            )
+
+
+@settings(max_examples=30, deadline=None)
+@given(
+    state=st.sampled_from(("none", "prepared")),
+    matching=st.sets(st.integers(min_value=1, max_value=6)),
+    dismissed=st.sets(st.integers(min_value=1, max_value=6)),
+)
+def test_a_post_is_held_while_any_open_match_is_not_dismissed(
+    sealed_stores: Mapping[str, Path], state: str, matching: set[int], dismissed: set[int]
+) -> None:
+    """Dismissals clear only the matches they name; any other open match still holds."""
+    with _private_case(sealed_stores, state) as (db, fake_gh):
+        _seed(fake_gh, [_issue(number, title="Build fails with E_MISSING") for number in matching])
+        for number in dismissed:
+            dismiss_duplicate_match(
+                db,
+                issue_id="issue-1",
+                repository="example-org/example-repo",
+                number=number,
+                actor="operator:test",
+                reason="different-failure",
+            )
+
+        result = publication_module.ensure_issue(
+            db,
+            issue_id="issue-1",
+            profile_patterns=(),
+            caller_actor="agent:test",
+            caller_reference="request:test",
+        )
+
+        remaining = matching - dismissed
+        assert len(_post_calls(fake_gh)) == int(not remaining)
+        assert result.remediation_authorized is (not remaining)
+        if remaining:
+            assert result.number == min(remaining)
