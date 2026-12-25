@@ -195,9 +195,12 @@ def record_repository_policy(
     if not attribution_exempt and (section is None or not normalized_fields):
         _fail("attribution_required", "attribution_fields")
     recorded_at, _ = _now()
-    valid_from_text, valid_from_time = _instant(valid_from or "1970-01-01T00:00:00Z", "valid_from")
+    # Only an omitted bound is open; an empty or mistyped one is an error, not "unlimited".
+    valid_from_text, valid_from_time = _instant(
+        "1970-01-01T00:00:00Z" if valid_from is None else valid_from, "valid_from"
+    )
     valid_until_text, valid_until_time = _instant(
-        valid_until or "9999-12-31T23:59:59Z", "valid_until"
+        "9999-12-31T23:59:59Z" if valid_until is None else valid_until, "valid_until"
     )
     if valid_from_time >= valid_until_time:
         _fail("invalid_interval", "valid_until")

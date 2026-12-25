@@ -1188,7 +1188,8 @@ ATTRIBUTED = "Attribution:\nIntroduced by: example-author\n"
 
 
 def _existing(fake_gh: Path, changes: dict[str, object] | None = None) -> None:
-    _seed(fake_gh, [{**_issue(55), "body": ATTRIBUTED, **(changes or {})}])
+    row = {**_issue(55, title="Build fails with E_MISSING"), "body": ATTRIBUTED}
+    _seed(fake_gh, [{**row, **(changes or {})}])
 
 
 def _link_issue(db: Path, number: int = 55) -> publication.PublicationResult:
@@ -1778,3 +1779,153 @@ def test_confirmed_action_never_adopts_another_issue(tmp_path: Path, fake_gh: Pa
             issue=github.Issue(REPOSITORY, 77, "open", "Other", ATTRIBUTED),
             outcome="reconciled",
         )
+
+
+def test_report_is_rendered_under_the_policy_it_is_bound_to(
+    tmp_path: Path, fake_gh: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A policy that was current only while rendering decides nothing about the post."""
+    db = _filing_db(tmp_path)
+    render = publication.render_publication_report
+
+    def render_under_another_policy(*arguments: Any, **keywords: Any) -> publication.PublicReport:
+        original = str(_rows(db, "SELECT policy_revision FROM issue_destinations")[0][0])
+        _record_revision(db, "policy-other", authorized_labels=("urgent",))
+        try:
+            return render(*arguments, **keywords)
+        finally:
+            _execute(db, "UPDATE issue_destinations SET policy_revision=?", (original,))
+
+    monkeypatch.setattr(publication, "render_publication_report", render_under_another_policy)
+
+    _publish(db, fake_gh)
+
+    assert all("urgent" not in str(call) for call in _post_calls(fake_gh))
+
+
+@pytest.mark.usefixtures("fake_gh")
+def test_grant_lost_during_the_last_listing_never_starts_the_verifier(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = _unverified_db(tmp_path)
+    listings: list[int] = []
+    started: list[bool] = []
+
+    def list_then_revoke(repo: str) -> tuple[github.RepositoryItem, ...]:
+        items = github.list_repository_items(repo)
+        listings.append(1)
+        if len(listings) == 2:
+            _revoke(db)
+        return items
+
+    def reproduce(
+        scope: publication.InvestigationScope,
+    ) -> tuple[publication.ReproductionResult, ...]:
+        started.append(True)
+        return _reproduction(scope)
+
+    monkeypatch.setattr(publication, "list_repository_items", list_then_revoke)
+
+    held = publication.investigate_novel_issue(
+        db, issue_id="issue-1", verifier=_trusted_verifier(), reproduce=reproduce
+    )
+
+    assert len(listings) == 2
+    assert (held.status, held.reason_code) == ("held", "task_grant_revoked")
+    assert started == []
+
+
+@pytest.mark.usefixtures("fake_gh")
+def test_proof_for_a_restored_policy_is_selected_again(tmp_path: Path) -> None:
+    db = _filing_db(tmp_path)
+    [(original, first)] = _rows(
+        db,
+        "SELECT d.policy_revision, c.claim_id "
+        "FROM issue_destinations AS d, investigation_claims AS c",
+    )
+    _record_revision(db, "policy-later")
+    later = publication.investigate_novel_issue(
+        db, issue_id="issue-1", verifier=_trusted_verifier(), reproduce=_reproduction
+    )
+    assert later.status == "verified"
+    _execute(db, "UPDATE issue_destinations SET policy_revision=?", (original,))
+
+    selected = publication.select_publication_evidence(db, issue_id="issue-1")
+
+    assert (selected.status, selected.claim_id) == ("ready", first)
+
+
+def test_proof_changed_before_dispatch_is_not_sent(tmp_path: Path, fake_gh: Path) -> None:
+    for column, value in (
+        ("actual", "artifact is corrupt"),
+        ("expected", "something else"),
+        ("run_reference", "run:other"),
+        ("verified_at", datetime.now(UTC).isoformat()),
+    ):
+        case = tmp_path / column
+        case.mkdir()
+        db = _filing_db(case)
+
+        def change(
+            _scope: publication.InvestigationScope,
+            db: Path = db,
+            column: str = column,
+            value: str = value,
+        ) -> publication.DuplicateCoverage:
+            _execute(db, f"UPDATE verification_records SET {column}=?", (value,))  # noqa: S608
+            return publication.fold_duplicate_coverage(())
+
+        held = publication.publish_novel_issue(
+            db,
+            issue_id="issue-1",
+            initial_coverage=publication.fold_duplicate_coverage(()),
+            final_search=change,
+            profile_patterns=(),
+            caller_actor="agent:test",
+            caller_reference="request:test",
+        )
+        assert held.reason_code == "dispatch_state_changed", column
+    assert _post_calls(fake_gh) == []
+
+
+def test_part_of_an_error_code_does_not_qualify_an_issue(tmp_path: Path, fake_gh: Path) -> None:
+    db = _publication_db(tmp_path)
+    _existing(fake_gh, {"title": "Missing documentation"})
+
+    assert _link_issue(db).reason_code == "issue_does_not_match"
+    assert _rows(db, "SELECT 1 FROM issue_links") == []
+
+
+@pytest.mark.parametrize("field", ["valid_from", "valid_until"])
+@pytest.mark.parametrize("value", [False, 0, ""])
+def test_invalid_policy_validity_is_never_treated_as_unlimited(
+    tmp_path: Path, field: str, value: object
+) -> None:
+    db = _publication_db(tmp_path)
+    with pytest.raises(authority.AuthorityError):
+        _record_revision(db, "policy-invalid", **{field: value})
+
+
+@pytest.mark.parametrize(
+    ("content", "code"),
+    [("[" * 60000, "invalid_policy_json"), (" " * 70000, "policy_input_too_large")],
+)
+def test_policy_input_is_bounded(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], content: str, code: str
+) -> None:
+    source = tmp_path / "policy.json"
+    source.write_text(content, encoding="utf-8")
+
+    status = main(["record-policy", "--input", str(source), "--db", str(tmp_path / "db")])
+
+    assert status == ExitCode.VALIDATION
+    assert json.loads(capsys.readouterr().err)["code"] == code
+
+
+def test_policy_file_is_not_read_past_its_limit(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    status = main(["record-policy", "--input", "/dev/zero", "--db", str(tmp_path / "db")])
+
+    assert status == ExitCode.VALIDATION
+    assert "policy_input" in capsys.readouterr().err

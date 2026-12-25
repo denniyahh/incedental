@@ -272,13 +272,14 @@ from incedental.publication import TrustedVerifier, investigate_novel_issue
 finding = investigate_novel_issue(
     DB,
     issue_id=ISSUE_ID,
-    verifier=TrustedVerifier("operator-verifier"),
+    verifier=TrustedVerifier("trusted-verifier"),
     reproduce=reproduce_benign_failure,
 )
 print(finding)
 ```
 
-The verifier must be named in the current repository policy's `verification_sources`, and each
+The verifier must be named in the current repository policy's `verification_sources` (by default
+only `trusted-verifier`), and each
 result must be no older than that policy's `verification_freshness_seconds`. An unapproved verifier
 returns `verification_source_unapproved` before the callable runs. Both rules are checked again when
 the proof is selected and in the dispatch transaction. Outdated proof returns

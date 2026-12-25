@@ -465,7 +465,7 @@ def test_preflight_gates_verifier_start(
     if not coverage.complete:
         _settings(fake_gh, incomplete=True)
     elif coverage.candidates and coverage.candidates[0].kind == "issue":
-        _seed(fake_gh, [_issue(1)])
+        _seed(fake_gh, [_issue(1, title="Build fails with E_MISSING")])
     elif coverage.candidates:
         _seed(fake_gh, [_pull(2, title="Missing resolver fix")])
         _seed_pulls(fake_gh, _pull_detail(2))
@@ -501,7 +501,7 @@ def test_stale_investigation_cannot_complete(tmp_path: Path, fake_gh: Path) -> N
             results=(),
             verifier=verifier,
         )
-    _seed(fake_gh, [_issue(99)])
+    _seed(fake_gh, [_issue(99, title="Build fails with E_MISSING")])
     with pytest.raises(publication.PublicationError, match="investigation_preflight_changed"):
         publication.record_publication_verification(
             db,
@@ -729,6 +729,7 @@ def test_exact_binding_invalidates_each_material_mutation(tmp_path: Path, fake_g
         "text_digests",
         "title",
         "transport",
+        "verification",
     }
     assert publication.publication_action_binding(material) == digest
     for key, value in material.items():
@@ -1018,11 +1019,18 @@ def test_post_success_interruption_reconciles_one_issue(tmp_path: Path, fake_gh:
 def test_missing_or_ambiguous_reconciliation_never_reposts(tmp_path: Path, fake_gh: Path) -> None:
     db = _filing_db(tmp_path)
     _publish(db, fake_gh, fault="after_dispatch_claim")
-    for rows in ([], [_issue(88), _issue(89)]):
+    connection = open_intake_db(db)
+    [operation_id] = connection.execute("SELECT operation_id FROM publication_actions").fetchone()
+    connection.close()
+    marker = f"<!-- incedental-op:{operation_id} -->"
+    marked = {"body": f"Attribution:\nIntroduced by: example-author\n{marker}"}
+    for rows in ([], [{**_issue(88), **marked}, {**_issue(89), **marked}]):
         _seed(fake_gh, rows)
         result = _publish(db, fake_gh)
         assert result.reason_code == "pending_reconciliation"
         assert _post_calls(fake_gh) == []
+    _seed(fake_gh, [{**_issue(88), **marked}, _issue(89)])
+    assert (_publish(db, fake_gh).number, _post_calls(fake_gh)) == (88, [])
 
 
 def test_concurrent_ensure_calls_converge(tmp_path: Path, fake_gh: Path) -> None:

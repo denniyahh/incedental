@@ -562,9 +562,13 @@ def test_only_proof_current_at_publication_is_posted(
         result = _publish(db, fake_gh)
 
         current = approved and age <= limit
-        assert len(_post_calls(fake_gh)) == int(current)
-        assert result.remediation_authorized is current
-        if not current:
+        # An action prepared from the earlier record is bound to it, so it is retired.
+        posted = current and state == "none"
+        assert len(_post_calls(fake_gh)) == int(posted)
+        assert result.remediation_authorized is posted
+        if current and not posted:
+            assert result.reason_code == "action_binding_changed"
+        elif not current:
             assert result.reason_code == (
                 "verification_stale" if approved else "verification_source_unapproved"
             )
