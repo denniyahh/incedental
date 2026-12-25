@@ -1378,6 +1378,7 @@ db, issue = Path(sys.argv[1]), sys.argv[2]
 now = datetime.now(UTC)
 grant = register_task_grant(db, issue_id=issue, repository='example/project',
     action='immediate_remediation', issuer='operator:installed', task_ref='installed-task',
+    policy_revision='policy-phase09-lifecycle',
     issued_at=(now-timedelta(minutes=1)).isoformat(),
     expires_at=(now+timedelta(hours=1)).isoformat())
 active = inspect_task_grant(db, grant_id=grant.grant_id)
@@ -1385,6 +1386,7 @@ revoked = revoke_task_grant(db, grant_id=grant.grant_id,
     issuer='operator:installed', reason_code='acceptance_complete')
 replay = register_task_grant(db, issue_id=issue, repository='example/project',
     action='immediate_remediation', issuer='operator:installed', task_ref='installed-task',
+    policy_revision='policy-phase09-lifecycle',
     issued_at=grant.issued_at, expires_at=grant.expires_at)
 print(json.dumps({'grant_id': grant.grant_id, 'active': active.status,
                   'revoked': revoked.status, 'replay': replay.status}))
@@ -1540,6 +1542,7 @@ def test_installed_interruption_retry_posts_once(
         "assert len(_post_calls(gh))==before; now=datetime.now(UTC); "
         "register_task_grant(db,issue_id='issue-1',repository='example-org/example-repo',"
         "action='immediate_remediation',issuer='operator:installed',task_ref='renewal',"
+        "policy_revision='policy-filing-r1',"
         "issued_at=(now-timedelta(minutes=1)).isoformat(),"
         "expires_at=(now+timedelta(hours=1)).isoformat()); "
         "_settings(gh); assert main(['ensure-issue','issue-1','--db',str(db)])==0; "

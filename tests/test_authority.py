@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from conftest import current_policy_revision
 
 from incedental import authority, intake_db
 from incedental.cli import main
@@ -94,6 +95,7 @@ def _grant(
         action="immediate_remediation",
         issuer="operator:pytest",
         task_ref=task_ref,
+        policy_revision=current_policy_revision(db, issue_id),
         issued_at=(issued_at or now - timedelta(minutes=1)).isoformat(),
         expires_at=(expires_at or now + timedelta(hours=1)).isoformat(),
     )

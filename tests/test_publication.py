@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import cast
 
 import pytest
+from conftest import current_policy_revision
 
 from incedental import authority, github, publication
 from incedental.config import load_profile
@@ -389,6 +390,7 @@ def _publication_db(tmp_path: Path, *, public_rows: int = 1) -> Path:
         action="immediate_remediation",
         issuer="operator:pytest",
         task_ref="filing-task",
+        policy_revision=current_policy_revision(db, "issue-1"),
         issued_at=(now - timedelta(minutes=1)).isoformat(),
         expires_at=(now + timedelta(hours=1)).isoformat(),
     )
@@ -831,6 +833,7 @@ def test_pending_effect_without_grant_is_local_until_renewed(tmp_path: Path, fak
         action="immediate_remediation",
         issuer="operator:pytest",
         task_ref="reconcile-renewal",
+        policy_revision=current_policy_revision(db, "issue-1"),
         issued_at=(now - timedelta(minutes=1)).isoformat(),
         expires_at=(now + timedelta(hours=1)).isoformat(),
     )
@@ -954,6 +957,7 @@ body:
         action="immediate_remediation",
         issuer="operator:pytest",
         task_ref="templated-task",
+        policy_revision=current_policy_revision(db, "issue-1"),
         issued_at=(now - timedelta(minutes=1)).isoformat(),
         expires_at=(now + timedelta(hours=1)).isoformat(),
     )

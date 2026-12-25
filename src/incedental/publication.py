@@ -1125,6 +1125,22 @@ def _attribution_status(issue: Issue, authority: AuthorityResult) -> str:
     )
 
 
+def _is_dismissed(
+    connection: sqlite3.Connection, issue_id: str, repository: str, number: int
+) -> bool:
+    """Return whether the operator ruled this upstream item out for the local issue."""
+    return (
+        connection.execute(
+            """
+            SELECT 1 FROM duplicate_dismissals
+            WHERE issue_id=? AND repository=? AND item_number=?
+            """,
+            (issue_id, repository, number),
+        ).fetchone()
+        is not None
+    )
+
+
 def _link_existing(connection: sqlite3.Connection, issue_id: str, issue: Issue) -> None:
     """Link a verified existing issue, unless a send may have happened or a link exists."""
     links = connection.execute(
@@ -1132,6 +1148,8 @@ def _link_existing(connection: sqlite3.Connection, issue_id: str, issue: Issue) 
     ).fetchall()
     if links and links != [(issue.repo, issue.number)]:
         raise PublicationError("issue_already_linked")
+    if _is_dismissed(connection, issue_id, issue.repo, issue.number):
+        raise PublicationError("match_dismissed")
     action = _load_create_action(connection, issue_id)
     if action is not None:
         if str(action[3]) != "prepared":
@@ -1416,6 +1434,9 @@ def link_issue(
         links = connection.execute(
             "SELECT repository, issue_number FROM issue_links WHERE issue_id=?", (issue_id,)
         ).fetchall()
+        dismissed = authority.repository is not None and _is_dismissed(
+            connection, issue_id, authority.repository, number
+        )
     finally:
         connection.close()
     if authority.status != "authorized" or links == [(authority.repository, number)]:
@@ -1436,6 +1457,16 @@ def link_issue(
             repository=str(links[0][0]),
             number=int(links[0][1]),
             next_action="review_duplicate_evidence",
+        )
+    if dismissed:
+        # Only the operator decides that a match is a different problem; an agent cannot undo it.
+        return _blocked(
+            issue_id,
+            "match_dismissed",
+            authority=authority,
+            repository=authority.repository,
+            number=number,
+            next_action="report_to_operator",
         )
     if action is not None and str(action[3]) != "prepared":
         return _result_pending(issue_id, authority, "pending_reconciliation")

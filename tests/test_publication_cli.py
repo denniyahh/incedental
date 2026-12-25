@@ -10,6 +10,7 @@ from types import ModuleType
 from typing import cast
 
 import pytest
+from conftest import current_policy_revision
 
 from incedental import intake_db
 from incedental.authority import AuthorityResult
@@ -111,6 +112,7 @@ def _grant(
             action="immediate_remediation",
             issuer="operator:pytest",
             task_ref=task_ref,
+            policy_revision=current_policy_revision(db, ISSUE_ID),
             issued_at=issued_at or (now - timedelta(minutes=1)).isoformat(),
             expires_at=expires_at or (now + timedelta(hours=1)).isoformat(),
         ),
@@ -377,6 +379,7 @@ def test_schema_four_migration_is_atomic_and_preserves_history(tmp_path: Path) -
     base.execute("PRAGMA foreign_keys = OFF")
     base.execute("PRAGMA user_version = 3")
     for table in (
+        "task_grant_policies",
         "duplicate_dismissals",
         "repository_policy_screening",
         "publication_invalidations",
@@ -567,6 +570,7 @@ def test_two_local_issues_reuse_one_remote_with_distinct_audit_rows(
         action="immediate_remediation",
         issuer="operator:pytest",
         task_ref="task-second",
+        policy_revision=current_policy_revision(db, "issue-2"),
         issued_at=(now - timedelta(minutes=1)).isoformat(),
         expires_at=(now + timedelta(hours=1)).isoformat(),
     )

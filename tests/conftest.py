@@ -2,6 +2,7 @@
 
 import json
 import os
+import sqlite3
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -9,6 +10,19 @@ from pathlib import Path
 import pytest
 
 from incedental.config import Profile, load_profile
+
+
+def current_policy_revision(db: Path, issue_id: str) -> str:
+    """Return the policy revision an issue points at, which the operator names in a grant."""
+    connection = sqlite3.connect(db)
+    try:
+        row = connection.execute(
+            "SELECT policy_revision FROM issue_destinations WHERE issue_id = ?", (issue_id,)
+        ).fetchone()
+    finally:
+        connection.close()
+    return str(row[0])
+
 
 _GH_SCRIPT = """
 import base64

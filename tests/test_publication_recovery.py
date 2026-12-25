@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from conftest import current_policy_revision
 from test_publication import (
     REPOSITORY,
     STRUCTURED_PUBLIC,
@@ -83,6 +84,7 @@ def _renew(db: Path) -> None:
         action="immediate_remediation",
         issuer="operator:pytest",
         task_ref=f"renewal-{issued}",
+        policy_revision=current_policy_revision(db, "issue-1"),
         issued_at=(now - timedelta(minutes=1)).isoformat(),
         expires_at=(now + timedelta(hours=1)).isoformat(),
     )
@@ -516,6 +518,7 @@ def test_inspection_reports_a_future_grant_as_not_current(tmp_path: Path) -> Non
         action="immediate_remediation",
         issuer="operator:pytest",
         task_ref="future-task",
+        policy_revision=current_policy_revision(db, "issue-1"),
         issued_at=(now + timedelta(hours=1)).isoformat(),
         expires_at=(now + timedelta(hours=2)).isoformat(),
     )
@@ -913,6 +916,7 @@ def _renew_after_loss(db: Path) -> None:
         action="immediate_remediation",
         issuer="operator:pytest",
         task_ref="after-loss",
+        policy_revision=current_policy_revision(db, "issue-1"),
         issued_at=(now - timedelta(minutes=1)).isoformat(),
         expires_at=(now + timedelta(hours=1)).isoformat(),
     )
@@ -1181,6 +1185,7 @@ def test_grant_overlap_compares_instants(
             action="immediate_remediation",
             issuer="operator:pytest",
             task_ref=reference,
+            policy_revision=current_policy_revision(db, "issue-1"),
             issued_at=issued_at,
             expires_at=expires_at,
         )
@@ -1609,6 +1614,7 @@ def test_latest_grant_reason_compares_instants(tmp_path: Path) -> None:
         action="immediate_remediation",
         issuer="operator:pytest",
         task_ref="later",
+        policy_revision=current_policy_revision(db, "issue-1"),
         issued_at="2026-01-01T00:00:00.500000Z",
         expires_at="2026-01-01T01:00:00Z",
     )
@@ -1949,6 +1955,7 @@ def _fresh_grant(db: Path, reference: str) -> None:
         action="immediate_remediation",
         issuer="operator:pytest",
         task_ref=reference,
+        policy_revision=current_policy_revision(db, "issue-1"),
         issued_at=(now - timedelta(minutes=1)).isoformat(),
         expires_at=(now + timedelta(hours=1)).isoformat(),
     )
@@ -2207,3 +2214,107 @@ def test_dismissal_stays_with_its_own_local_issue(tmp_path: Path, fake_gh: Path)
 
     assert (held.reason_code, held.number) == ("confirmed_open_issue", 55)
     assert _post_calls(fake_gh) == []
+
+
+def test_dismissed_issue_cannot_be_linked(tmp_path: Path, fake_gh: Path) -> None:
+    db = _publication_db(tmp_path)
+    _existing(fake_gh)
+    _dismiss(db, 55)
+    contacts = len(_calls(fake_gh))
+
+    refused = _link_issue(db)
+
+    assert (refused.disposition, refused.reason_code) == ("blocked", "match_dismissed")
+    assert refused.remediation_authorized is False
+    assert _rows(db, "SELECT 1 FROM issue_links") == []
+    assert len(_calls(fake_gh)) == contacts
+
+
+def test_issue_dismissed_during_the_link_read_is_not_linked(
+    tmp_path: Path, fake_gh: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = _publication_db(tmp_path)
+    _existing(fake_gh)
+
+    def read_then_dismiss(repo: str, number: int) -> github.Issue:
+        issue = github.read_issue(repo, number)
+        _dismiss(db, 55)
+        return issue
+
+    monkeypatch.setattr(publication, "read_issue", read_then_dismiss)
+
+    refused = _link_issue(db)
+
+    assert (refused.reason_code, refused.remediation_authorized) == ("match_dismissed", False)
+    assert _rows(db, "SELECT 1 FROM issue_links") == []
+    assert _rows(db, "SELECT 1 FROM publication_actions") == []
+
+
+def test_linked_issue_cannot_be_dismissed(tmp_path: Path, fake_gh: Path) -> None:
+    db = _publication_db(tmp_path)
+    _existing(fake_gh)
+    assert _link_issue(db).outcome == "reused"
+
+    with pytest.raises(authority.AuthorityError, match="issue_already_linked"):
+        _dismiss(db, 55)
+
+    assert _rows(db, "SELECT 1 FROM duplicate_dismissals") == []
+    assert _link_issue(db).remediation_authorized is True
+
+
+def _register(
+    db: Path, reference: str, revision: str, now: datetime | None = None
+) -> authority.AuthorityResult:
+    now = now or datetime.now(UTC)
+    return authority.register_task_grant(
+        db,
+        issue_id="issue-1",
+        repository=REPOSITORY,
+        action="immediate_remediation",
+        issuer="operator:pytest",
+        task_ref=reference,
+        policy_revision=revision,
+        issued_at=(now - timedelta(minutes=1)).isoformat(),
+        expires_at=(now + timedelta(hours=1)).isoformat(),
+    )
+
+
+def test_grant_is_issued_only_under_the_policy_the_operator_reviewed(tmp_path: Path) -> None:
+    db = _publication_db(tmp_path)
+    _revoke(db)
+    _record_revision(db, "policy-looser", regrant=False, attribution_exempt=True)
+
+    with pytest.raises(authority.AuthorityError, match="policy_revision_mismatch"):
+        _register(db, "reviewed-the-old-policy", "policy-filing-r1")
+
+    assert len(_rows(db, "SELECT 1 FROM task_grants")) == 1
+    resolved = authority.resolve_authority(db, issue_id="issue-1", immediate_remediation=True)
+    assert resolved.status == "blocked"
+    now = datetime.now(UTC)
+    granted = _register(db, "reviewed-the-new-policy", "policy-looser", now)
+    assert granted.policy_revision == "policy-looser"
+    assert _register(db, "reviewed-the-new-policy", "policy-looser", now) == granted
+    with pytest.raises(authority.AuthorityError, match="task_reference_conflict"):
+        _register(db, "reviewed-the-new-policy", "policy-filing-r1", now)
+
+
+@pytest.mark.parametrize(
+    "legacy",
+    [
+        "DELETE FROM task_grant_policies",
+        "UPDATE task_grant_policies SET policy_revision='policy-another'",
+    ],
+)
+def test_grant_without_its_issuing_policy_authorizes_nothing(
+    tmp_path: Path, fake_gh: Path, legacy: str
+) -> None:
+    db = _filing_db(tmp_path)
+    contacts = len(_calls(fake_gh))
+    _execute(db, legacy)
+
+    resolved = authority.resolve_authority(db, issue_id="issue-1", immediate_remediation=True)
+    held = publication.ensure_issue(db, issue_id="issue-1", profile_patterns=())
+
+    assert (resolved.status, resolved.reason_code) == ("blocked", "task_grant_policy_changed")
+    assert (held.remediation_authorized, held.reason_code) == (False, "task_grant_policy_changed")
+    assert len(_calls(fake_gh)) == contacts

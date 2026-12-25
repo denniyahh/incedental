@@ -69,6 +69,7 @@ def _set_legacy_schema(connection: sqlite3.Connection, version: int) -> None:
         if version < 3:
             connection.execute(f"DROP TRIGGER IF EXISTS {trigger}")
     for table in (
+        "task_grant_policies",
         "duplicate_dismissals",
         "repository_policy_screening",
         "publication_invalidations",
