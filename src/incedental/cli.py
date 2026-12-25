@@ -308,15 +308,17 @@ def _run_record_decision(
 
 
 def _strict_json_object(input_path: str | None) -> dict[str, object]:
+    limit = 64 * 1024
     try:
-        raw = (
-            sys.stdin.buffer.read(64 * 1024 + 1)
-            if input_path in {None, "-"}
-            else Path(input_path).read_bytes()
-        )
-    except OSError as error:
+        if input_path is None or input_path == "-":
+            raw = sys.stdin.buffer.read(limit + 1)
+        else:
+            raw = read_input(Path(input_path), limit, require_regular=True)
+    except InputError as error:
+        raise AuthorityError("policy_input_too_large", field="input") from error
+    except (OSError, InputReadError) as error:
         raise AuthorityError("policy_input_unavailable", field="input") from error
-    if len(raw) > 64 * 1024:
+    if len(raw) > limit:
         raise AuthorityError("policy_input_too_large", field="input")
 
     def object_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -329,7 +331,7 @@ def _strict_json_object(input_path: str | None) -> dict[str, object]:
 
     try:
         document = json.loads(raw, object_pairs_hook=object_pairs)
-    except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as error:
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError) as error:
         raise AuthorityError("invalid_policy_json", field="input") from error
     if not isinstance(document, dict):
         raise AuthorityError("invalid_policy_json", field="input")

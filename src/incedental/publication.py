@@ -207,9 +207,7 @@ class PublicReport:
 
 
 def _identifier_words(identifier: str) -> frozenset[str]:
-    return frozenset(
-        token for token in re.findall(r"[a-z0-9]+", identifier.casefold()) if len(token) >= 2
-    )
+    return frozenset(re.findall(r"[a-z0-9]+", identifier.casefold()))
 
 
 def _candidate_matches(item: RepositoryItem | Issue, terms: Sequence[str]) -> bool:
@@ -564,6 +562,8 @@ def _trusted_investigation_preflight(
     )
     if disposition.disposition != "novel":
         raise PublicationError(disposition.reason_code)
+    if (lost := _lost_authority(db_path, issue_id)) is not None:
+        raise PublicationError(lost)
     return authority, scope, coverage
 
 
@@ -709,6 +709,21 @@ def _verification_policy(connection: sqlite3.Connection, issue_id: str) -> Autho
         verification_sources=tuple(sources),
         verification_freshness_seconds=int(rows[0][1]),
     )
+
+
+def _proof_records(connection: sqlite3.Connection, claim_id: str | None) -> list[list[str | None]]:
+    """Return every recorded fact of a claim's proof, as the dispatch binding stores it."""
+    return [
+        [None if value is None else str(value) for value in row]
+        for row in connection.execute(
+            """
+            SELECT verification_id, observation_id, dependency_version, dependency_revision,
+                   verifier, run_reference, expected, actual, verified_at
+            FROM verification_records WHERE claim_id=? ORDER BY verification_id
+            """,
+            (claim_id,),
+        )
+    ]
 
 
 def _proof_problem(connection: sqlite3.Connection, issue_id: str, claim_id: str) -> str | None:
@@ -945,13 +960,18 @@ def select_publication_evidence(db_path: Path, *, issue_id: str) -> EvidenceSele
     """Return only frozen, verified explicit public rows for a completed finding."""
     connection = open_intake_db(db_path)
     try:
+        try:
+            current, _policies = _load_investigation_scope(connection, issue_id)
+        except PublicationError as error:
+            return EvidenceSelection("held", error.code)
+        # Proof for the current material wins over newer proof for other material.
         claim = connection.execute(
             """
             SELECT claim_id, preflight_reference, material_generation FROM investigation_claims
             WHERE issue_id=? AND status='completed'
-            ORDER BY completed_at DESC LIMIT 1
+            ORDER BY material_generation=? DESC, completed_at DESC LIMIT 1
             """,
-            (issue_id,),
+            (issue_id, current.generation),
         ).fetchone()
         if claim is None:
             return EvidenceSelection("held", "verification_required")
@@ -1673,10 +1693,18 @@ def _template_answer(section: Section, value: str | None) -> str | None:
 
 
 def render_publication_report(
-    db_path: Path, *, issue_id: str, selection: EvidenceSelection | None = None
+    db_path: Path,
+    *,
+    issue_id: str,
+    selection: EvidenceSelection | None = None,
+    authority: AuthorityResult | None = None,
 ) -> PublicReport:
-    """Render only verified explicit public rows under the current contribution policy."""
-    authority = resolve_authority(db_path, issue_id=issue_id, immediate_remediation=True)
+    """Render only verified explicit public rows under one contribution policy.
+
+    A caller that binds the report passes the selection and authority it binds.
+    """
+    if authority is None:
+        authority = resolve_authority(db_path, issue_id=issue_id, immediate_remediation=True)
     if authority.status != "authorized":
         raise PublicationError(authority.reason_code or "authority_required")
     if selection is None:
@@ -2188,14 +2216,10 @@ def _dispatch_snapshot_valid(
     scope, _policies = _load_investigation_scope(connection, issue_id)
     if scope.generation != material.get("investigation_generation"):
         return False
-    proven = {
-        str(row[0])
-        for row in connection.execute(
-            "SELECT observation_id FROM verification_records WHERE claim_id=?",
-            (material.get("investigation_id"),),
-        )
-    }
-    if proven != set(cast(list[str], material.get("observation_ids"))):
+    proof = _proof_records(connection, str(material.get("investigation_id")))
+    if proof != material.get("verification") or {row[1] for row in proof} != set(
+        cast(list[str], material.get("observation_ids"))
+    ):
         return False
     # Same order as ``select_publication_evidence``, which the material was built from.
     sources = sorted(
@@ -2285,12 +2309,15 @@ def publish_novel_issue(
     # One selection for both: the binding must name the proof the report was rendered from.
     selection = select_publication_evidence(db_path, issue_id=issue_id)
     try:
-        report = render_publication_report(db_path, issue_id=issue_id, selection=selection)
+        report = render_publication_report(
+            db_path, issue_id=issue_id, selection=selection, authority=authority
+        )
     except PublicationError as error:
         return unprovable(error.code)
     connection = open_intake_db(db_path)
     try:
         scope, _ = _load_investigation_scope(connection, issue_id)
+        proof = _proof_records(connection, selection.claim_id)
     finally:
         connection.close()
     if (
@@ -2335,6 +2362,7 @@ def publish_novel_issue(
             "investigation_generation": selection.generation,
             "observation_ids": list(selection.observation_ids),
             "text_digests": list(selection.text_digests),
+            "verification": proof,
             "caller_actor": caller_actor,
             "caller_reference": caller_reference,
             "search_generation": _coverage_generation(initial_coverage),
@@ -2412,6 +2440,7 @@ def publish_novel_issue(
         "investigation_generation": selection.generation,
         "observation_ids": list(selection.observation_ids),
         "text_digests": list(selection.text_digests),
+        "verification": proof,
         "caller_actor": caller_actor,
         "caller_reference": caller_reference,
         "search_generation": _coverage_generation(initial_coverage),
