@@ -345,7 +345,9 @@ dismiss_duplicate_match(
 Duplicate checks for that local issue, including the last one before dispatch, then ignore that
 issue or pull request number. Any other match still holds the post, and a dismissal does not apply
 to other local issues. `link-issue` refuses a dismissed number with `match_dismissed`, and an issue
-that is already linked cannot be dismissed (`issue_already_linked`).
+that is already linked cannot be dismissed (`issue_already_linked`). While a create for the local
+issue is unreconciled, a dismissal is refused with `pending_reconciliation`, because the uncertain
+issue may be the one named.
 
 `link-issue` posts nothing and needs the same current grant. It reads that issue in the policy's
 destination and links it only when it is open, is not a pull request, names one of those recorded
