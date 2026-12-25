@@ -218,3 +218,9 @@ def pii_output(result: PiiResult) -> dict[str, object]:
         "finding_count": len(result.findings),
         "findings": [asdict(finding) for finding in result.findings],
     }
+
+
+def patterns_digest(profile_patterns: Iterable[str]) -> str:
+    """Return the order-independent fingerprint a repository policy pins screening to."""
+    canonical = json.dumps(sorted(set(profile_patterns)), separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8", "surrogatepass")).hexdigest()

@@ -2,43 +2,43 @@
 gsd_state_version: "1.0"
 milestone: v1.1
 milestone_name: Dependency Incident Management MVP
-current_phase: 09
-current_phase_name: Ownership Routing and GitHub Publication
+current_phase: 10
+current_phase_name: Resumable Overnight Processing
 status: planning
-stopped_at: Paused after Phase 09 plan 06/06 at the DevFlow recovery authority decision
-last_updated: "2026-12-24T01:45:32.857Z"
-last_activity: 2026-12-21
-last_activity_desc: Extracted and curated Phase 08 learnings
-state_head: af3f6e858258ecf9e4eba724f53bd962637d61b3
+stopped_at: Phase 09 complete, ready to plan Phase 10
+last_updated: "2026-12-25T13:31:56.452Z"
+last_activity: 2026-12-25
+last_activity_desc: Phase 09 learnings extracted; phase close in progress
+state_head: 2985adeb547ae1412d0049e2c4310dbab21ce4e4
 progress:
   total_phases: 6
-  completed_phases: 2
-  total_plans: 11
-  completed_plans: 11
-  percent: 33
+  completed_phases: 3
+  total_plans: 17
+  completed_plans: 17
+  percent: 50
 ---
 
 # Project State
 
 ## Project Reference
 
-See: .planning/PROJECT.md (updated 2026-12-13)
+See: .planning/PROJECT.md (updated 2026-12-24)
 
 **Core value:** Turn noisy, append-only incident logs into verified, deduplicated, PII-free upstream GitHub issues and idempotent fork mirrors with zero accidental mutations or leaks.
-**Current focus:** Phase 09 — Ownership Routing and GitHub Publication
+**Current focus:** Phase 10 — Resumable Overnight Processing
 
 ## Current Position
 
-Phase: 09 — Ownership Routing and GitHub Publication
+Phase: 10 — Resumable Overnight Processing
 Plan: Not started
 Status: Ready to plan
-Last activity: 2026-12-21 — Extracted and curated Phase 08 learnings
+Last activity: 2026-12-25 — Phase 09 learnings extracted; phase close in progress
 
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 45
+- Total plans completed: 51
 - Average duration: - min
 - Total execution time: 0.0 hours
 
@@ -55,6 +55,7 @@ Last activity: 2026-12-21 — Extracted and curated Phase 08 learnings
 | 06 | 3 | - | - |
 | 7 | 4 | - | - |
 | 8 | 7 | - | - |
+| 09 | 6 | - | - |
 
 **Recent Trend:**
 - Last 5 plans: none yet
@@ -164,6 +165,24 @@ Recent decisions affecting current work:
 - [Phase 08]: Installed read and decision commands deny child processes; fixture Git is permitted only for controlled log provenance.
 - [Phase 09]: [auto] Publish the approved Phase 09 planning records — The prior session's handoff remains local under GSD session ownership.
 - [Phase 08]: [auto] Preserve the local pause and sync the reviewed product tree — PR #44 merged as 57ff196. The workspace takes the merged test configuration, retains its project files, and carries the approved Phase 09 context.
+- [Phase 09]: [auto] Use the isolated DevFlow planning base — DevFlow #556 rejects the padded roadmap heading. Normalize only the detailed heading on the planning branch to preserve the workspace base and approved decisions.
+- [Phase 09]: [auto] Research before drafting plans — Verify existing SQLite, decision-policy, and GitHub reconciliation behavior against the approved Phase 09 context.
+- [Phase 09]: [auto] Continue deterministic planning — The Phase 09 context puts Jev and model-driven review in Phase 11. Existing Phase 09 requirements cover deterministic CLI, SQLite, and GitHub operations.
+- [Phase 09]: Operator approved operator-issued local grants for immediate fixes — The CLI verifies an expiring grant from a trusted operator-side registrar, scoped to the local issue, canonical repository, and immediate remediation. A caller-supplied actor/reference is audit evidence and grants no authority.
+- [Phase 09]: Operator DevFlow decisions confirmed by denniyahh — Research first, continue deterministic planning without an AI specification, and require an operator-issued local task grant for immediate remediation.
+- [Phase 09]: [auto] Use ensure-issue with operator policy and all-state typed inventory — The context delegates command spelling and representation; this uses the SQLite action store and preserves issue-only behavior for existing callers.
+- [Phase 09]: [auto] Use an installed operator runbook for grant issuance, inspection and revocation — Operators need a reproducible path that keeps grant management outside the agent CLI.
+- [Phase 09]: [auto] Separate prepared intent from atomic dispatch ownership — Only a provably unsent operation can safely resume dispatch after interruption.
+- [Phase 09]: [auto] Bind publication to verified evidence and explicitly publishable observation text — A clean PII scan cannot establish permission to disclose private diagnostics.
+- [Phase 09]: [auto] Run the complete installed acceptance module — The previous name filter omitted grant, deferred-route and interruption controls.
+- [Phase 09]: [auto] Claim each eligible investigation atomically after complete duplicate checks — Concurrent reports must share one reproduction and rejected or unresolved candidates must start none.
+- [Phase 09]: [auto] Execute waves sequentially in the phase worktree because the GSD fork-base check found HEAD diverges from origin/HEAD.
+- [Phase 09]: [auto] Resolve the sole current task grant from the trusted store because caller-supplied identifiers must not select remediation authority.
+- [Phase 09]: [auto] Keep dispatching and pending reconciliation recovery-only because another send after an uncertain result could create a duplicate.
+- [Phase 09]: DevFlow question 18f60790c654bebc: operator denniyahh chose Fix all gaps for installed ensure-issue novel publication and reconciliation coverage. Continue in the existing phase worktree.
+- [Phase 09]: DevFlow 18f30b487c24b3e0: Jev auto-answered Verify all open threats for ASVS L1 security verification.
+- [Phase 09]: DevFlow 18fc0ba761921f0c: operator denniyahh chose Fix both blocking controls for T-09-08 and T-09-09. Keep the enforcement gate active.,
+- [Phase 09]: DevFlow 18fe0d2097a86106: operator denniyahh retained Plan 09-05 authority for reconciliation reads. Report sealed state locally without grant, deny remediation, and reconcile the recorded operation only after grant renewal without another POST.
 
 ### Pending Todos
 
@@ -200,9 +219,9 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-24T01:45:32.513Z
-Stopped at: Paused after Phase 09 plan 06/06 at the DevFlow recovery authority decision
-Resume file: .planning/phases/09-ownership-routing-and-github-publication/09-CONTEXT.md
+Last session: 2026-12-24T18:42:05.477Z
+Stopped at: Phase 09 complete, ready to plan Phase 10
+Resume file: None
 
 ## Operator Next Steps
 

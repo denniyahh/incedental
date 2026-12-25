@@ -12,7 +12,7 @@ from pathlib import Path
 APPLICATION_ID = 0x494E4344
 # Receipt JSON has an independent compatibility contract used by intake_store.
 SCHEMA_VERSION = 1
-DATABASE_SCHEMA_VERSION = 3
+DATABASE_SCHEMA_VERSION = 4
 PRIVATE_DIRECTORY_MODE = 0o700
 PRIVATE_FILE_MODE = 0o600
 BUSY_TIMEOUT_SECONDS = 5.0
@@ -41,6 +41,19 @@ _V3_TRIGGERS = {
     "applicability_binding_invalidate_replace",
     "applicability_binding_invalidate_update",
 }
+_V4_CORE_TABLES = {
+    *_V3_TABLES,
+    "repository_policies",
+    "issue_destinations",
+    "task_grants",
+    "task_grant_events",
+    "investigation_claims",
+    "verification_records",
+    "publication_actions",
+    "publication_effects",
+}
+# Readers accept a schema 4 store without the other late tables; a writer adds them.
+_V4_TABLES = {*_V4_CORE_TABLES, "repository_policy_constraints"}
 
 
 class IntakeDatabaseError(OSError):
@@ -87,11 +100,12 @@ def _require_private_directory(path: Path) -> None:
         raise IntakeDatabaseError("database_parent_unsafe")
 
 
-def _require_private_file(path: Path) -> None:
-    try:
-        info = path.lstat()
-    except OSError as error:
-        raise IntakeDatabaseError("database_unavailable") from error
+def _require_private_file(path: Path, *, info: os.stat_result | None = None) -> None:
+    if info is None:
+        try:
+            info = path.lstat()
+        except OSError as error:
+            raise IntakeDatabaseError("database_unavailable") from error
     if (
         not stat.S_ISREG(info.st_mode)
         or stat.S_IMODE(info.st_mode) != PRIVATE_FILE_MODE
@@ -105,10 +119,10 @@ def _require_private_sidecars(path: Path) -> None:
     for suffix in _SIDECAR_SUFFIXES:
         sidecar = Path(f"{path}{suffix}")
         try:
-            sidecar.lstat()
+            info = sidecar.lstat()
         except FileNotFoundError:
             continue
-        _require_private_file(sidecar)
+        _require_private_file(sidecar, info=info)
 
 
 def _prepare_path(path: Path | None) -> Path:
@@ -214,10 +228,16 @@ def open_intake_db(path: Path | None) -> sqlite3.Connection:
             return connection
         if application_id != APPLICATION_ID or version < 1 or version > DATABASE_SCHEMA_VERSION:
             raise IntakeDatabaseError("unsupported_schema")
-        _require_schema_capabilities(connection, version, tables)
+        if version == 4 and tables >= _V4_CORE_TABLES and not tables >= set(_V4_LATE_TABLES):
+            with write_transaction(connection):
+                migrate_schema(connection)
+        else:
+            _require_schema_capabilities(connection, version, tables)
         if version < DATABASE_SCHEMA_VERSION:
             with write_transaction(connection):
                 migrate_schema(connection)
+        _, current_version, current_tables = _schema_identity(connection)
+        _require_schema_capabilities(connection, current_version, current_tables)
         _require_private_file(selected)
         _require_private_sidecars(selected)
     except IntakeDatabaseError:
@@ -249,8 +269,12 @@ def open_readonly_intake_db(path: Path | None) -> ReadonlyIntakeConnection:
                 continue
             raise IntakeDatabaseError("unsupported_journal_format")
         journal = Path(f"{selected}-journal")
-        if journal.exists():
-            _require_private_file(journal)
+        try:
+            journal_info = journal.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            _require_private_file(journal, info=journal_info)
 
         descriptor = os.open(
             selected,
@@ -361,9 +385,17 @@ def _require_tables(actual: set[str], required: set[str]) -> None:
 def _require_schema_capabilities(
     connection: sqlite3.Connection, version: int, tables: set[str]
 ) -> None:
-    required = _V1_TABLES if version == 1 else _V2_TABLES if version == 2 else _V3_TABLES
+    required = (
+        _V1_TABLES
+        if version == 1
+        else _V2_TABLES
+        if version == 2
+        else _V3_TABLES
+        if version == 3
+        else _V4_TABLES
+    )
     _require_tables(tables, required)
-    if version != 3:
+    if version < 3:
         return
     triggers = {
         str(row[0])
@@ -623,6 +655,220 @@ _V3_STATEMENTS = (
     "CREATE INDEX observations_target_filter ON observations (target_name, target_ecosystem)",
 )
 
+_V4_STATEMENTS = (
+    """
+    CREATE TABLE repository_policies (
+        repository TEXT NOT NULL,
+        revision TEXT NOT NULL,
+        ownership TEXT NOT NULL CHECK (ownership IN ('personal', 'third_party', 'unknown')),
+        filing_permitted INTEGER NOT NULL CHECK (filing_permitted IN (0, 1)),
+        commenting_permitted INTEGER NOT NULL CHECK (commenting_permitted IN (0, 1)),
+        remediation_permitted INTEGER NOT NULL CHECK (remediation_permitted IN (0, 1)),
+        rule_source TEXT NOT NULL,
+        rule_revision TEXT NOT NULL,
+        template_required INTEGER NOT NULL CHECK (template_required IN (0, 1)),
+        attribution_section TEXT,
+        attribution_fields_json TEXT NOT NULL,
+        attribution_exempt INTEGER NOT NULL DEFAULT 0 CHECK (attribution_exempt IN (0, 1)),
+        recorded_at TEXT NOT NULL,
+        PRIMARY KEY (repository, revision)
+    )
+    """,
+    """
+    CREATE TABLE repository_policy_constraints (
+        repository TEXT NOT NULL,
+        revision TEXT NOT NULL,
+        valid_from TEXT NOT NULL,
+        valid_until TEXT NOT NULL,
+        authorized_labels_json TEXT NOT NULL,
+        verification_sources_json TEXT NOT NULL,
+        verification_freshness_seconds INTEGER NOT NULL
+            CHECK (verification_freshness_seconds BETWEEN 1 AND 604800),
+        template_profile TEXT,
+        template_digest TEXT,
+        template_fields_json TEXT NOT NULL,
+        no_template_rule INTEGER NOT NULL CHECK (no_template_rule IN (0, 1)),
+        PRIMARY KEY (repository, revision),
+        FOREIGN KEY (repository, revision)
+            REFERENCES repository_policies(repository, revision) ON DELETE CASCADE,
+        CHECK (
+            (no_template_rule = 1 AND template_profile IS NULL AND template_digest IS NULL)
+            OR (
+                no_template_rule = 0
+                AND template_profile IS NOT NULL
+                AND template_digest IS NOT NULL
+            )
+        )
+    )
+    """,
+    """
+    CREATE TABLE issue_destinations (
+        issue_id TEXT NOT NULL REFERENCES issues(issue_id) ON DELETE CASCADE,
+        repository TEXT NOT NULL,
+        policy_revision TEXT,
+        recorded_at TEXT NOT NULL,
+        PRIMARY KEY (issue_id, repository)
+    )
+    """,
+    """
+    CREATE TABLE task_grants (
+        grant_id TEXT PRIMARY KEY,
+        issue_id TEXT NOT NULL REFERENCES issues(issue_id) ON DELETE CASCADE,
+        repository TEXT NOT NULL,
+        action TEXT NOT NULL CHECK (action = 'immediate_remediation'),
+        issuer TEXT NOT NULL,
+        task_ref TEXT NOT NULL,
+        issued_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        revoked_at TEXT,
+        revoked_by TEXT,
+        revocation_reason TEXT,
+        revocation_generation INTEGER NOT NULL DEFAULT 0 CHECK (revocation_generation >= 0),
+        UNIQUE (issuer, task_ref)
+    )
+    """,
+    """
+    CREATE TABLE task_grant_events (
+        event_id TEXT PRIMARY KEY,
+        grant_id TEXT NOT NULL REFERENCES task_grants(grant_id) ON DELETE CASCADE,
+        event TEXT NOT NULL CHECK (event IN ('issued', 'revoked')),
+        actor TEXT NOT NULL,
+        reason_code TEXT,
+        recorded_at TEXT NOT NULL,
+        generation INTEGER NOT NULL CHECK (generation >= 0),
+        UNIQUE (grant_id, event)
+    )
+    """,
+    """
+    CREATE TABLE investigation_claims (
+        claim_id TEXT PRIMARY KEY,
+        issue_id TEXT NOT NULL REFERENCES issues(issue_id) ON DELETE CASCADE,
+        material_generation TEXT NOT NULL,
+        preflight_reference TEXT NOT NULL,
+        owner_token TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('claimed', 'completed', 'abandoned')),
+        version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
+        claimed_at TEXT NOT NULL,
+        completed_at TEXT,
+        UNIQUE (issue_id, material_generation)
+    )
+    """,
+    """
+    CREATE TABLE verification_records (
+        verification_id TEXT PRIMARY KEY,
+        claim_id TEXT NOT NULL REFERENCES investigation_claims(claim_id) ON DELETE CASCADE,
+        observation_id TEXT NOT NULL REFERENCES observations(observation_id) ON DELETE CASCADE,
+        dependency_version TEXT,
+        dependency_revision TEXT,
+        verifier TEXT NOT NULL,
+        run_reference TEXT NOT NULL,
+        expected TEXT NOT NULL,
+        actual TEXT NOT NULL,
+        verified_at TEXT NOT NULL,
+        UNIQUE (claim_id, observation_id, dependency_version, dependency_revision)
+    )
+    """,
+    """
+    CREATE TABLE publication_actions (
+        action_id TEXT PRIMARY KEY,
+        issue_id TEXT NOT NULL REFERENCES issues(issue_id) ON DELETE CASCADE,
+        repository TEXT NOT NULL,
+        operation_id TEXT NOT NULL UNIQUE,
+        action_kind TEXT NOT NULL CHECK (action_kind IN ('create', 'reuse')),
+        state TEXT NOT NULL CHECK (state IN (
+            'prepared', 'dispatching', 'pending_reconciliation', 'confirmed'
+        )),
+        policy_revision TEXT NOT NULL,
+        grant_id TEXT NOT NULL REFERENCES task_grants(grant_id),
+        grant_generation INTEGER NOT NULL CHECK (grant_generation >= 0),
+        binding_digest TEXT NOT NULL,
+        match_evidence_json TEXT NOT NULL,
+        caller_actor TEXT,
+        caller_reference TEXT,
+        version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
+        prepared_at TEXT NOT NULL,
+        dispatch_claimed_at TEXT,
+        confirmed_at TEXT
+    )
+    """,
+    """
+    CREATE UNIQUE INDEX publication_actions_one_active_create
+    ON publication_actions (issue_id)
+    WHERE action_kind = 'create' AND state IN (
+        'prepared', 'dispatching', 'pending_reconciliation'
+    )
+    """,
+    """
+    CREATE TABLE publication_effects (
+        effect_id TEXT PRIMARY KEY,
+        action_id TEXT NOT NULL UNIQUE
+            REFERENCES publication_actions(action_id) ON DELETE CASCADE,
+        issue_id TEXT NOT NULL REFERENCES issues(issue_id) ON DELETE CASCADE,
+        repository TEXT NOT NULL,
+        issue_number INTEGER NOT NULL CHECK (issue_number > 0),
+        url TEXT NOT NULL,
+        effect_kind TEXT NOT NULL CHECK (effect_kind IN ('created', 'reused', 'reconciled')),
+        verified_at TEXT NOT NULL,
+        UNIQUE (issue_id, repository, issue_number)
+    )
+    """,
+    """
+    CREATE TABLE publication_invalidations (
+        action_id TEXT PRIMARY KEY,
+        issue_id TEXT NOT NULL REFERENCES issues(issue_id) ON DELETE CASCADE,
+        repository TEXT NOT NULL,
+        operation_id TEXT NOT NULL UNIQUE,
+        policy_revision TEXT NOT NULL,
+        grant_id TEXT NOT NULL,
+        grant_generation INTEGER NOT NULL CHECK (grant_generation >= 0),
+        binding_digest TEXT NOT NULL,
+        match_evidence_json TEXT NOT NULL,
+        caller_actor TEXT,
+        caller_reference TEXT,
+        version INTEGER NOT NULL CHECK (version > 0),
+        prepared_at TEXT NOT NULL,
+        reason_code TEXT NOT NULL,
+        invalidated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE repository_policy_screening (
+        repository TEXT NOT NULL,
+        revision TEXT NOT NULL,
+        patterns_digest TEXT NOT NULL CHECK (length(patterns_digest) = 64),
+        PRIMARY KEY (repository, revision),
+        FOREIGN KEY (repository, revision)
+            REFERENCES repository_policies(repository, revision) ON DELETE CASCADE
+    )
+    """,
+    """
+    CREATE TABLE duplicate_dismissals (
+        issue_id TEXT NOT NULL REFERENCES issues(issue_id) ON DELETE CASCADE,
+        repository TEXT NOT NULL,
+        item_number INTEGER NOT NULL CHECK (item_number > 0),
+        dismissed_by TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        dismissed_at TEXT NOT NULL,
+        PRIMARY KEY (issue_id, repository, item_number)
+    )
+    """,
+    """
+    CREATE TABLE task_grant_policies (
+        grant_id TEXT PRIMARY KEY REFERENCES task_grants(grant_id) ON DELETE CASCADE,
+        policy_revision TEXT NOT NULL
+    )
+    """,
+)
+# Tables added to schema 4 after its first stores existed; an open store gains them in place.
+_V4_LATE_TABLES = {
+    "repository_policy_constraints": _V4_STATEMENTS[1],
+    "publication_invalidations": _V4_STATEMENTS[-4],
+    "repository_policy_screening": _V4_STATEMENTS[-3],
+    "duplicate_dismissals": _V4_STATEMENTS[-2],
+    # A grant from before this table has no row here and so authorizes nothing.
+    "task_grant_policies": _V4_STATEMENTS[-1],
+}
+
 
 def migrate_schema(
     connection: sqlite3.Connection,
@@ -643,7 +889,10 @@ def migrate_schema(
         application_id, version, tables = _schema_identity(connection)
     if application_id != APPLICATION_ID or version < 1 or version > DATABASE_SCHEMA_VERSION:
         raise IntakeDatabaseError("unsupported_schema")
-    _require_schema_capabilities(connection, version, tables)
+    if version == 4 and tables >= _V4_CORE_TABLES:
+        _require_tables(tables, _V4_CORE_TABLES)
+    else:
+        _require_schema_capabilities(connection, version, tables)
     statement_number = 0
     try:
         if version == 1:
@@ -661,6 +910,24 @@ def migrate_schema(
                 if after_statement is not None:
                     after_statement(statement_number)
             connection.execute("PRAGMA user_version = 3")
+            version = 3
+        if version == 3:
+            for statement in _V4_STATEMENTS:
+                statement_number += 1
+                connection.execute(statement)
+                if after_statement is not None:
+                    after_statement(statement_number)
+            connection.execute("PRAGMA user_version = 4")
+            version = 4
+            tables.update(_V4_LATE_TABLES)
+        if version == 4:
+            for table, statement in _V4_LATE_TABLES.items():
+                if table in tables:
+                    continue
+                statement_number += 1
+                connection.execute(statement)
+                if after_statement is not None:
+                    after_statement(statement_number)
     except sqlite3.Error as error:
         raise IntakeDatabaseError("schema_upgrade_failed") from error
 

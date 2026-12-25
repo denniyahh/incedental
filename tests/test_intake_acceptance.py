@@ -80,7 +80,7 @@ _original_popen = subprocess.Popen
 
 def _guarded_popen(args, *popen_args, **popen_kwargs):
     if isinstance(args, (list, tuple)) and args:
-        executable = os.path.realpath(os.fspath(args[0]))
+        executable = os.path.realpath(os.fsdecode(args[0]))
     else:
         executable = str(args).split()[0] if str(args).split() else ""
     allowed = os.environ.get("INCEDENTAL_TEST_ALLOWED_EXECUTABLE", "")
@@ -731,7 +731,7 @@ def test_offline_intake_acceptance(tmp_path: Path) -> None:
     )
     assert migrated["status"] == "created"
     with sqlite3.connect(legacy_db) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (3,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (4,)
         assert connection.execute(
             "SELECT issue_id FROM issues WHERE issue_id = 'legacy-issue'"
         ).fetchone() == ("legacy-issue",)
@@ -1258,3 +1258,296 @@ def test_readme_lookup_examples_are_executable(
         marker_name="readme-flag-mutation",
     )
     assert typo.returncode != 0
+
+
+def _phase09_seed(
+    harness: OfflineHarness, root: Path, db: Path, *, submission: str
+) -> tuple[str, Path]:
+    payload = _report(submission)
+    payload["publishable_text"] = (
+        "Title: Benign installed resolver failure\n"
+        "Affected: version=1.2.3\n"
+        "Steps: Run the synthetic resolver once\n"
+        "Expected: artifact resolves\n"
+        "Actual: artifact remains missing\n"
+        "Attribution:\nIntroduced by: example-author\n"
+    )
+    receipt = _receipt(_run_log(harness, db, payload, marker_name=f"{submission}-log", cwd=root))
+    issue_id = str(receipt["issue_id"])
+    policy = {
+        "schema_version": 1,
+        "issue_id": issue_id,
+        "repository": "example/project",
+        "ownership": "personal",
+        "permissions": {"filing": True, "commenting": False, "remediation": True},
+        "destination": "example/project",
+        "rule_source": "https://example.invalid/contributing",
+        "rule_revision": f"policy-{submission}",
+        "template_required": False,
+        "attribution": {
+            "section": "Attribution:",
+            "fields": {"Introduced by": "example-author"},
+            "exempt": False,
+        },
+        "no_template_rule": True,
+    }
+    policy_path = root / f"{submission}-policy.json"
+    policy_path.write_text(json.dumps(policy), encoding="utf-8")
+    result = _run_installed(
+        harness,
+        root,
+        "record-policy",
+        "--db",
+        str(db),
+        "--input",
+        str(policy_path),
+        marker_name=f"{submission}-policy",
+    )
+    assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
+    return issue_id, policy_path
+
+
+def _operator_python(
+    harness: OfflineHarness, root: Path, script: str, *arguments: str, marker: str
+) -> subprocess.CompletedProcess[bytes]:
+    guard = root / f"{marker}.guard"
+    result = subprocess.run(
+        [str(harness.python), "-c", script, *arguments],
+        capture_output=True,
+        check=False,
+        timeout=30,
+        cwd=root,
+        env=_read_environment(harness, guard),
+    )
+    assert guard.read_text(encoding="utf-8") == "loaded\n"
+    return result
+
+
+def _installed_behavior(
+    harness: OfflineHarness, root: Path, fake_gh: Path, script: str, *, marker: str
+) -> subprocess.CompletedProcess[bytes]:
+    guard = root / f"{marker}.guard"
+    allowed_gh = root / "gh"
+    shutil.copy2(fake_gh / "gh", allowed_gh)
+    allowed_gh.chmod(0o700)
+    environment = _environment(harness, guard)
+    environment.update(
+        INCEDENTAL_FAKE_GH=str(fake_gh),
+        INCEDENTAL_TEST_ALLOWED_EXECUTABLE=str(allowed_gh.resolve()),
+        PATH=str(root),
+        PYTHONPATH=os.pathsep.join((str(harness.guard_dir), str(PROJECT_ROOT / "tests"))),
+    )
+    resolved = shutil.which("gh", path=environment["PATH"])
+    assert resolved is not None
+    assert (
+        Path(resolved).resolve()
+        == Path(environment["INCEDENTAL_TEST_ALLOWED_EXECUTABLE"]).resolve()
+    )
+    pytest_stub = (
+        "import sys,types; "
+        "mark=types.SimpleNamespace(parametrize=lambda *a,**k: (lambda fn: fn)); "
+        "sys.modules['pytest']=types.SimpleNamespace(mark=mark,MonkeyPatch=object,"
+        "CaptureFixture=object,raises=None,fixture=lambda *a,**k: (lambda fn: fn)); "
+    )
+    result = subprocess.run(
+        [str(harness.python), "-c", pytest_stub + script, str(root), str(fake_gh)],
+        capture_output=True,
+        check=False,
+        timeout=30,
+        cwd=root,
+        env=environment,
+    )
+    assert guard.read_text(encoding="utf-8") == "loaded\n"
+    return result
+
+
+def test_installed_operator_grant_lifecycle(
+    installed_lookup_harness: tuple[OfflineHarness, Path],
+) -> None:
+    readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
+    assert "<!-- incedental-phase09-operator:start -->" in readme
+    harness, root = installed_lookup_harness
+    db = root / "phase09-lifecycle" / "intake.sqlite3"
+    issue_id, _ = _phase09_seed(harness, root, db, submission="phase09-lifecycle")
+    script = """
+import json, sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from incedental.authority import register_task_grant, inspect_task_grant, revoke_task_grant
+db, issue = Path(sys.argv[1]), sys.argv[2]
+now = datetime.now(UTC)
+grant = register_task_grant(db, issue_id=issue, repository='example/project',
+    action='immediate_remediation', issuer='operator:installed', task_ref='installed-task',
+    policy_revision='policy-phase09-lifecycle',
+    issued_at=(now-timedelta(minutes=1)).isoformat(),
+    expires_at=(now+timedelta(hours=1)).isoformat())
+active = inspect_task_grant(db, grant_id=grant.grant_id)
+revoked = revoke_task_grant(db, grant_id=grant.grant_id,
+    issuer='operator:installed', reason_code='acceptance_complete')
+replay = register_task_grant(db, issue_id=issue, repository='example/project',
+    action='immediate_remediation', issuer='operator:installed', task_ref='installed-task',
+    policy_revision='policy-phase09-lifecycle',
+    issued_at=grant.issued_at, expires_at=grant.expires_at)
+print(json.dumps({'grant_id': grant.grant_id, 'active': active.status,
+                  'revoked': revoked.status, 'replay': replay.status}))
+"""
+    result = _operator_python(
+        harness, root, script, str(db), issue_id, marker="phase09-lifecycle-operator"
+    )
+    assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
+    outcome = json.loads(result.stdout)
+    assert outcome["active"] == "active"
+    assert outcome["revoked"] == outcome["replay"] == "revoked"
+
+
+def test_installed_immediate_issue_publication_acceptance(
+    installed_lookup_harness: tuple[OfflineHarness, Path],
+    fake_gh: Path,
+) -> None:
+    harness, root = installed_lookup_harness
+    result = _installed_behavior(
+        harness,
+        root,
+        fake_gh,
+        "from pathlib import Path; "
+        "from test_publication import _filing_db,_pin_patterns,_post_calls,_screening_profile; "
+        "from incedental.cli import main; "
+        "import incedental.publication as p,sys; case=Path(sys.argv[1])/'immediate'; "
+        "case.mkdir(exist_ok=True); db=_filing_db(case); "
+        "_pin_patterns(db,('never-present-canary',)); "
+        "assert main(['ensure-issue','issue-1','--db',str(db)])!=0; "
+        "assert _post_calls(Path(sys.argv[2]))==[]; "
+        "assert main(['--config',str(_screening_profile(case)),"
+        "'ensure-issue','issue-1','--db',str(db)])==0; "
+        "assert len(_post_calls(Path(sys.argv[2])))==1; print(p.__file__)",
+        marker="phase09-publication-origin",
+    )
+    assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
+    assert str(PROJECT_ROOT / "src") not in result.stdout.decode()
+
+
+def test_installed_public_evidence_controls(
+    installed_lookup_harness: tuple[OfflineHarness, Path],
+    fake_gh: Path,
+) -> None:
+    harness, root = installed_lookup_harness
+    result = _installed_behavior(
+        harness,
+        root,
+        fake_gh,
+        "from pathlib import Path; "
+        "from test_publication import "
+        "_filing_db,_pin_patterns,_publish,_post_calls,_screening_profile; "
+        "from incedental.cli import main; "
+        "from incedental.intake_db import open_intake_db; "
+        "import sys; case=Path(sys.argv[1])/'evidence'; case.mkdir(exist_ok=True); "
+        "db=_filing_db(case); _pin_patterns(db,('synthetic resolver',)); "
+        "r=_publish(db,Path(sys.argv[2]),patterns=('synthetic resolver',)); "
+        "assert r.reason_code=='payload_screening_failed'; "
+        "profile=_screening_profile(case,('synthetic resolver',)); "
+        "assert main(['--config',str(profile),'ensure-issue','issue-1','--db',str(db)])!=0; "
+        "c=open_intake_db(db); "
+        "assert c.execute('SELECT COUNT(*) FROM publication_actions').fetchone()==(0,); "
+        "c.close(); "
+        "assert _post_calls(Path(sys.argv[2]))==[]; print('bounded')",
+        marker="phase09-public-evidence",
+    )
+    assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
+    assert b'"reason_code":"payload_screening_failed"' in result.stdout
+    assert result.stdout.endswith(b"bounded\n")
+
+
+def test_installed_invalid_task_grants_never_call_gh_or_allow_fix(
+    installed_lookup_harness: tuple[OfflineHarness, Path],
+) -> None:
+    harness, root = installed_lookup_harness
+    db = root / "phase09-invalid" / "intake.sqlite3"
+    issue_id, _ = _phase09_seed(harness, root, db, submission="phase09-invalid")
+    result = _run_installed(
+        harness,
+        root,
+        "ensure-issue",
+        issue_id,
+        "--db",
+        str(db),
+        "--caller-actor",
+        "self-asserted",
+        marker_name="phase09-invalid-ensure",
+    )
+    assert result.returncode != 0
+    document = json.loads(result.stdout)
+    assert document["remediation_authorized"] is False
+    assert document["reason_code"] == "task_grant_required"
+
+
+def test_installed_deferred_routes_never_call_gh(
+    installed_lookup_harness: tuple[OfflineHarness, Path],
+) -> None:
+    harness, root = installed_lookup_harness
+    db = root / "phase09-deferred" / "intake.sqlite3"
+    issue_id, _ = _phase09_seed(harness, root, db, submission="phase09-deferred")
+    result = _run_installed(
+        harness,
+        root,
+        "route-authority",
+        issue_id,
+        "--db",
+        str(db),
+        marker_name="phase09-deferred-route",
+    )
+    assert result.returncode == 0
+    assert json.loads(result.stdout)["route"] == "overnight"
+
+
+def test_installed_log_stays_offline(
+    installed_lookup_harness: tuple[OfflineHarness, Path],
+) -> None:
+    harness, root = installed_lookup_harness
+    result = _run_log(
+        harness,
+        root / "phase09-offline" / "intake.sqlite3",
+        _report("phase09-offline"),
+        marker_name="phase09-offline-log",
+        cwd=root,
+    )
+    assert _receipt(result)["status"] == "created"
+
+
+def test_installed_interruption_retry_posts_once(
+    installed_lookup_harness: tuple[OfflineHarness, Path],
+    fake_gh: Path,
+) -> None:
+    harness, root = installed_lookup_harness
+    result = _installed_behavior(
+        harness,
+        root,
+        fake_gh,
+        "from pathlib import Path; from test_publication import "
+        "_filing_db,_pin_patterns,_post_calls,_settings,_screening_profile; "
+        "from incedental.cli import main; import sys; "
+        "from incedental.authority import revoke_task_grant,register_task_grant; "
+        "from incedental.intake_db import open_intake_db; "
+        "from datetime import UTC,datetime,timedelta; "
+        "root=Path(sys.argv[1]); gh=Path(sys.argv[2]); case=root/'recovery'; "
+        "case.mkdir(exist_ok=True); db=_filing_db(case); "
+        "_pin_patterns(db,('never-present-canary',)); "
+        "_settings(gh,reply='lost'); "
+        "assert main(['--config',str(_screening_profile(case)),"
+        "'ensure-issue','issue-1','--db',str(db)])!=0; "
+        "assert len(_post_calls(gh))==1; "
+        "c=open_intake_db(db); "
+        "gid=str(c.execute('SELECT grant_id FROM task_grants').fetchone()[0]); c.close(); "
+        "revoke_task_grant(db,grant_id=gid,issuer='operator:installed',reason_code='renew'); "
+        "before=len(_post_calls(gh)); assert main(['ensure-issue','issue-1','--db',str(db)])!=0; "
+        "assert len(_post_calls(gh))==before; now=datetime.now(UTC); "
+        "register_task_grant(db,issue_id='issue-1',repository='example-org/example-repo',"
+        "action='immediate_remediation',issuer='operator:installed',task_ref='renewal',"
+        "policy_revision='policy-filing-r1',"
+        "issued_at=(now-timedelta(minutes=1)).isoformat(),"
+        "expires_at=(now+timedelta(hours=1)).isoformat()); "
+        "_settings(gh); assert main(['ensure-issue','issue-1','--db',str(db)])==0; "
+        "assert len(_post_calls(gh))==1; print('recovery-first')",
+        marker="phase09-recovery-contract",
+    )
+    assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
+    assert result.stdout.endswith(b"recovery-first\n")
