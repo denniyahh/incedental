@@ -212,7 +212,7 @@ posted only when `ensure-issue` is given the same set of patterns: a policy reco
 
 Pointing an issue at a different policy revision revokes its unrevoked task grants, because each
 grant was issued under the policy the operator saw. They report `task_grant_policy_changed` until
-the operator issues a new grant; recording the same revision again changes nothing.
+the operator issues a new grant; recording the revision the issue already uses changes nothing.
 
 <!-- incedental-phase09-operator:start -->
 Run grant lifecycle operations only in the operator-controlled installed interpreter:
@@ -237,6 +237,7 @@ grant = register_task_grant(
     action="immediate_remediation",
     issuer="operator:confirmed-session",
     task_ref="operator-confirmed-task-reference",
+    policy_revision="replace-with-the-reviewed-rule-revision",
     issued_at=(now - timedelta(minutes=1)).isoformat(),
     expires_at=(now + timedelta(hours=1)).isoformat(),
 )
@@ -252,6 +253,11 @@ print(
 print(inspect_task_grant(DB, grant_id=grant.grant_id))
 ```
 <!-- incedental-phase09-operator:end -->
+
+`policy_revision` is the `rule_revision` the operator reviewed. The grant is issued only while the
+issue still points at that revision (otherwise `policy_revision_mismatch`) and authorizes nothing
+under any other one. A grant with no recorded revision, such as one issued before this rule
+existed, authorizes nothing and reports `task_grant_policy_changed`; revoke it and issue a new one.
 
 Exact issuance replay returns the original grant and never revives a revoked grant. A replacement
 needs a new operator-confirmed task reference. The normal agent entry point is consumption-only:
@@ -338,7 +344,8 @@ dismiss_duplicate_match(
 
 Duplicate checks for that local issue, including the last one before dispatch, then ignore that
 issue or pull request number. Any other match still holds the post, and a dismissal does not apply
-to other local issues.
+to other local issues. `link-issue` refuses a dismissed number with `match_dismissed`, and an issue
+that is already linked cannot be dismissed (`issue_already_linked`).
 
 `link-issue` posts nothing and needs the same current grant. It reads that issue in the policy's
 destination and links it only when it is open, is not a pull request, names one of those recorded

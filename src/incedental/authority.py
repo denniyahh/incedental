@@ -472,6 +472,17 @@ def dismiss_duplicate_match(
                 _fail("destination_required" if not destinations else "destination_ambiguous")
             if str(destinations[0][0]) != canonical:
                 _fail("destination_mismatch", "repository")
+            if (
+                connection.execute(
+                    """
+                    SELECT 1 FROM issue_links
+                    WHERE issue_id = ? AND repository = ? AND issue_number = ?
+                    """,
+                    (local_issue, canonical, number),
+                ).fetchone()
+                is not None
+            ):
+                _fail("issue_already_linked", "number")
             stored = connection.execute(
                 """
                 SELECT dismissed_by, reason, dismissed_at FROM duplicate_dismissals
@@ -502,10 +513,15 @@ def register_task_grant(
     action: str,
     issuer: str,
     task_ref: str,
+    policy_revision: str,
     issued_at: str,
     expires_at: str,
 ) -> AuthorityResult:
-    """Issue or exactly replay an opaque, finite, operator-scoped task grant."""
+    """Issue or exactly replay an opaque, finite, operator-scoped task grant.
+
+    ``policy_revision`` names the policy the operator reviewed. The grant is issued only
+    while the issue still points at it and authorizes nothing under any other revision.
+    """
     local_issue = _safe_text(issue_id, "issue_id", limit=200)
     canonical = _repository(repository)
     selected_action = _safe_text(action, "action", limit=64)
@@ -513,6 +529,7 @@ def register_task_grant(
         _fail("invalid_value", "action")
     selected_issuer = _safe_text(issuer, "issuer", limit=200)
     selected_task = _safe_text(task_ref, "task_ref", limit=200)
+    reviewed = _safe_text(policy_revision, "policy_revision", limit=200)
     issued_text, issued = _instant(issued_at, "issued_at")
     expires_text, expires = _instant(expires_at, "expires_at")
     if issued >= expires:
@@ -521,7 +538,10 @@ def register_task_grant(
     try:
         with write_transaction(connection):
             destinations = connection.execute(
-                "SELECT repository FROM issue_destinations WHERE issue_id = ? ORDER BY repository",
+                """
+                SELECT repository, policy_revision FROM issue_destinations
+                WHERE issue_id = ? ORDER BY repository
+                """,
                 (local_issue,),
             ).fetchall()
             if len(destinations) != 1:
@@ -530,9 +550,12 @@ def register_task_grant(
                 _fail("grant_scope_mismatch", "repository")
             existing = connection.execute(
                 """
-                SELECT grant_id, issue_id, repository, action, issuer, task_ref,
-                       issued_at, expires_at, revoked_at, revocation_generation
-                FROM task_grants WHERE issuer = ? AND task_ref = ?
+                SELECT g.grant_id, g.issue_id, g.repository, g.action, g.issuer, g.task_ref,
+                       g.issued_at, g.expires_at, g.revoked_at, g.revocation_generation,
+                       b.policy_revision
+                FROM task_grants AS g
+                LEFT JOIN task_grant_policies AS b ON b.grant_id = g.grant_id
+                WHERE g.issuer = ? AND g.task_ref = ?
                 """,
                 (selected_issuer, selected_task),
             ).fetchone()
@@ -546,12 +569,13 @@ def register_task_grant(
                 expires_text,
             )
             if existing is not None:
-                if tuple(existing[1:8]) != scope:
+                if tuple(existing[1:8]) != scope or existing[10] != reviewed:
                     _fail("task_reference_conflict", "task_ref")
                 return AuthorityResult(
                     "revoked" if existing[8] is not None else "active",
                     local_issue,
                     repository=canonical,
+                    policy_revision=reviewed,
                     grant_id=str(existing[0]),
                     action=selected_action,
                     issuer=selected_issuer,
@@ -560,6 +584,9 @@ def register_task_grant(
                     expires_at=expires_text,
                     revocation_generation=int(existing[9]),
                 )
+            # The policy may have changed since the operator reviewed it.
+            if str(destinations[0][1]) != reviewed:
+                _fail("policy_revision_mismatch", "policy_revision")
             # Compare instants: stored text sorts wrongly across fractional precisions.
             starts, ends = (
                 _instant(issued_text, "issued_at")[1],
@@ -588,6 +615,9 @@ def register_task_grant(
                 (grant_id, *scope),
             )
             connection.execute(
+                "INSERT INTO task_grant_policies VALUES (?, ?)", (grant_id, reviewed)
+            )
+            connection.execute(
                 """
                 INSERT INTO task_grant_events (
                     event_id, grant_id, event, actor, reason_code, recorded_at, generation
@@ -601,6 +631,7 @@ def register_task_grant(
         "active",
         local_issue,
         repository=canonical,
+        policy_revision=reviewed,
         grant_id=grant_id,
         action=selected_action,
         issuer=selected_issuer,
@@ -777,10 +808,11 @@ def _read_authority(connection: sqlite3.Connection, issue_id: str) -> _Authority
     ).fetchone()
     grants = connection.execute(
         """
-        SELECT grant_id, issuer, task_ref, issued_at, expires_at,
-               revoked_at, revocation_generation, revocation_reason
-        FROM task_grants
-        WHERE issue_id = ? AND repository = ? AND action = ?
+        SELECT g.grant_id, g.issuer, g.task_ref, g.issued_at, g.expires_at,
+               g.revoked_at, g.revocation_generation, g.revocation_reason, b.policy_revision
+        FROM task_grants AS g
+        LEFT JOIN task_grant_policies AS b ON b.grant_id = g.grant_id
+        WHERE g.issue_id = ? AND g.repository = ? AND g.action = ?
         """,
         (issue_id, destinations[0][0], _GRANT_ACTION),
     ).fetchall()
@@ -956,7 +988,8 @@ def _fold_authority(
     for row in grants:
         _, issued = _instant(row[3], "issued_at")
         _, expires = _instant(row[4], "expires_at")
-        if row[5] is None and issued <= now < expires:
+        # A grant counts only under the policy revision it was issued for.
+        if row[5] is None and issued <= now < expires and row[8] == policy_revision:
             active.append(row)
     if len(active) > 1:
         return replace(
@@ -977,6 +1010,8 @@ def _fold_authority(
                     if latest[7] == _POLICY_CHANGED
                     else "task_grant_revoked"
                 )
+            elif latest_issued <= now < latest_expires:
+                reason = "task_grant_policy_changed"
             elif now >= latest_expires:
                 reason = "task_grant_expired"
             elif now < latest_issued:

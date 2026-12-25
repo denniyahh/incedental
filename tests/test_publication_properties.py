@@ -15,7 +15,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import pytest
-from conftest import _GH_SCRIPT
+from conftest import _GH_SCRIPT, current_policy_revision
 from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 from test_publication import (
@@ -34,6 +34,7 @@ from test_publication import (
 
 from incedental import publication as publication_module
 from incedental.authority import (
+    AuthorityError,
     dismiss_duplicate_match,
     record_repository_policy,
     register_task_grant,
@@ -437,6 +438,7 @@ def _renew_grant(db: Path, reference: str) -> None:
         action="immediate_remediation",
         issuer="operator:test",
         task_ref=reference,
+        policy_revision=current_policy_revision(db, "issue-1"),
         issued_at=(now - timedelta(minutes=1)).isoformat(),
         expires_at=(now + timedelta(hours=1)).isoformat(),
     )
@@ -707,28 +709,51 @@ def test_issue_naming_any_used_identifier_is_always_a_candidate(
     assert publication_module._candidate_matches(item, identifiers)
 
 
-@settings(max_examples=25, deadline=None)
-@given(steps=st.lists(st.sampled_from(("change", "replay", "grant")), max_size=8))
+@settings(max_examples=40, deadline=None)
+@given(
+    steps=st.lists(
+        st.sampled_from(("change", "replay", "grant", "stale_grant", "unbind")), max_size=8
+    )
+)
 def test_a_grant_never_outlives_the_policy_it_was_issued_under(steps: list[str]) -> None:
-    """Only a grant issued after the latest policy change authorizes anything."""
+    """Only a grant issued under the issue's current policy revision authorizes anything."""
     with TemporaryDirectory() as directory:
         db = Path(directory) / "private" / "intake.sqlite3"
         db.parent.mkdir(mode=0o700)
         _prepared_store(db)
         revision, live, now = 1, False, datetime.now(UTC)
+
+        def grant(reference: str, reviewed: int) -> None:
+            register_task_grant(
+                db,
+                issue_id=ISSUE_ID,
+                repository=REPOSITORY,
+                action="immediate_remediation",
+                issuer="operator:test",
+                task_ref=reference,
+                policy_revision=f"property-policy-r{reviewed}",
+                issued_at=(now - timedelta(minutes=1)).isoformat(),
+                expires_at=(now + timedelta(hours=1)).isoformat(),
+            )
+
         for index, step in enumerate(steps):
             if step == "grant" and not live:
-                register_task_grant(
-                    db,
-                    issue_id=ISSUE_ID,
-                    repository=REPOSITORY,
-                    action="immediate_remediation",
-                    issuer="operator:test",
-                    task_ref=f"task-{index}",
-                    issued_at=(now - timedelta(minutes=1)).isoformat(),
-                    expires_at=(now + timedelta(hours=1)).isoformat(),
-                )
+                connection = open_intake_db(db)
+                with write_transaction(connection):
+                    # An unbound grant left by "unbind" would overlap; the operator revokes it.
+                    connection.execute("UPDATE task_grants SET revoked_at='2026-01-01T00:00:00Z'")
+                connection.close()
+                grant(f"task-{index}", revision)
                 live = True
+            elif step == "stale_grant":
+                with pytest.raises(AuthorityError):
+                    grant(f"stale-{index}", revision - 1)
+            elif step == "unbind":
+                connection = open_intake_db(db)
+                with write_transaction(connection):
+                    connection.execute("DELETE FROM task_grant_policies")
+                connection.close()
+                live = False
             elif step != "grant":
                 revision += step == "change"
                 live = live and step == "replay"

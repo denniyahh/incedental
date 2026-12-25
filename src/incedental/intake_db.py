@@ -852,13 +852,21 @@ _V4_STATEMENTS = (
         PRIMARY KEY (issue_id, repository, item_number)
     )
     """,
+    """
+    CREATE TABLE task_grant_policies (
+        grant_id TEXT PRIMARY KEY REFERENCES task_grants(grant_id) ON DELETE CASCADE,
+        policy_revision TEXT NOT NULL
+    )
+    """,
 )
 # Tables added to schema 4 after its first stores existed; an open store gains them in place.
 _V4_LATE_TABLES = {
     "repository_policy_constraints": _V4_STATEMENTS[1],
-    "publication_invalidations": _V4_STATEMENTS[-3],
-    "repository_policy_screening": _V4_STATEMENTS[-2],
-    "duplicate_dismissals": _V4_STATEMENTS[-1],
+    "publication_invalidations": _V4_STATEMENTS[-4],
+    "repository_policy_screening": _V4_STATEMENTS[-3],
+    "duplicate_dismissals": _V4_STATEMENTS[-2],
+    # A grant from before this table has no row here and so authorizes nothing.
+    "task_grant_policies": _V4_STATEMENTS[-1],
 }
 
 
