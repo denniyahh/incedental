@@ -6,16 +6,16 @@ current_phase: 10
 current_phase_name: Resumable Overnight Processing
 status: planning
 stopped_at: Phase 09 complete, ready to plan Phase 10
-last_updated: "2026-12-25T13:31:56.452Z"
+last_updated: "2026-12-27T11:47:21.417Z"
 last_activity: 2026-12-25
 last_activity_desc: Phase 09 merged to develop in PR 67 and workspace synced
-state_head: 2985adeb547ae1412d0049e2c4310dbab21ce4e4
+state_head: 49880ca067f841ad4d797f063098f0a78bd64f66
 progress:
-  total_phases: 6
+  total_phases: 7
   completed_phases: 3
   total_plans: 17
   completed_plans: 17
-  percent: 50
+  percent: 43
 ---
 
 # Project State
@@ -183,6 +183,7 @@ Recent decisions affecting current work:
 - [Phase 09]: DevFlow 18f30b487c24b3e0: Jev auto-answered Verify all open threats for ASVS L1 security verification.
 - [Phase 09]: DevFlow 18fc0ba761921f0c: operator denniyahh chose Fix both blocking controls for T-09-08 and T-09-09. Keep the enforcement gate active.,
 - [Phase 09]: DevFlow 18fe0d2097a86106: operator denniyahh retained Plan 09-05 authority for reconciliation reads. Report sealed state locally without grant, deny remediation, and reconcile the recorded operation only after grant renewal without another POST.
+- [Phase 11.1]: [auto] Placed the issue #66 hardening work at Phase 11.1, before the Phase 12 cutover, so its external review covers what Phases 10 and 11 add to publication. The next phase stays 10.
 
 ### Pending Todos
 
@@ -208,6 +209,7 @@ None yet.
 ### Roadmap Evolution
 
 - Phase 4.1 inserted after Phase 4: Supply-chain scanning: gitleaks pre-commit, pip-audit on push/PR and weekly, grouped weekly Dependabot for github-actions, each scanner proven with a planted control
+- Phase 11.1 inserted after Phase 11: Publication Hardening: issue #66 findings and a fresh external review of the whole publication path, before the Phase 12 cutover and the v1.1 release
 
 ## Deferred Items
 

@@ -29,6 +29,7 @@ Agents can recognize and record dependency failures locally. Incedental then rec
 - [x] **Phase 09: Ownership Routing and GitHub Publication** - Support immediate personal issue tracking with safeguards shared by overnight publication. (completed 2026-12-24)
 - [ ] **Phase 10: Resumable Overnight Processing** - Investigate and report queued defects within configured budgets.
 - [ ] **Phase 11: Morning Review and Jev Decision Support** - Surface genuine exceptions and measure whether Jev can resolve them reliably.
+- [ ] **Phase 11.1: Publication Hardening** - Close the remaining Phase 09 review findings and review the whole publication path again before cutover.
 - [ ] **Phase 12: Legacy Ledger Migration and Cutover** - Rehearse the import and verify coordinated cutover and rollback.
 
 ## Milestone v1.1: Dependency Incident Management MVP
@@ -144,10 +145,22 @@ Plans:
 4. The operator can review recorded model versions, predictions, confidence, policy and outcomes, including incorrect authorizations and avoided interruptions. Automation is available only for decision classes with approved calibration and demonstrated benefit, and model changes trigger reassessment. Routine eligible cases still proceed with Jev unavailable.
 **Plans**: TBD
 
+### Phase 11.1: Publication Hardening (INSERTED)
+
+**Goal**: The remaining Phase 09 review findings are resolved, and the complete publication path has passed a fresh external review before cutover and the v1.1 release.
+**Depends on**: Phase 11
+**Requirements**: TBD
+**Success Criteria**:
+1. Every finding in issue #66 is fixed with a test that failed first, or closed with a recorded reason. The two that contradict Plans 09-01 and 09-02 go first.
+2. The operator has decided whether an identical public recurrence needs a new verification, and the behavior matches that decision.
+3. The installed acceptance tests use the documented commands to build their state.
+4. At least two external reviewers from different model families have reviewed the whole publication path, including what Phases 10 and 11 added, and no reproduced blocker remains.
+**Plans**: TBD
+
 ### Phase 12: Legacy Ledger Migration and Cutover
 
 **Goal**: The operator can switch the legacy incident workflow to SQLite while preserving prior history and later observations.
-**Depends on**: Phase 11
+**Depends on**: Phase 11.1
 **Requirements**: DB-02, DB-03
 **Success Criteria**:
 1. An import rehearsal on a copy verifies fresh counts, old-anchor mappings, status notes, links and cluster parity. Repeating the rehearsal does not produce duplicate records.
@@ -164,4 +177,5 @@ Plans:
 | 09. Ownership Routing and GitHub Publication | 6/6 | Complete    | 2026-12-24 |
 | 10. Resumable Overnight Processing | 0/TBD | Not started | — |
 | 11. Morning Review and Jev Decision Support | 0/TBD | Not started | — |
+| 11.1. Publication Hardening | 0/TBD | Not started | — |
 | 12. Legacy Ledger Migration and Cutover | 0/TBD | Not started | — |
