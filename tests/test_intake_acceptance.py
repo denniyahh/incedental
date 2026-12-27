@@ -2,12 +2,14 @@
 
 import json
 import os
+import re
 import shlex
 import shutil
 import sqlite3
 import stat
 import subprocess
 import sys
+import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -214,6 +216,59 @@ def _read_environment(harness: OfflineHarness, marker: Path) -> dict[str, str]:
     return environment
 
 
+def _require_build_uv(uv: str) -> None:
+    """Fail when this uv cannot use its bundled backend, which the offline build needs."""
+    pyproject = tomllib.loads((PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    (requirement,) = pyproject["build-system"]["requires"]
+    bounds = re.fullmatch(r"uv_build>=(\d+\.\d+\.\d+),<(\d+\.\d+\.\d+)", requirement)
+    assert bounds is not None, f"unexpected build requirement: {requirement}"
+    result = subprocess.run([uv, "--version"], capture_output=True, check=True, timeout=30)
+    output = result.stdout.decode("utf-8", "replace")
+    found = re.match(r"uv (\d+\.\d+\.\d+)", output)
+    assert found is not None, f"unexpected uv version output: {output!r}"
+    low, high, version = (
+        tuple(map(int, text.split("."))) for text in (bounds[1], bounds[2], found[1])
+    )
+    if not low <= version < high:
+        pytest.fail(
+            f"uv {found[1]} at {uv} cannot build offline; pyproject.toml needs {requirement}. "
+            "Put a uv in that range first on PATH.",
+            pytrace=False,
+        )
+
+
+def _fake_uv(directory: Path, version: str) -> str:
+    executable = directory / "uv"
+    executable.write_text(f"#!/bin/sh\necho 'uv {version} (test build)'\n", encoding="utf-8")
+    executable.chmod(0o700)
+    return str(executable)
+
+
+@pytest.mark.parametrize("version", ["0.13.9", "0.14.0", "1.0.0"])
+def test_incompatible_uv_fails_before_the_offline_build(tmp_path: Path, version: str) -> None:
+    with pytest.raises(pytest.fail.Exception, match=rf"uv {re.escape(version)} .*uv_build"):
+        _require_build_uv(_fake_uv(tmp_path, version))
+
+
+@pytest.mark.parametrize("version", ["0.13.10", "0.13.99"])
+def test_compatible_uv_passes_the_build_check(tmp_path: Path, version: str) -> None:
+    _require_build_uv(_fake_uv(tmp_path, version))
+
+
+def test_ci_installs_a_uv_that_passes_the_build_check(tmp_path: Path) -> None:
+    pins = {
+        pin
+        for workflow in (PROJECT_ROOT / ".github" / "workflows").glob("*.yml")
+        for pin in re.findall(
+            r'setup-uv@[^\n]*\n(?:[^\n]*\n){0,3}?\s+version: "([^"]+)"',
+            workflow.read_text(encoding="utf-8"),
+        )
+    }
+    assert pins, "no workflow pins a uv version"
+    for pin in pins:
+        _require_build_uv(_fake_uv(tmp_path, pin))
+
+
 @pytest.fixture(scope="module")
 def installed_lookup_harness(
     tmp_path_factory: pytest.TempPathFactory,
@@ -222,6 +277,7 @@ def installed_lookup_harness(
     root = tmp_path_factory.mktemp("installed-lookup")
     uv = shutil.which("uv")
     assert uv is not None, "uv is required for installed-wheel acceptance"
+    _require_build_uv(uv)
     uv_environment = dict(os.environ)
     uv_environment["UV_CACHE_DIR"] = str(root / "uv-cache")
     dist = root / "dist"
