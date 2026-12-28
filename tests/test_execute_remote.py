@@ -24,7 +24,8 @@ from incedental.pii import Finding, ScanError, ScanSubject, scan_strings
 OP = "0123456789abcdef0123456789abcdef"
 TITLE = "--literal $(echo local)"
 BODY = f"Résumé and CRLF example\r\n\r\n<!-- incedental-op:{OP} -->\r\n"
-RUN_TIMEOUT_SECONDS = 8
+# A hang guard, not a speed check: the costliest child here needs about 2 CPU-seconds (#45).
+RUN_TIMEOUT_SECONDS = 30
 
 
 def _create(entry: int, *, body: str = BODY, title: str = TITLE) -> dict[str, object]:
@@ -82,7 +83,7 @@ def _run(
         [sys.executable, *entrypoint, *approval.argv(write=write)],
         text=True,
         capture_output=True,
-        timeout=8,
+        timeout=RUN_TIMEOUT_SECONDS,
         check=False,
     )
 
