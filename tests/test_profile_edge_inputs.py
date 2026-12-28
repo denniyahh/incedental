@@ -1,6 +1,7 @@
 """Profile inputs at the edges of the path, JSON and regex rules."""
 
 import errno
+import gc
 import os
 import subprocess
 import sys
@@ -72,6 +73,7 @@ def _open_descriptors() -> int:
 
 
 def _descriptor_growth(path: Path) -> int:
+    gc.collect()  # A file left in a cycle by an earlier test must not close during the count.
     before = _open_descriptors()
     for _ in range(PROFILE_LOADS):
         load_profile(path)
