@@ -46,6 +46,15 @@ UNUSABLE_PATH_PROBLEM = "contains a character that cannot be used in a path"
 PROFILE_SIZE_CAP_BYTES = 1024 * 1024
 OVERSIZED_PROBLEM = f"(root): profile is larger than {PROFILE_SIZE_CAP_BYTES} bytes"
 CHILD_ADDRESS_SPACE_BYTES = 1024 * 1024 * 1024
+# Maps, without touching, more address space than the limit allows. Exit 0 means it was refused.
+ADDRESS_SPACE_PROBE = (
+    "import mmap\n"
+    "try:\n"
+    f"    mmap.mmap(-1, {2 * CHILD_ADDRESS_SPACE_BYTES})\n"
+    "except (OSError, MemoryError):\n"
+    "    raise SystemExit(0)\n"
+    "raise SystemExit(3)\n"
+)
 
 
 def _run_cli(
@@ -187,6 +196,23 @@ def _limit_address_space() -> None:
     resource.setrlimit(resource.RLIMIT_AS, limit)
 
 
+def _address_space_limit_is_enforced() -> bool:
+    """Report whether a child can apply the limit and the platform then enforces it."""
+    try:
+        probe = subprocess.run(
+            [sys.executable, "-c", ADDRESS_SPACE_PROBE],
+            capture_output=True,
+            check=False,
+            timeout=CHILD_TIMEOUT_SECONDS,
+            preexec_fn=_limit_address_space,
+        )
+    except subprocess.TimeoutExpired:
+        raise  # A slow host is not an unsupported platform.
+    except subprocess.SubprocessError:
+        return False
+    return probe.returncode == 0
+
+
 def _padded_profile(profile: dict[str, object], tmp_path: Path, size: int) -> Path:
     text = json.dumps(profile)
     path = tmp_path / "padded.json"
@@ -226,6 +252,11 @@ def _report_launch(*_args: object, **_kwargs: object) -> NoReturn:
     pytest.fail("launched the child without an enforced memory limit")
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux enforces RLIMIT_AS")
+def test_address_space_limit_is_enforced_on_linux() -> None:
+    assert _address_space_limit_is_enforced()
+
+
 @pytest.mark.parametrize("setrlimit", [_refuse_limit, _ignore_limit], ids=["refused", "ignored"])
 def test_unenforceable_limit_never_launches_the_unbounded_child(
     monkeypatch: pytest.MonkeyPatch, setrlimit: Callable[..., None]
@@ -237,6 +268,8 @@ def test_unenforceable_limit_never_launches_the_unbounded_child(
 
 
 def test_unbounded_profile_does_not_exhaust_memory() -> None:
+    if not _address_space_limit_is_enforced():
+        pytest.skip("this platform cannot enforce RLIMIT_AS")
     result = _run_cli("/dev/zero", preexec=_limit_address_space)
     assert _problem_lines(result, 1) == [f"incedental: profile /dev/zero: {OVERSIZED_PROBLEM}"]
 
