@@ -80,6 +80,11 @@ def test_lock_check_reports_a_foreign_source(source: str) -> None:
     assert _foreign_sources(f'{clean}[[package]]\nname = "a"\n{source}\n') == ["a"]
 
 
+def test_lock_check_reports_the_project_from_a_registry() -> None:
+    registry = 'source = { registry = "https://pypi.org/simple" }'
+    assert _foreign_sources(f'[[package]]\nname = "{OWN_PACKAGE}"\n{registry}\n') == [OWN_PACKAGE]
+
+
 def test_requires_python_floor_is_3_15() -> None:
     assert _load_pyproject()["project"]["requires-python"] == ">=3.15"
 
