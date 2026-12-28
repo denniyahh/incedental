@@ -240,6 +240,12 @@ def test_profile_at_size_cap_is_accepted(
     assert json.loads(result.stdout)["entry_count"] == 0
 
 
+INHERITED_LIMIT = pytest.mark.skipif(
+    resource.getrlimit(resource.RLIMIT_AS)[0] != resource.RLIM_INFINITY,
+    reason="this process already has an address-space limit",
+)
+
+
 def _refuse_limit(*_args: object) -> NoReturn:
     raise ValueError("current limit exceeds maximum limit")
 
@@ -252,11 +258,13 @@ def _report_launch(*_args: object, **_kwargs: object) -> NoReturn:
     pytest.fail("launched the child without an enforced memory limit")
 
 
+@INHERITED_LIMIT
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux enforces RLIMIT_AS")
 def test_address_space_limit_is_enforced_on_linux() -> None:
     assert _address_space_limit_is_enforced()
 
 
+@INHERITED_LIMIT
 @pytest.mark.parametrize("setrlimit", [_refuse_limit, _ignore_limit], ids=["refused", "ignored"])
 def test_unenforceable_limit_never_launches_the_unbounded_child(
     monkeypatch: pytest.MonkeyPatch, setrlimit: Callable[..., None]
@@ -265,6 +273,24 @@ def test_unenforceable_limit_never_launches_the_unbounded_child(
     monkeypatch.setattr(sys.modules[__name__], "_run_cli", _report_launch)
     with pytest.raises(pytest.skip.Exception, match="RLIMIT_AS"):
         test_unbounded_profile_does_not_exhaust_memory()
+
+
+def test_enforced_limit_is_passed_to_the_unbounded_child(monkeypatch: pytest.MonkeyPatch) -> None:
+    launches: list[object] = []
+
+    def record(config: str, preexec: object = None) -> subprocess.CompletedProcess[str]:
+        launches.append((config, preexec))
+        problem = f"incedental: profile {config}: {OVERSIZED_PROBLEM}\n"
+        return subprocess.CompletedProcess([], VALIDATION_EXIT, "", problem)
+
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "_address_space_limit_is_enforced", lambda: True)
+    monkeypatch.setattr(module, "_run_cli", record)
+    try:
+        test_unbounded_profile_does_not_exhaust_memory()
+    except pytest.skip.Exception:
+        pytest.fail("skipped although the limit is enforced")
+    assert launches == [("/dev/zero", _limit_address_space)]
 
 
 def test_unbounded_profile_does_not_exhaust_memory() -> None:
