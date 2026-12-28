@@ -22,6 +22,7 @@ REPO_PROBLEM = "upstream_repo: must be in owner/name form"
 TILDE_EXPAND_PROBLEM = "log_path: cannot expand ~ to a home directory"
 RELATIVE_LOG_PROBLEM = "log_path: must be an absolute path or start with ~"
 TEMPLATE_PROBLEM = "issue_template: must be a relative path inside local_checkout"
+PROFILE_LOADS = 5
 
 WriteProfile = Callable[[object], Path]
 
@@ -64,6 +65,33 @@ def test_failed_profile_stream_creation_closes_descriptor(
     else:
         os.close(descriptor)
         pytest.fail("stream creation failure leaked the descriptor")
+
+
+def _open_descriptors() -> int:
+    return len(list(Path("/dev/fd").iterdir()))
+
+
+def _descriptor_growth(path: Path) -> int:
+    before = _open_descriptors()
+    for _ in range(PROFILE_LOADS):
+        load_profile(path)
+    return _open_descriptors() - before
+
+
+def test_successful_profile_loads_leak_no_descriptors(valid_profile_path: Path) -> None:
+    assert _descriptor_growth(valid_profile_path) == 0
+
+
+def test_descriptor_count_reports_a_leak(
+    valid_profile_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    leaked: list[int] = []
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "close", leaked.append)
+        growth = _descriptor_growth(valid_profile_path)
+    for descriptor in leaked:
+        os.close(descriptor)
+    assert growth == len(leaked) == PROFILE_LOADS
 
 
 def test_over_long_repeat_count_keeps_other_problems(
