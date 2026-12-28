@@ -28,7 +28,11 @@ def _runtime_dependencies(pyproject_text: str) -> list[str]:
 
 def _foreign_sources(lock_text: str) -> list[str]:
     """Name every locked package whose source is not exactly PyPI or this project."""
-    return []
+    return [
+        package["name"]
+        for package in tomllib.loads(lock_text)["package"]
+        if package.get("source") != (OWN_SOURCE if package["name"] == OWN_PACKAGE else PYPI_SOURCE)
+    ]
 
 
 def _third_party_imports(source: str) -> list[str]:
