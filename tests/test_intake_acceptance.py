@@ -216,57 +216,74 @@ def _read_environment(harness: OfflineHarness, marker: Path) -> dict[str, str]:
     return environment
 
 
-def _require_build_uv(uv: str) -> None:
-    """Fail when this uv cannot use its bundled backend, which the offline build needs."""
-    pyproject = tomllib.loads((PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    (requirement,) = pyproject["build-system"]["requires"]
-    bounds = re.fullmatch(r"uv_build>=(\d+\.\d+\.\d+),<(\d+\.\d+\.\d+)", requirement)
-    assert bounds is not None, f"unexpected build requirement: {requirement}"
-    result = subprocess.run([uv, "--version"], capture_output=True, check=True, timeout=30)
-    output = result.stdout.decode("utf-8", "replace")
-    found = re.match(r"uv (\d+\.\d+\.\d+)", output)
-    assert found is not None, f"unexpected uv version output: {output!r}"
-    low, high, version = (
-        tuple(map(int, text.split("."))) for text in (bounds[1], bounds[2], found[1])
+def _build_uv_range() -> tuple[str, str]:
+    """Return the inclusive and exclusive uv_build bounds declared in pyproject.toml."""
+    text = (PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    requires: list[str] = tomllib.loads(text)["build-system"]["requires"]
+    bounds = re.fullmatch(r"uv_build>=(\d+\.\d+\.\d+),<(\d+\.\d+\.\d+)", ",".join(requires))
+    assert bounds is not None, f"update this check for the new build requirement: {requires}"
+    return bounds[1], bounds[2]
+
+
+def _build_wheel(uv: str, dist: Path, environment: Mapping[str, str]) -> None:
+    """Build offline, which needs a uv whose bundled backend is in the declared range."""
+    probe = subprocess.run(
+        [uv, "--version"],
+        capture_output=True,
+        check=False,
+        timeout=30,
+        cwd=PROJECT_ROOT,
+        env=environment,
     )
-    if not low <= version < high:
+    assert probe.returncode == 0, probe.stderr.decode("utf-8", "replace")
+    output = probe.stdout.decode("utf-8", "replace").strip()
+    low, high = _build_uv_range()
+    found = re.match(r"uv (\d+)\.(\d+)\.(\d+)(?!\S)", output)
+    lower, upper = (tuple(map(int, bound.split("."))) for bound in (low, high))
+    if found is None or not lower <= tuple(map(int, found.groups())) < upper:
         pytest.fail(
-            f"uv {found[1]} at {uv} cannot build offline; pyproject.toml needs {requirement}. "
+            f"{output!r} from {uv} cannot build offline; pyproject.toml needs uv >={low},<{high}. "
             "Put a uv in that range first on PATH.",
             pytrace=False,
         )
+    build = subprocess.run(
+        [uv, "--no-cache", "--offline", "build", "--out-dir", str(dist)],
+        capture_output=True,
+        check=False,
+        timeout=90,
+        cwd=PROJECT_ROOT,
+        env=environment,
+    )
+    assert build.returncode == 0, build.stderr.decode("utf-8", "replace")
 
 
-def _fake_uv(directory: Path, version: str) -> str:
-    executable = directory / "uv"
-    executable.write_text(f"#!/bin/sh\necho 'uv {version} (test build)'\n", encoding="utf-8")
+def _recording_uv(directory: Path, version: str) -> tuple[str, Path]:
+    executable, calls = directory / "uv", directory / "calls"
+    executable.write_text(
+        f'#!/bin/sh\necho "$*" >> {shlex.quote(str(calls))}\necho {shlex.quote(f"uv {version}")}\n',
+        encoding="utf-8",
+    )
     executable.chmod(0o700)
-    return str(executable)
+    return str(executable), calls
 
 
-@pytest.mark.parametrize("version", ["0.13.9", "0.14.0", "1.0.0"])
-def test_incompatible_uv_fails_before_the_offline_build(tmp_path: Path, version: str) -> None:
-    with pytest.raises(pytest.fail.Exception, match=rf"uv {re.escape(version)} .*uv_build"):
-        _require_build_uv(_fake_uv(tmp_path, version))
+@pytest.mark.parametrize("version", ["0.0.1", "{low}rc1", "{low}.1", "{high}", "{high} (Homebrew)"])
+def test_incompatible_uv_never_starts_the_offline_build(tmp_path: Path, version: str) -> None:
+    low, high = _build_uv_range()
+    uv, calls = _recording_uv(tmp_path, version.format(low=low, high=high))
+    with pytest.raises(pytest.fail.Exception, match="cannot build offline"):
+        _build_wheel(uv, tmp_path, os.environ)
+    assert calls.read_text(encoding="utf-8").splitlines() == ["--version"]
 
 
-@pytest.mark.parametrize("version", ["0.13.10", "0.13.99"])
-def test_compatible_uv_passes_the_build_check(tmp_path: Path, version: str) -> None:
-    _require_build_uv(_fake_uv(tmp_path, version))
-
-
-def test_ci_installs_a_uv_that_passes_the_build_check(tmp_path: Path) -> None:
-    pins = {
-        pin
-        for workflow in (PROJECT_ROOT / ".github" / "workflows").glob("*.yml")
-        for pin in re.findall(
-            r'setup-uv@[^\n]*\n(?:[^\n]*\n){0,3}?\s+version: "([^"]+)"',
-            workflow.read_text(encoding="utf-8"),
-        )
-    }
-    assert pins, "no workflow pins a uv version"
-    for pin in pins:
-        _require_build_uv(_fake_uv(tmp_path, pin))
+@pytest.mark.parametrize("suffix", ["", " (x86_64-unknown-linux-gnu)"])
+def test_compatible_uv_starts_the_offline_build(tmp_path: Path, suffix: str) -> None:
+    uv, calls = _recording_uv(tmp_path, _build_uv_range()[0] + suffix)
+    _build_wheel(uv, tmp_path, os.environ)
+    assert calls.read_text(encoding="utf-8").splitlines() == [
+        "--version",
+        f"--no-cache --offline build --out-dir {tmp_path}",
+    ]
 
 
 @pytest.fixture(scope="module")
@@ -277,20 +294,11 @@ def installed_lookup_harness(
     root = tmp_path_factory.mktemp("installed-lookup")
     uv = shutil.which("uv")
     assert uv is not None, "uv is required for installed-wheel acceptance"
-    _require_build_uv(uv)
     uv_environment = dict(os.environ)
     uv_environment["UV_CACHE_DIR"] = str(root / "uv-cache")
     dist = root / "dist"
     dist.mkdir()
-    build = subprocess.run(
-        [uv, "--no-cache", "--offline", "build", "--out-dir", str(dist)],
-        capture_output=True,
-        check=False,
-        timeout=90,
-        cwd=PROJECT_ROOT,
-        env=uv_environment,
-    )
-    assert build.returncode == 0, build.stderr.decode("utf-8", "replace")
+    _build_wheel(uv, dist, uv_environment)
     wheels = sorted(dist.glob("*.whl"))
     assert len(wheels) == 1
 
