@@ -7,6 +7,7 @@ import sys
 import unicodedata
 from collections.abc import Callable
 from pathlib import Path
+from typing import NoReturn
 
 import pytest
 
@@ -211,6 +212,28 @@ def test_profile_at_size_cap_is_accepted(
     assert result.returncode == 0
     assert result.stderr == ""
     assert json.loads(result.stdout)["entry_count"] == 0
+
+
+def _refuse_limit(*_args: object) -> NoReturn:
+    raise ValueError("current limit exceeds maximum limit")
+
+
+def _ignore_limit(*_args: object) -> None:
+    return None
+
+
+def _report_launch(*_args: object, **_kwargs: object) -> NoReturn:
+    pytest.fail("launched the child without an enforced memory limit")
+
+
+@pytest.mark.parametrize("setrlimit", [_refuse_limit, _ignore_limit], ids=["refused", "ignored"])
+def test_unenforceable_limit_never_launches_the_unbounded_child(
+    monkeypatch: pytest.MonkeyPatch, setrlimit: Callable[..., None]
+) -> None:
+    monkeypatch.setattr(resource, "setrlimit", setrlimit)
+    monkeypatch.setattr(sys.modules[__name__], "_run_cli", _report_launch)
+    with pytest.raises(pytest.skip.Exception, match="RLIMIT_AS"):
+        test_unbounded_profile_does_not_exhaust_memory()
 
 
 def test_unbounded_profile_does_not_exhaust_memory() -> None:
