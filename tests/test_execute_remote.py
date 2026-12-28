@@ -24,6 +24,7 @@ from incedental.pii import Finding, ScanError, ScanSubject, scan_strings
 OP = "0123456789abcdef0123456789abcdef"
 TITLE = "--literal $(echo local)"
 BODY = f"Résumé and CRLF example\r\n\r\n<!-- incedental-op:{OP} -->\r\n"
+RUN_TIMEOUT_SECONDS = 8
 
 
 def _create(entry: int, *, body: str = BODY, title: str = TITLE) -> dict[str, object]:
@@ -84,6 +85,15 @@ def _run(
         timeout=8,
         check=False,
     )
+
+
+def test_run_deadline_stops_a_stuck_child(
+    remote_approval: _Approval, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys.modules[__name__], "RUN_TIMEOUT_SECONDS", 1)
+    with pytest.raises(subprocess.TimeoutExpired) as expired:
+        _run(remote_approval, setup="import time; time.sleep(10)")
+    assert expired.value.timeout == 1
 
 
 def _settings(root: Path, **values: object) -> None:
