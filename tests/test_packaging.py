@@ -14,6 +14,7 @@ PACKAGE_DIR = REPO_ROOT / "src" / "incedental"
 OWN_PACKAGE = "incedental"
 LOCK = REPO_ROOT / "uv.lock"
 PYPI_SOURCE = {"registry": "https://pypi.org/simple"}
+PYPI_FILES = "https://files.pythonhosted.org/"
 OWN_SOURCE = {"editable": "."}
 
 
@@ -33,6 +34,20 @@ def _foreign_sources(lock_text: str) -> list[str]:
         for package in tomllib.loads(lock_text)["package"]
         if package.get("source") != (OWN_SOURCE if package["name"] == OWN_PACKAGE else PYPI_SOURCE)
     ]
+
+
+def _foreign_artifacts(lock_text: str) -> list[str]:
+    """Report locked distribution files outside PyPI's HTTPS file host."""
+    foreign = []
+    for package in tomllib.loads(lock_text)["package"]:
+        artifacts = list(package.get("wheels", []))
+        if "sdist" in package:
+            artifacts.append(package["sdist"])
+        for artifact in artifacts:
+            url = artifact.get("url")
+            if not isinstance(url, str) or not url.startswith(PYPI_FILES):
+                foreign.append(f"{package['name']}: {url}")
+    return foreign
 
 
 def _third_party_imports(source: str) -> list[str]:
@@ -61,7 +76,24 @@ def test_dependency_check_reports_a_declared_dependency() -> None:
 
 
 def test_lock_uses_only_pypi_and_the_project() -> None:
-    assert _foreign_sources(LOCK.read_text(encoding="utf-8")) == []
+    lock_text = LOCK.read_text(encoding="utf-8")
+    assert _foreign_sources(lock_text) == []
+    assert _foreign_artifacts(lock_text) == []
+
+
+@pytest.mark.parametrize("kind", ["wheels", "sdist"])
+def test_lock_check_reports_a_foreign_artifact(kind: str) -> None:
+    clean_url = f"{PYPI_FILES}packages/a"
+    foreign_url = "https://example.invalid/packages/a"
+    artifact = '{ url = "' + foreign_url + '" }'
+    if kind == "wheels":
+        artifact = '[{ url = "' + clean_url + '" }, ' + artifact + "]"
+    lock_text = (
+        '[[package]]\nname = "a"\nsource = { registry = "https://pypi.org/simple" }\n'
+        f"{kind} = {artifact}\n"
+    )
+    assert _foreign_sources(lock_text) == []
+    assert _foreign_artifacts(lock_text) == [f"a: {foreign_url}"]
 
 
 @pytest.mark.parametrize(
