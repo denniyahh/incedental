@@ -7,6 +7,7 @@ import sys
 import unicodedata
 from collections.abc import Callable
 from pathlib import Path
+from typing import NoReturn
 
 import pytest
 
@@ -45,6 +46,16 @@ UNUSABLE_PATH_PROBLEM = "contains a character that cannot be used in a path"
 PROFILE_SIZE_CAP_BYTES = 1024 * 1024
 OVERSIZED_PROBLEM = f"(root): profile is larger than {PROFILE_SIZE_CAP_BYTES} bytes"
 CHILD_ADDRESS_SPACE_BYTES = 1024 * 1024 * 1024
+# Maps more address space than the limit allows without touching the mapped pages.
+# Exit 0 means ENOMEM, 3 means success, and other failures are inconclusive.
+ADDRESS_SPACE_PROBE = (
+    "import errno, mmap\n"
+    "try:\n"
+    f"    mmap.mmap(-1, {2 * CHILD_ADDRESS_SPACE_BYTES}, access=mmap.ACCESS_COPY)\n"
+    "except OSError as error:\n"
+    "    raise SystemExit(0 if error.errno == errno.ENOMEM else 1)\n"
+    "raise SystemExit(3)\n"
+)
 
 
 def _run_cli(
@@ -186,6 +197,27 @@ def _limit_address_space() -> None:
     resource.setrlimit(resource.RLIMIT_AS, limit)
 
 
+def _address_space_probe(preexec: Callable[[], None] | None = None) -> int | None:
+    try:
+        probe = subprocess.run(
+            [sys.executable, "-c", ADDRESS_SPACE_PROBE],
+            capture_output=True,
+            check=False,
+            timeout=CHILD_TIMEOUT_SECONDS,
+            preexec_fn=preexec,
+        )
+    except subprocess.TimeoutExpired:
+        raise  # A slow host is not an unsupported platform.
+    except subprocess.SubprocessError:
+        return None
+    return probe.returncode
+
+
+def _address_space_limit_is_enforced() -> bool:
+    """Treat refusal as evidence only if the same mapping succeeds without the limit."""
+    return _address_space_probe() == 3 and _address_space_probe(_limit_address_space) == 0
+
+
 def _padded_profile(profile: dict[str, object], tmp_path: Path, size: int) -> Path:
     text = json.dumps(profile)
     path = tmp_path / "padded.json"
@@ -213,7 +245,81 @@ def test_profile_at_size_cap_is_accepted(
     assert json.loads(result.stdout)["entry_count"] == 0
 
 
+INHERITED_LIMIT = pytest.mark.skipif(
+    resource.getrlimit(resource.RLIMIT_AS)[0] != resource.RLIM_INFINITY,
+    reason="this process already has an address-space limit",
+)
+
+
+def _refuse_limit(*_args: object) -> NoReturn:
+    raise ValueError("current limit exceeds maximum limit")
+
+
+def _ignore_limit(*_args: object) -> None:
+    return None
+
+
+def _report_launch(*_args: object, **_kwargs: object) -> NoReturn:
+    pytest.fail("launched the child without an enforced memory limit")
+
+
+@INHERITED_LIMIT
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux enforces RLIMIT_AS")
+def test_address_space_limit_is_enforced_on_linux() -> None:
+    if _address_space_probe() != 3:
+        pytest.skip("the address-space mapping is unavailable without the test limit")
+    assert _address_space_limit_is_enforced()
+
+
+@INHERITED_LIMIT
+@pytest.mark.parametrize("setrlimit", [_refuse_limit, _ignore_limit], ids=["refused", "ignored"])
+def test_unenforceable_limit_never_launches_the_unbounded_child(
+    monkeypatch: pytest.MonkeyPatch, setrlimit: Callable[..., None]
+) -> None:
+    monkeypatch.setattr(resource, "setrlimit", setrlimit)
+    monkeypatch.setattr(sys.modules[__name__], "_run_cli", _report_launch)
+    with pytest.raises(pytest.skip.Exception, match="RLIMIT_AS"):
+        test_unbounded_profile_does_not_exhaust_memory()
+
+
+def test_unrelated_mapping_refusal_never_launches_the_unbounded_child(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = sys.modules[__name__]
+    failing_probe = (
+        "import errno, mmap\n"
+        "def refuse_mapping(*args, **kwargs):\n"
+        "    raise OSError(errno.ENOMEM, 'mapping refused independently of RLIMIT_AS')\n"
+        "mmap.mmap = refuse_mapping\n"
+    )
+    monkeypatch.setattr(module, "ADDRESS_SPACE_PROBE", failing_probe + ADDRESS_SPACE_PROBE)
+    monkeypatch.setattr(resource, "setrlimit", _ignore_limit)
+    monkeypatch.setattr(module, "_run_cli", _report_launch)
+    with pytest.raises(pytest.skip.Exception, match="RLIMIT_AS"):
+        test_unbounded_profile_does_not_exhaust_memory()
+
+
+def test_enforced_limit_is_passed_to_the_unbounded_child(monkeypatch: pytest.MonkeyPatch) -> None:
+    launches: list[object] = []
+
+    def record(config: str, preexec: object = None) -> subprocess.CompletedProcess[str]:
+        launches.append((config, preexec))
+        problem = f"incedental: profile {config}: {OVERSIZED_PROBLEM}\n"
+        return subprocess.CompletedProcess([], VALIDATION_EXIT, "", problem)
+
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "_address_space_limit_is_enforced", lambda: True)
+    monkeypatch.setattr(module, "_run_cli", record)
+    try:
+        test_unbounded_profile_does_not_exhaust_memory()
+    except pytest.skip.Exception:
+        pytest.fail("skipped although the limit is enforced")
+    assert launches == [("/dev/zero", _limit_address_space)]
+
+
 def test_unbounded_profile_does_not_exhaust_memory() -> None:
+    if not _address_space_limit_is_enforced():
+        pytest.skip("this platform cannot enforce RLIMIT_AS")
     result = _run_cli("/dev/zero", preexec=_limit_address_space)
     assert _problem_lines(result, 1) == [f"incedental: profile /dev/zero: {OVERSIZED_PROBLEM}"]
 
