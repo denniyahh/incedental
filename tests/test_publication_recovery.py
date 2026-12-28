@@ -1914,7 +1914,7 @@ def test_part_of_an_error_code_does_not_qualify_an_issue(tmp_path: Path, fake_gh
 @pytest.mark.parametrize("field", ["valid_from", "valid_until"])
 @pytest.mark.parametrize("value", [False, 0, ""])
 def test_invalid_policy_validity_is_never_treated_as_unlimited(
-    tmp_path: Path, field: str, value: object
+    tmp_path: Path, field: str, value: Any
 ) -> None:
     db = _publication_db(tmp_path)
     with pytest.raises(authority.AuthorityError):

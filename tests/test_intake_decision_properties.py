@@ -20,6 +20,7 @@ def test_suppression_requires_matching_decision_coordinates(
     version = f"1.{release}.0"
     commit = f"{revision:040x}"
     changed_version = f"1.{release + 1}.0" if changed == "different version" else version
+    changed_revision: str | None
     match changed:
         case "different revision":
             changed_revision = f"{revision + 1:040x}"
