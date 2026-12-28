@@ -2,20 +2,20 @@
 gsd_state_version: "1.0"
 milestone: v1.1
 milestone_name: Dependency Incident Management MVP
-current_phase: 10
-current_phase_name: Resumable Overnight Processing
+current_phase: "09.1"
+current_phase_name: Test Suite Health
 status: planning
-stopped_at: Phase 09 complete, ready to plan Phase 10
-last_updated: "2026-12-27T11:47:21.417Z"
-last_activity: 2026-12-25
-last_activity_desc: Phase 09 merged to develop in PR 67 and workspace synced
-state_head: 49880ca067f841ad4d797f063098f0a78bd64f66
+stopped_at: Phases 09.1 and 09.2 saved with context, ready to plan Phase 09.1
+last_updated: "2026-12-28T06:39:26.753Z"
+last_activity: 2026-12-28
+last_activity_desc: Triaged 32 open issues, closed 21, saved Phases 09.1 and 09.2 with context
+state_head: ee8ed67f7903e00b9c69a3f75530a3665e7edb0b
 progress:
-  total_phases: 7
+  total_phases: 9
   completed_phases: 3
   total_plans: 17
   completed_plans: 17
-  percent: 43
+  percent: 33
 ---
 
 # Project State
@@ -25,14 +25,14 @@ progress:
 See: .planning/PROJECT.md (updated 2026-12-24)
 
 **Core value:** Turn noisy, append-only incident logs into verified, deduplicated, PII-free upstream GitHub issues and idempotent fork mirrors with zero accidental mutations or leaks.
-**Current focus:** Phase 10 — Resumable Overnight Processing
+**Current focus:** Phase 09.1 — Test Suite Health
 
 ## Current Position
 
-Phase: 10 — Resumable Overnight Processing
+Phase: 09.1 — Test Suite Health
 Plan: Not started
 Status: Ready to plan
-Last activity: 2026-12-25 — Phase 09 merged to develop in PR #67 (cd689bf) and workspace synced
+Last activity: 2026-12-28 — Triaged 32 open issues, closed 21, saved Phases 09.1 and 09.2 with context
 
 
 ## Performance Metrics
@@ -184,6 +184,7 @@ Recent decisions affecting current work:
 - [Phase 09]: DevFlow 18fc0ba761921f0c: operator denniyahh chose Fix both blocking controls for T-09-08 and T-09-09. Keep the enforcement gate active.,
 - [Phase 09]: DevFlow 18fe0d2097a86106: operator denniyahh retained Plan 09-05 authority for reconciliation reads. Report sealed state locally without grant, deny remediation, and reconcile the recorded operation only after grant renewal without another POST.
 - [Phase 11.1]: [auto] Placed the issue #66 hardening work at Phase 11.1, before the Phase 12 cutover, so its external review covers what Phases 10 and 11 add to publication. The next phase stays 10.
+- [Phase 09.2]: Operator approved Phases 09.1 and 09.2 before Phase 10 and approved the breaking change for issue 5: with fork_repo set, a missing fork_labels.default is a load error, and an explicit empty list means no default labels.
 
 ### Pending Todos
 
@@ -210,6 +211,8 @@ None yet.
 
 - Phase 4.1 inserted after Phase 4: Supply-chain scanning: gitleaks pre-commit, pip-audit on push/PR and weekly, grouped weekly Dependabot for github-actions, each scanner proven with a planted control
 - Phase 11.1 inserted after Phase 11: Publication Hardening: issue #66 findings and a fresh external review of the whole publication path, before the Phase 12 cutover and the v1.1 release
+- Phase 09.1 inserted after Phase 9: Test Suite Health: issues 6, 12, 38, 45, 46 and 70, tests only
+- Phase 09.2 inserted after Phase 9: Profile Loading Fixes: issues 2, 3, 4 and 5
 
 ## Deferred Items
 
@@ -222,7 +225,7 @@ Items acknowledged and deferred at milestone close, most recent first:
 ## Session Continuity
 
 Last session: 2026-12-24T18:42:05.477Z
-Stopped at: Phase 09 complete, ready to plan Phase 10
+Stopped at: Phases 09.1 and 09.2 saved with context, ready to plan Phase 09.1
 Resume file: None
 
 ## Operator Next Steps

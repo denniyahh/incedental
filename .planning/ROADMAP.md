@@ -27,6 +27,8 @@ Agents can recognize and record dependency failures locally. Incedental then rec
 - [x] **Phase 07: SQLite Intake and Duplicate Detection** - Capture screened observations and consolidate confirmed recurrences. (completed 2026-12-13)
 - [x] **Phase 08: Agent Lookup and Upstream Decision History** - Show applicable guidance and explain prior upstream outcomes. (completed 2026-12-14)
 - [x] **Phase 09: Ownership Routing and GitHub Publication** - Support immediate personal issue tracking with safeguards shared by overnight publication. (completed 2026-12-24)
+- [ ] **Phase 09.1: Test Suite Health** - Make the test suite and type checks dependable before Phase 10.
+- [ ] **Phase 09.2: Profile Loading Fixes** - Correct how profile paths, base refs and default labels load.
 - [ ] **Phase 10: Resumable Overnight Processing** - Investigate and report queued defects within configured budgets.
 - [ ] **Phase 11: Morning Review and Jev Decision Support** - Surface genuine exceptions and measure whether Jev can resolve them reliably.
 - [ ] **Phase 11.1: Publication Hardening** - Close the remaining Phase 09 review findings and review the whole publication path again before cutover.
@@ -122,10 +124,36 @@ Plans:
 **Wave 5** *(blocked on Wave 4 completion)*
 - [x] 09-06-PLAN.md — Verify the installed CLI and portable skill handoff.
 
+### Phase 9.1: Test Suite Health (INSERTED)
+
+**Goal**: The test suite and type checks give dependable results before Phase 10 builds on them. No product code changes.
+**Depends on**: Phase 09
+**Requirements**: TBD
+**Issues**: #6, #12, #38, #45, #46, #70
+**Success Criteria**:
+1. The cause of the slow fork test is measured and recorded, the test finishes well inside its limit, and a stuck child still fails (#45).
+2. `mypy --strict src tests` reports no errors with Hypothesis installed (#46, #70).
+3. The memory test handles a platform that cannot apply the limit without launching an unbounded child (#38).
+4. Tests reject any lockfile source other than PyPI or the project itself, and confirm that successful profile loads leak no descriptors (#6, #12).
+**Plans**: TBD
+
+### Phase 9.2: Profile Loading Fixes (INSERTED)
+
+**Goal**: Profiles fail early on values that would be unsafe or silently ignored, and `--config` accepts the documented path form.
+**Depends on**: Phase 09.1
+**Requirements**: TBD
+**Issues**: #2, #3, #4, #5
+**Success Criteria**:
+1. A `base_ref` that git could read as an option, or that is not a valid ref name, is rejected when the profile loads (#3).
+2. A profile with `fork_repo` and no `fork_labels.default` fails to load with a clear message; an explicit empty list is accepted (#5).
+3. A leading `~` in `--config` expands by the same rules as profile path fields (#2).
+4. `Profile` is documented as unhashable and a test pins it (#4).
+**Plans**: TBD
+
 ### Phase 10: Resumable Overnight Processing
 
 **Goal**: A scheduled run can reconcile and report verified defects without routine approval while staying within configured resource limits.
-**Depends on**: Phase 09
+**Depends on**: Phase 09.2
 **Requirements**: BAT-01, BAT-02, BAT-03
 **Success Criteria**:
 1. The operator can schedule processing with limits for time, concurrency, candidates, GitHub and AI use. A second run cannot overlap, and a later run resumes deferred work without repeating completed effects.
@@ -175,6 +203,8 @@ Plans:
 | 07. SQLite Intake and Duplicate Detection | 4/4 | Complete - Ready to execute | 2026-12-13 |
 | 08. Agent Lookup and Upstream Decision History | 7/7 | Complete    | 2026-12-14 |
 | 09. Ownership Routing and GitHub Publication | 6/6 | Complete    | 2026-12-24 |
+| 09.1. Test Suite Health | 0/TBD | Not started | — |
+| 09.2. Profile Loading Fixes | 0/TBD | Not started | — |
 | 10. Resumable Overnight Processing | 0/TBD | Not started | — |
 | 11. Morning Review and Jev Decision Support | 0/TBD | Not started | — |
 | 11.1. Publication Hardening | 0/TBD | Not started | — |
