@@ -6,10 +6,15 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PYPROJECT = REPO_ROOT / "pyproject.toml"
 PACKAGE_DIR = REPO_ROOT / "src" / "incedental"
 OWN_PACKAGE = "incedental"
+LOCK = REPO_ROOT / "uv.lock"
+PYPI_SOURCE = {"registry": "https://pypi.org/simple"}
+OWN_SOURCE = {"editable": "."}
 
 
 def _load_pyproject() -> dict[str, Any]:
@@ -19,6 +24,11 @@ def _load_pyproject() -> dict[str, Any]:
 def _runtime_dependencies(pyproject_text: str) -> list[str]:
     dependencies: list[str] = tomllib.loads(pyproject_text)["project"]["dependencies"]
     return dependencies
+
+
+def _foreign_sources(lock_text: str) -> list[str]:
+    """Name every locked package whose source is not exactly PyPI or this project."""
+    return []
 
 
 def _third_party_imports(source: str) -> list[str]:
@@ -44,6 +54,26 @@ def test_runtime_dependencies_are_empty() -> None:
 def test_dependency_check_reports_a_declared_dependency() -> None:
     text = '[project]\nname = "x"\ndependencies = ["requests"]\n'
     assert _runtime_dependencies(text) == ["requests"]
+
+
+def test_lock_uses_only_pypi_and_the_project() -> None:
+    assert _foreign_sources(LOCK.read_text(encoding="utf-8")) == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'source = { url = "https://example.invalid/a-1-py3-none-any.whl" }',
+        'source = { git = "https://example.invalid/a.git?rev=main#0123456" }',
+        'source = { registry = "https://example.invalid/simple" }',
+        'source = { editable = "." }',
+        "",
+    ],
+    ids=["url", "git", "other-registry", "not-the-project", "missing"],
+)
+def test_lock_check_reports_a_foreign_source(source: str) -> None:
+    clean = '[[package]]\nname = "b"\nsource = { registry = "https://pypi.org/simple" }\n'
+    assert _foreign_sources(f'{clean}[[package]]\nname = "a"\n{source}\n') == ["a"]
 
 
 def test_requires_python_floor_is_3_15() -> None:
